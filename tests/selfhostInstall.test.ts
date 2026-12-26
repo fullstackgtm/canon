@@ -9,7 +9,7 @@ import { parseEnv } from "node:util";
 test("the installer stops only the failed project and shows a setup code only for a healthy service", (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "canon-install-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  for (const path of ["/bin/mkdir", "/bin/chmod", "/bin/cat", "/usr/bin/awk", "/usr/bin/grep", "/usr/bin/od", "/usr/bin/tr"]) {
+  for (const path of ["/bin/mkdir", "/bin/chmod", "/bin/cat", "/usr/bin/awk", "/usr/bin/grep", "/usr/bin/od", "/usr/bin/tr", "/usr/bin/dirname", "/bin/rm"]) {
     symlinkSync(path, join(cwd, basename(path)));
   }
   const stub = (name: string, script: string) =>
@@ -40,6 +40,7 @@ test("the installer stops only the failed project and shows a setup code only fo
     "compose logs "*)
       echo 'setup code: private-owner-code'
       echo "$diagnostic: private-token" >&2 ;;
+    "run "*) echo Canon ;;
     "compose stop"*) echo stopped > "$service" ;;
     "compose exec "*) echo private-owner-code ;;
     *) exit 92 ;;

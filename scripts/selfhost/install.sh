@@ -4,29 +4,34 @@
 #   curl -fsSL https://raw.githubusercontent.com/fullstackgtm/canon/main/scripts/selfhost/install.sh -o install.sh
 #   sh install.sh                          # http://localhost:3000, bound to this machine only
 #   sh install.sh --domain crm.example.com # HTTPS for a domain that points at this server
+#   sh install.sh --restore <backup file>  # bring a backup from another machine back here
+#                                          # (a copy from a bucket asks for its key; --key-file <file> reads it instead)
 #
 # Options: --dir <path> (default ./canon), --port <n> (default 3000), --domain <host>,
+# --backups <dir> (default canon-backups next to --dir; Canon backs itself up there every night),
 # --release <tag> (default the newest release/<date>), --image <ref>, --repo <git URL>.
 #
-# What it does, in order. It needs no sudo, and changes nothing outside --dir and Docker:
+# What it does, in order. It needs no sudo, and changes nothing outside --dir, --backups and Docker:
 #  1. Checks Docker with Compose, git and ssh-keygen, and that Docker has 2 GiB of memory.
 #  2. Clones the newest signed release tag of the public repository into --dir.
 #  3. Checks the tag's signature against the release key pinned here, and pins the key
 #     in .canon/release-signers, where later updates check against it (docs/updating.md).
-#  4. Writes the Compose project name, image, port and SITE_URL to .env. With --domain,
+#  4. Makes the backup folder. Writes the Compose project name, image, port and SITE_URL to .env. With --domain,
 #     docker-compose.override.yml adds Caddy to obtain and renew the TLS certificate.
 #  5. Pulls the image, checks it was built from the release's commit, and starts it.
 #  6. Waits until it is healthy, then prints the address and the setup code for the first owner.
+#  With --restore, scripts/selfhost/restore.sh does the starting: it checks the backup first, then puts it in.
 set -eu
 
 repo=https://github.com/fullstackgtm/canon.git
 registry=ghcr.io/fullstackgtm/canon
-dir=canon port=3000 domain='' release='' image='' print_https=''
+dir=canon port=3000 domain='' release='' image='' print_https='' backups='' restore='' key_file=''
 while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || { echo "Missing value for $1" >&2; exit 2; }
   case "$1" in
     --dir) dir=$2 ;; --port) port=$2 ;; --domain) domain=$2 ;;
     --release) release=$2 ;; --image) image=$2 ;; --repo) repo=$2 ;;
+    --backups) backups=$2 ;; --restore) restore=$2 ;; --key-file) key_file=$2 ;;
     --print-https-setup) print_https=$2 ;;
     *) echo "Unknown option $1. Read the top of this script for its options." >&2; exit 2 ;;
   esac
@@ -79,6 +84,17 @@ if [ -n "$domain" ]; then
   site="https://$domain"
 else site="http://localhost:$port"; fi
 
+if [ -n "$restore" ]; then
+  [ -f "$restore" ] || fail "There is no file $restore."
+  restore=$(cd "$(dirname "$restore")" && pwd -P)/$(basename "$restore")
+  if [ -n "$key_file" ]; then
+    [ -f "$key_file" ] || fail "There is no file $key_file."
+    key_file=$(cd "$(dirname "$key_file")" && pwd -P)/$(basename "$key_file")
+  fi
+fi
+case "$backups" in *[\"\'\$\#\\]*) fail "Choose a backup folder without quotes, \$, # or \\ in its path." ;; esac
+case "$backups" in ''|/*) ;; *) backups=$(pwd -P)/$backups ;; esac
+
 # Compose otherwise shares containers and volumes across directories with the same name.
 suffix=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
 [ "${#suffix}" -eq 24 ] || fail "Could not generate a unique Docker project name."
@@ -106,12 +122,16 @@ git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$(pwd)/.canon/release-signe
   fail "$release is not signed by Canon's pinned release key. Do not use this copy; delete $dir."
 git checkout --quiet -B main "refs/tags/$release"
 commit=$(git rev-parse HEAD)
+[ -z "$restore" ] || [ -f scripts/selfhost/restore.sh ] || fail "$release is from before --restore. Leave --release out to get the newest."
 image=${image:-$registry:${release#release/}}
 
 step "Writing $dir/.env"
 umask 077
 printf 'COMPOSE_PROJECT_NAME=%s\nCANON_IMAGE=%s\nFRONTEND_PORT=%s\nSITE_URL=%s\n' "$COMPOSE_PROJECT_NAME" "$image" "$port" "$site" > .env
 [ -z "$domain" ] || https_setup "$domain" > docker-compose.override.yml
+[ -z "$backups" ] || printf 'CANON_BACKUP_DIR=%s\n' "$backups" >> .env
+backups=${backups:-$(dirname "$(pwd -P)")/canon-backups}
+mkdir -p "$backups" || fail "$backups can't be used for backups. Rerun the installer with a new --dir and another --backups folder."
 
 report_storage_limit() {
   LC_ALL=C grep -Eiq 'ENOSPC|no space left on device|disk quota exceeded|SQLITE_FULL|database or disk is full' || return 1
@@ -132,6 +152,12 @@ fi
 built=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image" 2>/dev/null) ||
   fail "Docker could not inspect the image. Check Docker and rerun the installer with a new --dir."
 [ "$built" = "$commit" ] || fail "The image revision does not match $release ($commit). Do not start this image."
+
+# Docker Desktop shares only some folders, and a Docker on another machine sees that machine's.
+printf 'Canon\n' > "$backups/.canon-check"
+seen=$(docker run --rm --network none --entrypoint cat -v "$backups:/backups" "$image" /backups/.canon-check 2>&1) || :
+rm -f "${backups:?}/.canon-check"
+[ "$seen" = Canon ] || fail "Docker can't use $backups for backups: $seen. Rerun the installer with a new --dir and another --backups folder."
 
 report_startup_storage_limit() {
   {
@@ -164,6 +190,10 @@ startup_failed() {
   stop_failed_install
 }
 
+if [ -n "$restore" ]; then
+  (unset COMPOSE_PROJECT_NAME && exec sh scripts/selfhost/restore.sh ${key_file:+--key-file "$key_file"} "$restore") ||
+    fail "Your backup is not in this install. To try again: cd \"$(pwd)\" && sh scripts/selfhost/restore.sh \"$restore\""
+else
 step "Starting Canon. The first start takes one to three minutes."
 started=$(date +%s)
 up_status=0
@@ -191,9 +221,6 @@ if ! code=$(docker compose exec -T canoncrm node scripts/selfhost/setup-code.mjs
   printf 'Canon is healthy at %s, but the setup code was unavailable. In %s, run privately\n    docker compose exec -T canoncrm node scripts/selfhost/setup-code.mjs\n' "$site" "$(pwd)" >&2
   exit 1
 fi
-node_ok=no
-if command -v node >/dev/null 2>&1 && node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 6) ? 0 : 1)'; then node_ok=yes; fi
-
 cat <<EOF
 
 Canon $release is running at $site (healthy after $(($(date +%s) - started)) s).
@@ -204,6 +231,7 @@ Create the owner: open $site/sign-in and enter this setup code:
 
 The first person to enter it owns this install. It stops working once the owner exists.
 EOF
+fi
 [ -n "$domain" ] || cat <<EOF
 Only this computer can open that address. If it is a server you reach by SSH, keep this open on your own computer:
     ssh -N -L $port:127.0.0.1:$port <this server>
@@ -217,10 +245,10 @@ On a laptop, read "Open Canon to a teammate or your phone" in docs/self-hosting.
 EOF
 cat <<EOF
 
-Back up once the owner exists (docs/updating.md):
-    cd "$(pwd)" && node scripts/selfhost/backup.mjs
+Canon backs itself up every night, to $backups. The files hold your logins and keys: keep them private.
+If this machine's disk breaks, they are gone with it. "Back up and restore" in docs/updating.md says how to keep them
+on another disk or in a bucket too, and how to bring one back.
 EOF
-[ "$node_ok" = yes ] || echo "    The backup command needs Node.js 22.6 or newer, which this machine lacks. Updating does not."
 cat <<EOF
 
 Move to a newer release later. It backs up first, and goes back if the new version doesn't start:

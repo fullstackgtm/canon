@@ -33,7 +33,7 @@ In order, it:
    for the image.
 3. Pulls the image and checks that its revision label is the release's commit.
 4. Stops Canon, writes a backup to `../canon-backups` (`--backups <dir>` picks
-   another place) and checks every file in it. Until here nothing has changed.
+   another place, for the daily backups too) and checks every file in it. Until here nothing has changed.
 5. Moves the checkout and `CANON_IMAGE` in `.env` to the release and starts it.
    The container runs the migrations the release lists before it is healthy.
 
@@ -52,7 +52,7 @@ such script, download it again as above before your next update.
 The install keeps its address through an update. To change it, see
 [Open Canon to a teammate or your phone](self-hosting.md#open-canon-to-a-teammate-or-your-phone).
 
-Backups and earlier images stay until you delete them. Keep the last backup and
+The backups an update makes and earlier images stay until you delete them. Keep the last backup and
 the last image if you may want to go back.
 
 The script stops, and points to the sections below, when you built the image
@@ -100,8 +100,8 @@ each step the command above takes.
 1. Run `npm run selfhost:releases` and read the notes of each release you are
    about to take. Stop and ask if a release looks unfinished or mentions a step
    for you to take.
-2. Take a backup and check it, as in [Back up and restore](#back-up-and-restore).
-   Take one before every update.
+2. Take a backup, as in [Back up and restore](#back-up-and-restore): `npm run selfhost:backup`.
+   Canon checks every file in it. Take one before every update.
 3. Check out the release: `git merge --ff-only refs/canon/releases/<date>`.
 4. Check `docker compose version` and update to Compose v2.24 or later if needed.
    Start the new release. The container pushes the new backend functions before
@@ -132,7 +132,7 @@ each step the command above takes.
    `node scripts/selfhost/releases.mjs --no-fetch --mark-data-current`.
 
 If a step fails, check out the previous commit, set `CANON_IMAGE` back or run
-`docker compose build`, and restore the backup with `npm run selfhost:restore -- <archive> --replace`.
+`docker compose build`, and restore the backup with `npm run selfhost:restore -- <archive>`.
 
 ## Update a fork with changes of your own
 
@@ -167,31 +167,121 @@ Restore the backup too if the release changed stored data.
 
 ## Back up and restore
 
-`npm run selfhost:backup` stops Canon, writes the whole `data` volume to one
-archive, then starts Canon again and waits until it is healthy. The Convex
-database and the record service's DuckDB files refer to each other. Only a
-stopped container closes both at the same moment, so the backup always stops
-it. Expect under a minute of downtime: the archive takes a few seconds on a
-small install, and most of the time is Canon starting again.
+Canon backs itself up once a day, from the first night after you install it or
+update to this release. You don't have to set anything up.
 
-Run the commands from the Compose checkout on the Docker host. They need only
-Node, git and Docker, so `node scripts/selfhost/backup.mjs` works before
-`npm ci` has been run.
+- **When.** At about 3:00 in your workspace's time zone, or at the hour in
+  `CANON_BACKUP_HOUR` in `.env`. If the machine was asleep or off then, Canon
+  does it ten minutes after it is back. It never cuts off an import, a sync or a
+  sending: it waits until nothing runs.
+- **How long it takes.** The databases stop while they are copied, so that the
+  archive is from one moment. Pages load again by themselves. It took 8 s for a
+  backup of 270 MB, and takes longer the more data there is.
+- **Where.** In `canon-backups` next to the install folder, as
+  `canon-daily-<install>-<time>.tar.gz`. Only you can read the files.
+- **What is cleared.** Canon keeps the newest seven, and the newest of each of
+  the four weeks before those. It never clears the newest one, any other file, or the
+  `canon-backup-<time>.tar.gz` files that updates and restores make.
+- **When the disk is full.** Canon clears old daily backups if that makes enough
+  room, and otherwise skips the backup. It always leaves 512 MiB free for itself.
+
+**Settings** shows an admin when the last good backup was made and where it is.
+If one fails or is late, or there is no place for it, **Home** says so and what
+to do.
+
+To make one now, run this in the install folder:
 
 ```sh
-npm run selfhost:backup
-npm run selfhost:backup -- --verify ../canon-backups/canon-backup-<time>.tar.gz
+docker compose exec canoncrm node scripts/selfhost/backup.mjs --now
 ```
 
-The archive goes to `../canon-backups/`, next to the checkout. To choose another
-directory, pass `--out <dir>`. The directory must be outside the checkout,
-because `docker compose build` copies the checkout into the image. A helper
-container mounts it, so on Docker Desktop it must be in a shared location, such
-as your home directory.
+### Keep them somewhere else too
 
-`--verify` reads the whole archive and checks every file against the manifest.
-It also says whether this checkout can restore the archive. It changes nothing.
-After it passes, copy the archive to another machine.
+If the machine or its disk breaks, a folder on it is gone as well. Choose one:
+
+**Another disk or a network folder.** Backups then go there instead. Add its full
+path to `.env`, then run `docker compose up -d`:
+
+```dotenv
+CANON_BACKUP_DIR=/mnt/usb/canon-backups
+```
+
+Create the folder yourself first. `sh install.sh --backups <dir>` and
+`sh scripts/selfhost/update.sh --backups <dir>` set the same thing. The files in
+it are not encrypted, so don't use a folder that a cloud service syncs. If the
+disk is not connected when Docker starts Canon, Docker may refuse to start it, or make an
+empty folder in its place.
+
+**A bucket** at any S3-compatible service, such as Cloudflare R2, Backblaze B2
+or AWS S3. The folder stays, and each new backup is copied to the bucket. Add to
+`.env.integrations`, then run `docker compose up -d`:
+
+```dotenv
+BACKUP_S3_ENDPOINT=https://<account>.r2.cloudflarestorage.com
+BACKUP_S3_BUCKET=my-canon-backups
+BACKUP_S3_ACCESS_KEY_ID=...
+BACKUP_S3_SECRET_ACCESS_KEY=...
+```
+
+`BACKUP_S3_REGION` (default `auto`; AWS needs the bucket's own) and
+`BACKUP_PREFIX` (default `canon-backups/`) are optional. The service charges you
+for what it stores. An access key that may only add files is the safest: whoever
+breaks into this machine then can't delete your copies. In that case clear old copies
+with a rule of the bucket itself. With a key that may also list and delete, Canon
+clears them as in the folder.
+
+Canon encrypts each copy before it leaves the machine, so whoever runs the bucket
+can't read it. **Only your recovery key opens it.** Show the key and store it
+where you will still have it when this machine is gone, such as a password
+manager. Don't put it in the bucket:
+
+```sh
+docker compose exec canoncrm node scripts/selfhost/backup.mjs --key
+```
+
+Without that key nobody can open the copies, you and Canon's makers included.
+Home reminds you until you have confirmed it.
+
+To switch the daily backups off, for example because your provider takes
+snapshots, set `CANON_BACKUPS=off` in `.env`. On a platform without Compose,
+such as Render or Railway, Canon has no folder for them: set the bucket settings
+as environment variables there, or `CANON_BACKUPS=off` if you rely on the platform's own.
+
+### Bring a backup back
+
+On a new machine with Docker, get the installer as in
+[self-hosting.md](self-hosting.md), then give it the file:
+
+```sh
+sh install.sh --restore canon-daily-<install>-<time>.tar.gz
+```
+
+Add `--domain <host>` for a server with a domain. In an install you already have, run this in its folder:
+
+```sh
+sh scripts/selfhost/restore.sh ../canon-backups/canon-daily-<install>-<time>.tar.gz
+```
+
+Neither needs Node.js. For a copy from a bucket, download the `.tar.gz.enc` file
+and pass it the same way. Both commands ask for the recovery key, or read it from
+a file with `--key-file <file>`.
+
+Sign in as you did before. People, deals, history, files and
+connected accounts are there, and so are the settings from `.env.integrations`
+if the new machine has none. The address stays the new install's. If it differs
+from the old one, change the callback address in the apps you connected through.
+
+**Stop the old install first** if it still runs, with `docker compose down`.
+Two copies would both send your emails and sync your CRM.
+
+Before it changes anything, it checks every file in the backup, and refuses one
+that is damaged or from a newer version of Canon than you run. It then backs up what the install holds now. If the restored data doesn't
+start, or you press Ctrl-C, Canon runs again with what it held before. If the machine stops part way,
+run the same command again. To only check a file:
+
+```sh
+sh scripts/selfhost/restore.sh --check <file>
+```
 
 To prove a backup restores, run the verifier with `--backup-restore` from the
 checkout of a test installation. It takes a backup, restores it over the running install, and reads
@@ -204,15 +294,16 @@ node --env-file=../canon-owner.env scripts/selfhost/verify.mjs http://localhost:
 ### What the archive holds
 
 The archive is a `.tar.gz` that ends with `manifest.json`. The manifest records
-the format version, when the backup was taken, the checkout's commit, the image
-id, the data epoch, the record service's contract version, and the size and
+the format version, when the backup was taken, the commit that ran, the data epoch, the record service's contract version, and the size and
 SHA-256 of every file. The volume's files are under `data/`:
 
 - `data/convex/`: the Convex SQLite database, uploaded files and the deployed
   functions. Its scratch directory, `tmp`, is restored empty.
 - `data/records/`: one DuckDB file per workspace.
 - `data/credentials/`: the backend's instance secret and admin key, the record
-  service token, the token encryption key and the key that signs sessions.
+  service token, the token encryption key, the key that signs sessions, the
+  recovery key for copies in a bucket, and the integrations' settings from
+  `.env.integrations`.
 
 The archive holds every credential the install generated. Anyone with a copy
 can read the CRM's data and decrypt the integration tokens it stores. Keep
@@ -223,36 +314,11 @@ decrypted, and without the signing key, every session ends.
 The archive does not hold:
 
 - The checkout and your changes to it.
-- Settings outside the volume, including `.env` and `.env.integrations`.
-  Keep private copies with the archive.
+- Your `.env`, such as the port and the sign-in mode.
 - `.canon/release-signers`, the release key you pinned. Copy `.canon/` to a
-  new machine to keep it. The data epoch is in the manifest, and a restore
-  writes it to `.canon/data-epoch`.
+  new machine to keep it.
 - Your address: `SITE_URL` in `.env`, and `docker-compose.override.yml` with the
   Caddy that serves it. A restore keeps the address of the install it goes into.
-
-### Restore a backup
-
-1. Check out the commit the backup came from, or a later release, and run
-   `docker compose build`.
-2. Set `SITE_URL` and the other settings the backed-up install used.
-3. Run `npm run selfhost:restore -- <archive>`. To restore over an existing
-   install, add `--replace`.
-4. Run the read-only verifier with the owner's credentials and the restored
-   installation's origin, as in step 5 under
-   [Update an installation without changes of your own](#update-an-installation-without-changes-of-your-own).
-5. If the restore listed migrations, run them in order, then run
-   `node scripts/selfhost/releases.mjs --no-fetch --mark-data-current`.
-
-Before it changes anything, restore checks every file against the manifest. It
-also checks the data epoch, and refuses data newer than the checkout supports or
-older than the oldest data it can read. If the volume already holds an install,
-restore stops unless you pass `--replace`. With `--replace`, it moves the
-current contents to `.restore-previous` in the volume before it restores. If
-the restored install becomes healthy, restore deletes `.restore-previous`. If
-it doesn't, restore puts the previous contents back and starts them again. If a
-restore is interrupted, `.restore-previous` stays, and the next restore stops
-until you inspect it.
 
 ## Keep changes small and easy to merge
 

@@ -1,11 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { backup, restoreCompose } from "./backup.mjs";
 
 /**
  * @param {{ restart?: () => Promise<void>, backupRestore?: () => Promise<void>, setupCode?: () => string, readOnly?: boolean }} [options]
@@ -283,18 +280,21 @@ export function containerRestart(container, sshHost, site) {
   };
 }
 
-// Takes a backup, restores it over the running install, and removes the archive. Run from the Compose checkout.
+// Takes a backup as Canon does every day, and brings it back over the running install. Run from the Compose checkout.
 export function composeBackupRestore(site) {
   return async () => {
-    const container = execFileSync("docker", ["compose", "ps", "-q", "canoncrm"], { encoding: "utf8" }).trim();
+    const docker = (...args) => execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
+    const container = docker("compose", "ps", "-q", "canoncrm");
     assert.ok(container, "No running canoncrm service in this checkout's Compose project");
-    assert.ok(JSON.parse(execFileSync("docker", ["inspect", container], { encoding: "utf8" }))[0].Config.Env.includes(`SITE_URL=${site}`), "The Compose container's SITE_URL must match the verified origin");
-    const out = mkdtempSync(join(tmpdir(), "canon-verify-backup-"));
-    try {
-      const taken = await backup({ out, log: () => {} });
-      console.log(`  backup: ${taken.files} files, ${taken.bytes} bytes, ${taken.downtimeSeconds}s down`);
-      await restoreCompose(taken.archive, { replace: true, log: () => {} });
-    } finally { rmSync(out, { recursive: true, force: true }); }
+    const { Config, Mounts } = JSON.parse(docker("inspect", container))[0];
+    assert.ok(Config.Env.includes(`SITE_URL=${site}`), "The Compose container's SITE_URL must match the verified origin");
+    const folder = Mounts.find((mount) => mount.Destination === "/backups")?.Source;
+    assert.ok(folder, "Nothing is mounted at /backups in the container");
+    const said = docker("compose", "exec", "-T", "canoncrm", "node", "scripts/selfhost/backup.mjs", "--now");
+    const name = /canon-daily-\S+\.tar\.gz/.exec(said)?.[0];
+    assert.ok(name, `The backup said: ${said}`);
+    console.log(said.replace(/^/gm, "  "));
+    execFileSync("sh", ["scripts/selfhost/restore.sh", join(folder, name)], { stdio: ["ignore", "ignore", "inherit"] });
   };
 }
 

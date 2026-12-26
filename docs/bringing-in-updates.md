@@ -50,9 +50,10 @@ so if the release looks unfinished. Then ask. So far only git's objects changed.
 
 ## 5. Install it
 
-1. Run `npm run selfhost:backup`, then check the archive with
-   `npm run selfhost:backup -- --verify <archive>`
+1. Run `npm run selfhost:backup`. It checks every file in the archive and names it
    ([updating.md](updating.md#back-up-and-restore)). Do not skip this.
+   An install from before Canon backed itself up runs its own copy of the command,
+   `node scripts/selfhost/backup.mjs`, before you change the checkout.
 2. Fast-forward `main` to the branch and run `docker compose up -d --build`.
 3. Wait for the container to become healthy and check `docker compose logs canoncrm`
    to confirm any migrations the release listed completed — the container's
@@ -60,7 +61,7 @@ so if the release looks unfinished. Then ask. So far only git's objects changed.
    new data epoch (restarting the container retries a failed migration; see
    [updating.md](updating.md)). If a migration still fails, stop: check out the
    previous commit, run `docker compose build`, then
-   `npm run selfhost:restore -- <archive> --replace`.
+   `npm run selfhost:restore -- <archive>`.
 4. Run the verifier with the owner's credentials and the installation's origin.
    Replace the example URL if your installation uses another port or hostname.
 

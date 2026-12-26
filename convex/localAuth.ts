@@ -99,6 +99,13 @@ export const setupPending = internalQuery({
       !(await ctx.db.query("organizations").withIndex("by_clerkOrgId", (q) => q.eq("clerkOrgId", "local")).unique()),
 });
 
+/** The clock a self-hosted install's nightly backup goes by: its first workspace's. The container's entrypoint asks. */
+export const installTimeZone = internalQuery({
+  args: {},
+  returns: v.string(),
+  handler: async (ctx) => (await ctx.db.query("organizations").first())?.timezone ?? "UTC",
+});
+
 export const credential = query({
   args: { email: v.string() },
   handler: async (ctx, { email }) => {

@@ -8,7 +8,8 @@
 #   curl -fsSL https://raw.githubusercontent.com/fullstackgtm/canon/main/scripts/selfhost/update.sh -o update.sh
 #   sh update.sh
 #
-# Options: --backups <dir> (default ../canon-backups, next to the install folder).
+# Options: --backups <dir> (default CANON_BACKUP_DIR in .env, or ../canon-backups next to the install folder). Canon's
+# daily backups go there too from then on.
 #
 # It needs what the installer needed: Docker with Compose, git and ssh-keygen. What it does, in order:
 #  1. Finds the newest release, and checks its signature against the key pinned in .canon/release-signers and
@@ -81,9 +82,9 @@ check_machine() {
   [ "$(id -u)" -ne 0 ] || [ "$(ls -ldn .git | awk '{ print $3 }')" = 0 ] || fail "Run this as the user who installed Canon, without sudo."
 }
 
-is_update() { # whether process $1 still runs an update or a change of address: after a restart of the machine its number can be another's
+is_update() { # whether process $1 still runs an update, a restore or a change of address: after a restart of the machine its number can be another's
   if process=$(ps -ww -o args= -p "$1" 2>/dev/null); then
-    case "$process" in *update.sh*|*address.sh*) return 0 ;; *) return 1 ;; esac
+    case "$process" in *update.sh*|*restore.sh*|*address.sh*) return 0 ;; *) return 1 ;; esac
   fi
   kill -0 "$1" 2>/dev/null
 }
@@ -96,14 +97,14 @@ take_lock() {
   held=$(newest_lock)
   owner=$(cat "$lock.${held:-0}" 2>/dev/null || :)
   if [ "$owner" = $$ ]; then return; fi # handed over to this copy by the one that took it
-  if [ -n "$owner" ] && is_update "$owner"; then fail "Another update or change of address is running in this folder (process $owner)."; fi
+  if [ -n "$owner" ] && is_update "$owner"; then fail "Another update, restore or change of address is running in this folder (process $owner)."; fi
   mine=$((${held:-0} + 1)) taken=''
   echo $$ > ".canon/update.pid.$$"
   if ln ".canon/update.pid.$$" "$lock.$mine" 2>/dev/null; then
     if [ "$(newest_lock)" = "$mine" ]; then taken=yes; else rm -f "$lock.$mine"; fi
   fi
   rm -f ".canon/update.pid.$$"
-  [ -n "$taken" ] || fail "Another update or change of address is running in this folder."
+  [ -n "$taken" ] || fail "Another update, restore or change of address is running in this folder."
   rm -f "$lock.${held:-0}"
 }
 
@@ -121,13 +122,14 @@ write_state() {
   {
     echo "format=1"; echo "phase=$phase"; echo "from=$from"; echo "from_image=$from_image"; echo "to=$to"; echo "to_image=$to_image"
     echo "archive=$archive"; echo "restore=$restore"; echo "data=$data"
+    echo "settings=$settings"
   } > "$state.new" && mv "$state.new" "$state" && sync
 }
 read_state() {
   [ "$(field format "$state")" = 1 ] || fail "$state is from another version of this script. Run the one that wrote it."
   phase=$(field phase "$state") from=$(field from "$state") from_image=$(field from_image "$state")
   to=$(field to "$state") to_image=$(field to_image "$state") archive=$(field archive "$state") restore=$(field restore "$state")
-  data=$(field data "$state")
+  data=$(field data "$state") settings=$(field settings "$state")
 }
 
 # ---- Steps. They run inside conditions, where sh ignores set -e, so each one says how it can fail. ----
@@ -175,12 +177,20 @@ restore_data() { # <archive> <image of the version it came from>
     helper "$from_image" node /app/scripts/selfhost/backup.mjs --inside extract "/backup/${1##*/}" >/dev/null
 }
 
+# With $settings, the restored backup brought the integrations' own settings to a machine that had none (restore.sh).
+put_settings() {
+  [ -n "$settings" ] || return 0
+  (umask 077 && helper "$from_image" cat /data/credentials/integrations.env > .env.integrations.new) && mv .env.integrations.new .env.integrations
+}
+
 switch_files() { # the checkout and .env to a commit and its image
+  [ "$from" != "$to" ] || return 0 # a restore: the version stays, and the files may have edits
   git reset --quiet --keep "$1" && set_image "$2"
 }
 # The same back to the old version, from wherever the switch was cut off. Git can have left its locks and part of the
 # other version's files. The files had no changes of their own when the update began, so finish that switch, then undo it.
 put_files_back() {
+  [ "$from" != "$to" ] || return 0
   if [ "$(git rev-parse HEAD)" = "$from" ] && [ ! -e "$(git rev-parse --git-path index.lock)" ] &&
     [ -z "$(git status --porcelain --untracked-files=no)" ]; then set_image "$from_image"; return; fi
   for name in index.lock HEAD.lock ORIG_HEAD.lock "$(git symbolic-ref -q HEAD).lock"; do rm -f "$(git rev-parse --git-path "$name")"; done
@@ -194,7 +204,11 @@ set_setting() { # <name> <value> in .env, which keeps everything else it holds
     grep -qxF "$1=$2" .env.update && mv .env.update .env
 }
 
+backups_folder() { folder=$(field CANON_BACKUP_DIR .env); printf '%s' "${folder:-../canon-backups}"; }
+
 start_healthy() {
+  # Made here, so that it belongs to whoever runs this. Docker would make it for root.
+  (umask 077 && mkdir -p "$(backups_folder)") 2>/dev/null || :
   output=$(docker compose up -d --no-build --pull never 2>&1) || { warn "$output"; return 1; }
   id=$(container) && [ -n "$id" ] && restarts=$(docker inspect --format '{{.RestartCount}}' "$id") || return 1
   began=$(date +%s) minutes=0
@@ -218,7 +232,8 @@ new_version_answers() { # the running version is the one meant to run, with its 
   answer=$(docker compose exec -T canoncrm node -e '
     const { epoch } = JSON.parse(require("node:fs").readFileSync("/app/scripts/selfhost/data-contract.json", "utf8"));
     fetch(`http://127.0.0.1:${process.env.PORT || 3000}/api/public/version`).then((r) => r.json()).then((v) => console.log(v.sha, epoch))') &&
-    epoch=$(data_epoch) && [ "$answer" = "$to $epoch" ]
+    epoch=$(data_epoch) && [ "${answer##* }" = "$epoch" ] &&
+    { [ "$from" = "$to" ] || [ "$answer" = "$to $epoch" ]; } # an image built here may not know its commit
 }
 
 succeed() {
@@ -244,7 +259,7 @@ return_to_old() { # after a failure: the version and data from before this updat
     left=$made
     # From here the new version must not be taken for one that only needs starting.
     write_state returning || { stuck; return 1; }
-    if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+    if [ "$from" != "$to" ] && [ -n "$(git status --porcelain --untracked-files=no)" ]; then
       git diff HEAD > "$edits" || { stuck; return 1; }
       warn "Canon's own files were edited since the update began. The edits are in $edits; the files go back without them."
     fi
@@ -255,6 +270,7 @@ return_to_old() { # after a failure: the version and data from before this updat
       if [ "$phase" != switching ] || [ -n "$restore" ]; then
         write_state returning && restore_data "$archive" "$from_image" || { stuck; return 1; }
       fi
+      [ -z "$settings" ] || rm -f .env.integrations
       write_state restarting || { stuck; return 1; } ;;
   esac
   start_healthy || { stuck; return 1; }
@@ -269,8 +285,8 @@ stuck() {
   warn "Check that Docker runs and has free disk space, then run this command again: it carries on from here."
 }
 
-on_exit() {
-  code=$?
+on_exit() { # [<exit code>]
+  code=${1:-$?}
   trap - EXIT
   if [ -n "$critical" ]; then critical='' code=1; return_to_old || :; fi
   exit "$code"
@@ -291,7 +307,7 @@ change_version() { # from $from to $to, with the data as it is now or, going bac
   write_state switching
   if [ -n "$restore" ]; then
     step "Restoring the data from $restore"
-    restore_data "$restore" "$to_image" || fail "The data could not be restored."
+    restore_data "$restore" "$to_image" && put_settings || fail "The data could not be restored."
   fi
   switch_files "$to" "$to_image" || fail "The files of the other version could not be put in place."
   step "Starting $(release_at "$to"). This takes one to three minutes."
@@ -304,7 +320,7 @@ change_version() { # from $from to $to, with the data as it is now or, going bac
 
 resume() {
   read_state
-  say "An earlier update did not finish. Taking care of that first."
+  say "An earlier update or restore did not finish. Taking care of that first."
   docker rm -f "$helper_name" >/dev/null 2>&1 || :
   # The new version may have been in use since. Finish the update if it runs.
   if [ "$phase" = starting ] && start_healthy && new_version_answers; then
@@ -393,7 +409,7 @@ show_notes() {
 }
 
 begin() { # what every run starts with: the checks, the lock, and going back when something fails
-  critical=''
+  critical='' settings=''
   check_machine
   take_lock
   trap on_exit EXIT
@@ -401,6 +417,17 @@ begin() { # what every run starts with: the checks, the lock, and going back whe
   trap '' PIPE
   here=$(pwd -P)
   helper_name="canon-update-$(printf '%s' "$here" | cksum | cut -d' ' -f1)"
+}
+
+use_backups() { # makes $1 the folder for backups, as a full path in $backups
+  backups=$1
+  { (umask 077 && mkdir -p "$backups") && backups=$(cd "$backups" && pwd -P); } 2>/dev/null ||
+    fail "$backups can't be used for backups. Choose another folder with --backups <dir>."
+  case "$backups/" in "$here"/*) fail "Keep backups outside the install folder. Choose another one with --backups <dir>." ;; esac
+}
+
+no_half_restore() {
+  if helper "$from_image" test -e /data/.restore-previous; then fail "The data volume still holds .restore-previous from a restore that did not finish. See \"Back up and restore\" in $guide."; fi
 }
 
 main() {
@@ -414,16 +441,14 @@ main() {
   done
 
   begin
+  chosen=$backups
   [ ! -f "$address_state" ] || fail "A change of this install's address did not finish. Run sh scripts/selfhost/address.sh with the address you want first."
   if [ -f "$state" ]; then
     archive=$(field archive "$state")
     [ -z "$archive" ] || backups=$(dirname "$archive")
   elif [ -n "$go_back" ] && [ -f "$last" ]; then backups=$(dirname "$(field archive "$last")")
   fi
-  backups=${backups:-../canon-backups}
-  { (umask 077 && mkdir -p "$backups") && backups=$(cd "$backups" && pwd -P); } 2>/dev/null ||
-    fail "$backups can't be used for backups. Choose another folder with --backups <dir>."
-  case "$backups/" in "$here"/*) fail "Keep backups outside the install folder. Choose another one with --backups <dir>." ;; esac
+  use_backups "${backups:-$(backups_folder)}"
   [ -f .canon/release-signers ] || cp scripts/selfhost/release-signers .canon/release-signers
 
   if [ -f "$state" ]; then
@@ -442,7 +467,7 @@ main() {
   [ "$built" = "$from" ] || git merge-base --is-ancestor "$built" "$from" 2>/dev/null ||
     fail "The files in this folder and the image in .env are from different versions. Set CANON_IMAGE to this version's image, as in $guide, then try again."
   data=$(data_volume)
-  if helper "$from_image" test -e /data/.restore-previous; then fail "The data volume still holds .restore-previous from a restore that did not finish. See \"Restore a backup\" in $guide."; fi
+  no_half_restore
 
   if [ -n "$go_back" ]; then
     { [ -f "$last" ] && [ "$(field to "$last")" = "$from" ]; } || fail "There is no update to undo here."
@@ -466,6 +491,10 @@ main() {
     git show "$to:scripts/selfhost/update.sh" > .canon/update.sh
     CANON_UPDATE_HANDED_TO=$to exec sh .canon/update.sh --backups "$backups"
   fi
+  if [ -n "$chosen" ] && [ "$backups" != "$(cd "$(backups_folder)" 2>/dev/null && pwd -P)" ]; then
+    case "$backups" in *[\"\'\$\#\\]*) fail "Choose a backup folder without quotes, \$, # or \\ in its path." ;; esac
+    set_setting CANON_BACKUP_DIR "$backups"
+  fi
   show_notes
   to_image=${from_image%:*}:$to_name
   if [ "$(built_from "$to_image")" != "$to" ]; then
@@ -484,5 +513,5 @@ main() {
   [ "$to_name" = "$newest" ] || say "Release $newest is newer still, and needs this one first. Run the command again to go on to it."
 }
 
-# The whole file is read before anything runs, because an update replaces it. address.sh reads it for its functions.
+# The whole file is read before anything runs, because an update replaces it. restore.sh and address.sh read it for its functions.
 if [ -z "${update_functions_only:-}" ]; then main "$@"; exit; fi

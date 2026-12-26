@@ -475,10 +475,10 @@ vendors. It cannot see keys generated inside Docker. Outside Compose, run
 - [Website forms](self-hosting.md#website-forms) and booking links are open on a domain Canon set up
   itself. Behind your own reverse proxy they need `INBOUND_FORMS=on` and
   `CANON_CLIENT_IP_HEADER`.
-- For DuckDB snapshots, set `BACKUP_S3_ENDPOINT`, `BACKUP_S3_BUCKET`,
-  `BACKUP_S3_ACCESS_KEY_ID`, and `BACKUP_S3_SECRET_ACCESS_KEY`. For backups
-  alone, set `PDL_INDEX_FROM_R2=0` to skip the startup prospect index fetch.
-  Use a [volume backup](updating.md#back-up-and-restore) for a full restore.
+- To [send each daily backup to a bucket](updating.md#keep-them-somewhere-else-too),
+  encrypted, set `BACKUP_S3_ENDPOINT`, `BACKUP_S3_BUCKET`, `BACKUP_S3_ACCESS_KEY_ID`,
+  and `BACKUP_S3_SECRET_ACCESS_KEY`. If you also put a prospect index of your own in
+  that bucket, set `PDL_INDEX_FROM_R2=1` to load it when Canon starts.
 
 Outside Docker, Convex can store records without the record service and run
 first-party recipes in process. Modules with server code and executable

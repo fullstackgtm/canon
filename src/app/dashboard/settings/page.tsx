@@ -6,6 +6,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, ChevronRight } from "lucide-react";
 import { ViewFrame } from "@/components/dashboard";
 import { cn } from "@/lib/utils";
+import { InstallBackupsSection } from "@/components/shell/install-backups";
 import { InstalledReleaseSection } from "./installed-release";
 import { SETTINGS_AREAS, legacyTabHref, selectedArea, visibleTabs, type SettingsArea, type SettingsDef } from "./catalog";
 import { useSettingsSummaries, useSettingsViewer, type SettingsSummary } from "./settings-ui";
@@ -71,6 +72,7 @@ function SettingsContent() {
 
         {current && <SettingsRail area={current.area} tabs={current.tabs} summary={summaries[current.area.key]} />}
       </div>
+      <InstallBackupsSection />
       <InstalledReleaseSection />
     </ViewFrame>
   );

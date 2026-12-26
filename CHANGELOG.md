@@ -8,6 +8,14 @@ and verify releases.
 ## [Unreleased]
 
 ### Added
+- Canon backs itself up every night, to `canon-backups` next to the install
+  folder. It clears old backups by itself, and Settings shows when the last good
+  one was made. If one fails or is late, Home says so and what to do. An install gets this
+  with its next update. To keep the backups on another disk or, encrypted, in a
+  bucket too, see [Back up and restore](docs/updating.md#back-up-and-restore).
+- Bring a backup back on a new machine with one command,
+  `sh install.sh --restore <file>`, or in an install you have with
+  `sh scripts/selfhost/restore.sh <file>`. Neither needs Node.js.
 - Connect HubSpot with a service key: the page lists where to make one and the
   exact scopes, and says what to change if a key doesn't work. HubSpot no longer
   makes the private apps Canon asked for before. Existing tokens still work.

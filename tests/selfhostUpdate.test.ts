@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readd
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { directoryVolume, verifyArchive } from "../scripts/selfhost/backup.mjs";
+import { extract, pack, verifyArchive } from "../scripts/selfhost/backup.mjs";
 
 const ROOT = resolve(".");
 const [A, B, C] = ["2026-12-01", "2026-12-02", "2026-12-03"];
@@ -29,6 +29,7 @@ case "$*" in
     fi ;;
   *RestartCount*State*|*State*RestartCount*) echo "$(cat "$HOST/status") 0 healthy" ;;
   *RestartCount*) echo 0 ;;
+  *State.Status*) cat "$HOST/status" ;;
   *Mounts*) echo "$HOST/volume" ;;
   "image inspect "*.Id*) echo sha256:made-up ;;
   "image inspect "*.Size*) echo 1000 ;;
@@ -62,10 +63,10 @@ test("an update keeps the data, and puts the old version and data back when the 
     for (const name of ["publisher", "intruder"]) execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", name, "-f", join(host, name)]);
     for (const dir of ["bin", "upstream/scripts/selfhost", "volume/convex"]) mkdirSync(join(host, dir), { recursive: true });
     writeFileSync(join(host, "bin/docker"), DOCKER, { mode: 0o700 });
-    put("volume.mjs", `import { directoryVolume, pack } from ${JSON.stringify(join(ROOT, "scripts/selfhost/backup.mjs"))};
+    put("volume.mjs", `import { extract, pack } from ${JSON.stringify(join(ROOT, "scripts/selfhost/backup.mjs"))};
 const [op, archive, meta] = process.argv.slice(2);
 if (op === "pack") await pack(${JSON.stringify(join(host, "volume"))}, archive, JSON.parse(meta));
-else await directoryVolume(${JSON.stringify(join(host, "volume"))}, null).extract(archive);\n`);
+else await extract(archive, ${JSON.stringify(join(host, "volume"))}, null);\n`);
 
     const upstream = join(host, "upstream");
     const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
@@ -75,7 +76,7 @@ else await directoryVolume(${JSON.stringify(join(host, "volume"))}, null).extrac
     put("upstream/.gitignore", ".env*\n.canon/\n");
     put("upstream/scripts/selfhost/data-contract.json", readFileSync("scripts/selfhost/data-contract.json", "utf8"));
     put("upstream/scripts/selfhost/release-signers", `a@example.com namespaces="git" ${file("publisher.pub")}\n`);
-    put("upstream/scripts/selfhost/update.sh", readFileSync("scripts/selfhost/update.sh", "utf8"));
+    for (const name of ["update.sh", "restore.sh"]) put(`upstream/scripts/selfhost/${name}`, readFileSync(`scripts/selfhost/${name}`, "utf8"));
     const release = (date: string, key: string) => {
       put("upstream/version", date);
       git(upstream, "add", ".");
@@ -98,13 +99,14 @@ else await directoryVolume(${JSON.stringify(join(host, "volume"))}, null).extrac
     put("volume/convex/db", "a deal");
     put("volume/data-epoch", "1\n");
 
-    const update = (...args: string[]) => {
+    const command = (name: string, ...args: string[]) => {
       put("calls", "");
-      const run = spawnSync("/bin/sh", ["scripts/selfhost/update.sh", ...args], {
+      const run = spawnSync("/bin/sh", [`scripts/selfhost/${name}.sh`, ...args], {
         cwd: install, encoding: "utf8", env: { ...process.env, PATH: `${join(host, "bin")}:${process.env.PATH}`, HOST: host, ROOT },
       });
       return { ...run, said: run.stdout + run.stderr, stopped: file("calls").includes("compose stop") };
     };
+    const update = (...args: string[]) => command("update", ...args);
     const now = () => ({ commit: git(install, "rev-parse", "HEAD"), image: /CANON_IMAGE=canon:(.*)/.exec(file("install/.env"))?.[1], running: file("status"), data: file("volume/convex/db") });
     const old = { commit: a, image: A, running: "running", data: "a deal" };
     const archives = () => existsSync(join(host, "canon-backups")) ? readdirSync(join(host, "canon-backups")).sort().map((name) => join(host, "canon-backups", name)) : [];
@@ -175,10 +177,44 @@ else await directoryVolume(${JSON.stringify(join(host, "volume"))}, null).extrac
     assert.deepEqual(now(), old);
     const scratch = join(host, "scratch");
     mkdirSync(scratch);
-    await directoryVolume(scratch, null).extract(archives().at(-1)!);
+    await extract(archives().at(-1)!, scratch, null);
     assert.equal(file("scratch/convex/db"), "a deal, changed after the update");
 
+    // A backup from another machine, in an install whose files have edits of their own.
+    const elsewhere = join(host, "elsewhere");
+    mkdirSync(join(elsewhere, "convex"), { recursive: true });
+    mkdirSync(join(elsewhere, "credentials"));
+    put("elsewhere/convex/db", "a deal from the other machine");
+    put("elsewhere/data-epoch", "1\n");
+    put("elsewhere/credentials/integrations.env", "GMAIL_MAILBOX='on'\n");
+    const backup = join(host, "other.tar.gz"), damaged = join(host, "damaged.tar.gz");
+    await pack(elsewhere, backup, { app: { commit: b }, dataEpoch: 1, recordServiceContract: "1.0.0" });
+    const bytes = readFileSync(backup);
+    writeFileSync(damaged, bytes.subarray(0, bytes.length - 200));
     appendFileSync(join(install, "docker-compose.yml"), "# mine\n");
+    run = command("restore", damaged);
+    assert.deepEqual([run.status, run.stopped, now()], [1, false, old], run.said);
+    // On a new machine, Canon doesn't even start for one.
+    put("status", "created");
+    run = command("restore", damaged);
+    assert.deepEqual([run.status, now()], [1, { ...old, running: "created" }], run.said);
+    assert.equal(archives().some((path) => path.includes("restoring")), false);
+    put("breaks", `canon:${A}`);
+    put("volume/convex/kept", "what was here");
+    put("status", "running");
+    assert.equal(command("restore", backup).status, 1);
+    put("breaks", "");
+    run = command("restore", backup);
+    assert.equal(existsSync(join(install, ".env.integrations")), false);
+    assert.equal(file("volume/convex/kept"), "what was here", run.said);
+    put("cut", `canon:${A}`);
+    assert.equal(command("restore", backup).signal, "SIGKILL");
+    run = command("restore", backup);
+    assert.deepEqual([run.status, now()], [0, { ...old, data: "a deal from the other machine" }], run.said);
+    assert.deepEqual([file("install/.env.integrations"), existsSync(join(host, "volume/convex/kept"))], ["GMAIL_MAILBOX='on'", false]);
+    assert.match(file("install/docker-compose.yml"), /# mine/);
+    assert.equal(archives().some((path) => path.includes("restoring")), false);
+
     git(install, "-c", "user.name=A", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false", "commit", "-qam", "Mine");
     run = update();
     assert.match(run.said, /Update a fork/);

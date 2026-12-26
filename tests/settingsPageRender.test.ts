@@ -21,6 +21,7 @@ function renderSettingsPage(features: Record<string, boolean> = { billing: true,
     "@/lib/utils": { cn: (...classes: unknown[]) => classes.filter(Boolean).join(" ") },
     "./catalog": catalog,
     "./installed-release": { InstalledReleaseSection: () => null },
+    "@/components/shell/install-backups": { InstallBackupsSection: () => null },
     "./settings-ui": {
       useSettingsViewer: () => ({ isAdmin: true, features, needed: (key: string) => needed.includes(key) }),
       useSettingsSummaries: () => Object.fromEntries(catalog.SETTINGS_AREAS.map((area) => [area.key, { value: "Ready", facts: [] }])),
