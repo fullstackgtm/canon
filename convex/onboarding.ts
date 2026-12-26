@@ -99,8 +99,8 @@ async function availableSteps(ctx: QueryCtx, user: Member, org: Doc<"organizatio
   const paired = process.env.CANON_AUTH === "local" || process.env.CANON_AUTH === "convex";
   const allowed: Record<StepId, boolean> = {
     add_records: manual || csv,
-    // Where a mailbox can be linked and a plan can look through it, for those who may add what it finds.
-    link_mailbox: mailboxEnabled() && integrationEnabled("chatgpt") && manual && permissionOf(access, "contact").create,
+    // Where a mailbox can be linked, for those who may add what it finds. The people in it are listed without any plan.
+    link_mailbox: mailboxEnabled() && manual && permissionOf(access, "contact").create,
     // Only where the deployment has no model of its own, so it is what the steps after it run on. A Claude plan does it too.
     connect_chatgpt: strategy && integrationEnabled("chatgpt") && !integrationEnabled("openrouter"),
     review_icp: strategy,

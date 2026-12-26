@@ -21,6 +21,7 @@ import { addressOf, attributed, participantsOf, tokenOf, newToken, type HoldReas
 import type { ParsedMail } from "./lib/emailLog/mime";
 import { contactsByEmail } from "./conversationActions";
 import { clientFor } from "./records";
+import { knownTo } from "./associations";
 
 /** Deliveries one address accepts an hour. */
 const RATE = { limit: 120, windowMs: 3_600_000 };
@@ -160,16 +161,11 @@ export async function logInbound(ctx: ActionCtx, delivery: Delivery): Promise<Ou
 async function suggestUnknown(ctx: ActionCtx, to: { orgId: Id<"organizations">; userId: Id<"users">; conversationId: Id<"conversations"> }, participants: ReadonlyArray<{ email: string; name?: string }>, matched: ReadonlyMap<string, string>): Promise<number> {
   const unmatched = participants.filter((p) => !matched.has(p.email));
   if (!unmatched.length) return 0;
-  const register = clientFor(ctx);
-  const emails = unmatched.map((p) => p.email);
-  const known = new Set((await register.listRegister(to.orgId, "contact", { filter: [{ field: "email", op: "in", value: emails }], limit: emails.length * 2 })).rows
-    .flatMap((r) => (typeof r.values.email === "string" ? [r.values.email.trim().toLowerCase()] : [])));
   const domains = [...new Set(participants.map((p) => domainOfEmail(p.email)).filter((d) => !FREE_EMAIL_DOMAINS.has(d)))];
-  const knownDomains = new Set(domains.length ? (await register.listRegister(to.orgId, "account", { filter: [{ field: "domain", op: "in", value: domains }], limit: domains.length * 2 })).rows
-    .flatMap((r) => (typeof r.values.domain === "string" ? [r.values.domain.trim().toLowerCase()] : [])) : []);
+  const known = await knownTo(clientFor(ctx), to.orgId, unmatched.map((p) => p.email), domains);
   const planned = planSuggestions({
     callKey: to.conversationId, attendees: participants.map((p) => ({ email: p.email, name: p.name ?? null })),
-    knownEmails: new Set([...matched.keys(), ...known]), knownDomains, meetingDomains: domains, hasDeal: true, recent: true,
+    knownEmails: new Set([...matched.keys(), ...known.emails]), knownDomains: known.domains, meetingDomains: domains, hasDeal: true, recent: true,
     read: { companyNames: {}, titles: {}, opportunity: null },
   });
   return planned.length ? ctx.runMutation(internal.callSuggestions.record, { ...to, suggestions: planned, reason: "suggested" }) : 0;

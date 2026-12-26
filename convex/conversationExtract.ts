@@ -5,6 +5,10 @@
  * through the facts ledger; `finish` records the pass. A pass reads only messages stored since the last one, with
  * a few before them for context (lib/conversations/extract.ts).
  *
+ * An email thread whose owner has no ChatGPT plan goes to convex/conversationPeople.ts instead, which lists the people
+ * on it without one. Its owner can then have their Claude plan look through such threads, one a call and only while they
+ * press for it (`claimNext`).
+ *
  * Nothing read is lost to a missing plan or a failed call: connecting ChatGPT puts the skipped threads back
  * (`resume`), a failed call is tried again a few times (`failed`), and `findings` tells the owner what came of it all.
  */
@@ -52,28 +56,39 @@ async function heldUntil(ctx: QueryCtx, userId: Id<"users">, now: number): Promi
   return until !== undefined && until > now ? until : null;
 }
 
-/** Claim the conversations whose quiet period is over and start a pass for each: one only for an owner whose plan's limit has just passed. */
+/**
+ * Claim the conversations whose quiet period is over and start a pass for each: one only for an owner whose plan's
+ * limit has just passed. Email of owners with no plan costs none, so all of it found is listed at once; `listing`
+ * claims only that, when one list is done and there may be more.
+ */
 export const startDue = internalMutation({
-  args: {},
-  handler: async (ctx): Promise<number> => {
-    if (!integrationEnabled("chatgpt")) return 0;
+  args: { listing: v.optional(v.literal(true)) },
+  handler: async (ctx, { listing }): Promise<number> => {
     const now = Date.now();
     const due = await ctx.db.query("conversations").withIndex("by_extractDueAt", (q) => q.gt("extractDueAt", 0).lte("extractDueAt", now)).take(SCAN);
     const auths = new Map<Id<"users">, Doc<"chatgptAuth"> | null>();
     /** Owners whose limit has passed, with one thread finding out what their plan says now. */
     const probing = new Set<Id<"users">>();
+    const lease = now + LEASE_MS;
+    const lists = new Map<string, { orgId: Id<"organizations">; userId: Id<"users">; conversationIds: Id<"conversations">[] }>();
     let started = 0;
     for (const c of due) {
-      if (started >= BATCH) break;
       if (!auths.has(c.ownerUserId)) auths.set(c.ownerUserId, await authOf(ctx, c.ownerUserId));
       const auth = auths.get(c.ownerUserId);
+      if (c.channel === "email" && !(integrationEnabled("chatgpt") && auth?.status === "connected")) {
+        const key = `${c.orgId} ${c.ownerUserId}`, list = lists.get(key) ?? { orgId: c.orgId, userId: c.ownerUserId, conversationIds: [] };
+        list.conversationIds.push(c._id);
+        lists.set(key, list);
+        await ctx.db.patch(c._id, { extractDueAt: lease, extractSkipped: undefined });
+        continue;
+      }
+      if (listing || started >= BATCH) continue;
       const limit = auth?.limitedUntil;
       const waits = limit !== undefined && (limit > now ? limit : probing.has(c.ownerUserId) || (auth?.probeLease ?? 0) > now ? now : null);
       if (typeof waits === "number") {
         await ctx.db.patch(c._id, { extractDueAt: waits + PROBE_MS });
         continue;
       }
-      const lease = now + LEASE_MS;
       if (auth && limit !== undefined) {
         probing.add(c.ownerUserId);
         await ctx.db.patch(auth._id, { probeLease: lease });
@@ -83,7 +98,12 @@ export const startDue = internalMutation({
       await ctx.scheduler.runAfter(Math.floor((started * SPREAD_MS) / BATCH), internal.conversationExtractActions.extract, { conversationId: c._id, lease });
       started++;
     }
-    return started;
+    let listed = 0;
+    for (const list of lists.values()) {
+      await ctx.scheduler.runAfter(0, internal.conversationPeople.list, { ...list, lease });
+      listed += list.conversationIds.length;
+    }
+    return started + listed;
   },
 });
 
@@ -236,6 +256,45 @@ export const failed = internalMutation({
   },
 });
 
+/** Calls that failed on a thread before a press stops trying it; its next message, or ChatGPT, starts over. */
+const PRESS_TRIES = 3;
+/** The threads a member's Claude plan could look through: those read without a plan, then those where a call failed, the one tried least first. */
+async function pressable(ctx: QueryCtx, accounts: ReadonlyArray<{ _id: string }>): Promise<Doc<"conversations">[]> {
+  const of = async (reason: string) => (await Promise.all(accounts.map((a) => ctx.db.query("conversations").withIndex("by_accountRef_and_extractSkipped_and_lastMessageAt", (q) => q.eq("accountRef", a._id).eq("extractSkipped", reason)).order("desc").take(COUNT_MAX + 1)))).flat()
+    .filter((c) => c.extractDueAt === undefined || reason === SKIP.modelFailed).sort((a, b) => b.lastMessageAt - a.lastMessageAt);
+  return [...await of(SKIP.listed), ...await of(SKIP.noPlan), ...(await of(SKIP.modelFailed)).filter((c) => (c.extractAttempts ?? 0) < PRESS_TRIES).sort((a, b) => (a.extractAttempts ?? 0) - (b.extractAttempts ?? 0))];
+}
+
+/**
+ * The next thread for the caller's Claude plan, latest first, held by a lease as a pass on ChatGPT is; null when none is
+ * left, or ChatGPT is connected and looks through them itself. Only for the press of a button: nothing else calls it.
+ */
+export const claimNext = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<{ conversationId: Id<"conversations">; lease: number; was: string } | null> => {
+    if (await agentClientOf(ctx)) throw new ConvexError("Only a person can start this on their Claude plan.");
+    const user = await requireUser(ctx);
+    if (await chatgptConnected(ctx, user._id)) return null;
+    const next = (await pressable(ctx, await readAccounts(ctx, user._id, user.orgId)))[0];
+    const was = next?.extractSkipped;
+    if (!next || !was) return null;
+    const lease = Date.now() + LEASE_MS;
+    await ctx.db.patch(next._id, { extractDueAt: lease, extractSkipped: undefined });
+    return { conversationId: next._id, lease, was };
+  },
+});
+
+/** A press gives back a thread its call didn't read: as it was, or as one where the call failed. No timer tries it again. */
+export const giveBack = internalMutation({
+  args: { conversationId: v.id("conversations"), lease: v.number(), was: v.string(), failed: v.boolean() },
+  handler: async (ctx, args): Promise<null> => {
+    const c = await ctx.db.get(args.conversationId);
+    // A new message set its own due time meanwhile: it is looked at again then.
+    if (c?.extractDueAt === args.lease) await ctx.db.patch(c._id, { extractDueAt: undefined, ...(args.failed ? { extractSkipped: SKIP.modelFailed, extractAttempts: (c.extractAttempts ?? 0) + 1 } : { extractSkipped: args.was }) });
+    return null;
+  },
+});
+
 /** The member's linked accounts in the workspace that Canon may read. */
 async function readAccounts(ctx: QueryCtx, userId: Id<"users">, orgId: Id<"organizations">) {
   const email = await ctx.db.query("emailAccounts").withIndex("by_userId", (q) => q.eq("userId", userId)).take(ACCOUNTS_MAX);
@@ -247,21 +306,39 @@ async function readAccounts(ctx: QueryCtx, userId: Id<"users">, orgId: Id<"organ
  * Put back the threads a member's plan never looked through: read before they connected ChatGPT, while reading was
  * off, or after too many failed calls. RESUME_BATCH a step, a cron batch of them due every RESUME_EVERY_MS after the
  * batches already put back (`resumedUntil`), however often it is asked for: a long backlog neither floods the plan nor
- * holds up everyone else's.
+ * holds up everyone else's. With no plan, the email among them goes to the list that needs none.
  */
 export const resume = internalMutation({
   args: { userId: v.id("users") },
   handler: async (ctx, args): Promise<number> => {
     const user = await ctx.db.get(args.userId);
     const auth = user ? await authOf(ctx, user._id) : null;
-    if (!user || !auth || !(await chatgptConnected(ctx, user._id))) return 0;
+    if (!user) return 0;
     const now = Date.now();
+    if (!auth || !(await chatgptConnected(ctx, user._id))) {
+      let due = 0;
+      for (const account of await readAccounts(ctx, user._id, user.orgId)) {
+        if (!("address" in account)) continue;
+        for (const reason of [SKIP.noPlan, SKIP.off, SKIP.modelFailed]) {
+          const rows = (await ctx.db.query("conversations").withIndex("by_accountRef_and_extractSkipped_and_lastMessageAt", (q) => q.eq("accountRef", account._id).eq("extractSkipped", reason)).take(RESUME_BATCH - due))
+            // What Claude couldn't read after PRESS_TRIES stays given up; ChatGPT tries more often than that.
+            .filter((c) => reason !== SKIP.modelFailed || (c.extractAttempts ?? 0) > PRESS_TRIES);
+          for (const c of rows) await ctx.db.patch(c._id, { extractDueAt: now, extractSkipped: undefined, extractAttempts: undefined });
+          due += rows.length;
+          if (due >= RESUME_BATCH) break;
+        }
+        if (due >= RESUME_BATCH) break;
+      }
+      if (due) await ctx.scheduler.runAfter(0, internal.conversationExtract.startDue, { listing: true });
+      if (due >= RESUME_BATCH) await ctx.scheduler.runAfter(0, internal.conversationExtract.resume, { userId: user._id });
+      return due;
+    }
     const from = Math.max(auth.resumedUntil ?? 0, now);
     let put = 0;
     for (const account of await readAccounts(ctx, user._id, user.orgId)) {
-      for (const reason of [SKIP.noPlan, SKIP.modelFailed, SKIP.off]) {
+      for (const reason of [SKIP.listed, SKIP.noPlan, SKIP.modelFailed, SKIP.off, SKIP.oneWay]) {
         if (put >= RESUME_BATCH) break;
-        const rows = await ctx.db.query("conversations").withIndex("by_accountRef_and_extractSkipped", (q) => q.eq("accountRef", account._id).eq("extractSkipped", reason)).order("desc").take(RESUME_BATCH - put);
+        const rows = await ctx.db.query("conversations").withIndex("by_accountRef_and_extractSkipped_and_lastMessageAt", (q) => q.eq("accountRef", account._id).eq("extractSkipped", reason)).order("desc").take(RESUME_BATCH - put);
         for (const c of rows) {
           await ctx.db.patch(c._id, { extractDueAt: from + Math.floor(put / BATCH) * RESUME_EVERY_MS, extractSkipped: undefined, extractAttempts: undefined });
           put++;
@@ -300,31 +377,35 @@ const PENDING_MAX = 500;
 /**
  * What came of reading the caller's messages, for Home, the conversations page and the "Read my messages" panels:
  * whether the 90 days are still being read or stopped short, how many threads are still to be looked through and why any are not, and
- * what waits for them to accept. Null when they let Canon read nothing.
+ * what waits for them to accept. Without ChatGPT, email's people are listed all the same, and `pressable` threads wait
+ * for a press on their Claude plan. Null when they let Canon read nothing.
  */
 export const findings = query({
   args: {},
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
-    if (!user || !integrationEnabled("chatgpt")) return null;
+    if (!user) return null;
     const accounts = await readAccounts(ctx, user._id, user.orgId);
     if (!accounts.length) return null;
     const now = Date.now();
-    const counts = { conversations: 0, queued: 0, noPlan: 0, failed: 0, gaveUp: 0 };
+    const counts = { conversations: 0, queued: 0, noPlan: 0, failed: 0, gaveUp: 0, /** Of those, the ones a press no longer tries. */ pressGaveUp: 0 };
     for (const { _id: ref } of accounts) {
-      const skipped = (reason: string) => ctx.db.query("conversations").withIndex("by_accountRef_and_extractSkipped", (q) => q.eq("accountRef", ref).eq("extractSkipped", reason)).take(COUNT_MAX + 1);
+      const skipped = (reason: string) => ctx.db.query("conversations").withIndex("by_accountRef_and_extractSkipped_and_lastMessageAt", (q) => q.eq("accountRef", ref).eq("extractSkipped", reason)).take(COUNT_MAX + 1);
       const failed = await skipped(SKIP.modelFailed);
       const due = await ctx.db.query("conversations").withIndex("by_accountRef_and_extractDueAt", (q) => q.eq("accountRef", ref).gt("extractDueAt", 0)).take(COUNT_MAX + 1);
       counts.conversations += (await ctx.db.query("conversations").withIndex("by_accountRef_and_externalThreadId", (q) => q.eq("accountRef", ref)).take(COUNT_MAX + 1)).length;
       counts.queued += due.filter((c) => c.extractSkipped !== SKIP.modelFailed).length;
       counts.noPlan += (await skipped(SKIP.noPlan)).filter((c) => c.extractDueAt === undefined).length;
       counts.failed += failed.length;
-      counts.gaveUp += failed.filter((c) => c.extractDueAt === undefined).length;
+      const gaveUp = failed.filter((c) => c.extractDueAt === undefined);
+      counts.gaveUp += gaveUp.length;
+      counts.pressGaveUp += gaveUp.filter((c) => (c.extractAttempts ?? 0) >= PRESS_TRIES).length;
     }
     const mine = (status: "pending" | "created" | "dismissed", max: number) => ctx.db.query("callSuggestions")
       .withIndex("by_orgId_and_userId_and_status", (q) => q.eq("orgId", user.orgId).eq("userId", user._id).eq("status", status)).order("desc").take(max);
-    const pending = (await mine("pending", PENDING_MAX)).filter((s) => s.conversationId && !s.dealId);
-    const access = await accessFor(ctx, user);
+    const waiting = await mine("pending", PENDING_MAX);
+    const pending = waiting.filter((s) => s.conversationId && !s.dealId);
+    const access = await accessFor(ctx, user), connected = await chatgptConnected(ctx, user._id);
     const of = (kind: string) => pending.filter((s) => s.kind === kind).length;
     const backfilled = accounts.map((a) => a.ingestBackfilledAt);
     // A read holds a lease from one page to the next; one that stopped has none until the daily pass takes it up.
@@ -333,10 +414,14 @@ export const findings = query({
       reading: unfinished.includes(true), stopped: unfinished.includes(false),
       /** The first read runs, or ended in the last week. */
       recent: backfilled.some((at) => at === undefined || now - at < RECENT_MS),
-      ...counts, countMax: COUNT_MAX,
-      connected: await chatgptConnected(ctx, user._id),
+      ...counts, countMax: COUNT_MAX, pressable: connected ? 0 : (await pressable(ctx, accounts)).length, channels: [...new Set(accounts.map((a) => ("address" in a ? "email" as const : "linkedin" as const)))],
+      connected,
       limitedUntil: await heldUntil(ctx, user._id, now),
       found: { companies: of("account"), people: of("contact"), deals: of("deal") },
+      /** More wait than are counted here and listed at once. */
+      foundMore: waiting.length >= PENDING_MAX,
+      /** Some are there because both sides wrote, and no plan read what about. */
+      listed: pending.some((s) => s.spoke),
       canCreateDeals: can(user, "deals.write") && may(access, "deal", "create"),
       // Something was suggested and decided before: with nothing waiting now, that is not "found nothing".
       reviewed: [...await mine("created", 50), ...await mine("dismissed", 50)].some((s) => s.conversationId),

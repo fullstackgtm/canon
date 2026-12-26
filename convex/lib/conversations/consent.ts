@@ -3,26 +3,27 @@
  * stored with the consent; change the version whenever the text changes. Shared by the settings card and
  * conversations.setIntake, the way lib/linkedin/risk.ts is for connecting.
  */
-export const INTAKE_TEXT_VERSION = "2026-12-24";
+export const INTAKE_TEXT_VERSION = "2026-12-26";
 
 export const INTAKE_TEXT = [
   "Canon reads your 1:1 LinkedIn conversations with people outside your team: the last 90 days now, and new messages as they arrive. Group chats and spam are skipped.",
   "It keeps the message text, so what it later suggests for your records can quote the conversation.",
   "You, and teammates whose role may read your activity, see the text. Everyone else sees only that a conversation happened.",
-  "Your own ChatGPT plan looks through each conversation for companies, people and deals to suggest, and for updates to records you have. Without a plan connected, nothing is suggested.",
+  "Your own ChatGPT plan, once connected, looks through each conversation for companies, people and deals to suggest, and for updates to records you have. Your Claude plan does the same only when you press for it, a few conversations at a time. Without a plan, nothing is suggested from LinkedIn.",
   "Suggested companies, people and deals are added only when you accept them.",
   "Turn this off at any time. \"Delete what was read\" then removes the stored text.",
 ] as const;
 
 
 /** The same for a linked Gmail inbox (CI2). */
-export const EMAIL_INTAKE_TEXT_VERSION = "2026-12-24-email";
+export const EMAIL_INTAKE_TEXT_VERSION = "2026-12-26-email";
 
 export const EMAIL_INTAKE_TEXT = [
   "Canon reads the email in this inbox, received and sent, with people outside your team: the last 90 days now, and new mail as it arrives. Newsletters, automated mail and bulk sends are skipped.",
   "It keeps the text of each email, without the quoted history, so what it later suggests for your records can quote the thread.",
   "You, and teammates whose role may read your activity, see the text. Everyone else sees only that an email was sent or received.",
-  "Your own ChatGPT plan looks through each thread for companies, people and deals to suggest, and for updates to records you have. Without a plan connected, nothing is suggested.",
+  "Canon suggests the people you and they both wrote to, and their companies, from who wrote to whom and when. This needs no AI plan.",
+  "Your own ChatGPT plan, once connected, also looks through each thread for open deals and more people to suggest, and for updates to records you have. Your Claude plan does the same only when you press for it, a few threads at a time.",
   "Suggested companies, people and deals are added only when you accept them.",
   "Turn this off at any time. \"Delete what was read\" then removes the stored text.",
 ] as const;

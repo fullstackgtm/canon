@@ -97,6 +97,7 @@ import type * as contactSweepActions from "../contactSweepActions.js";
 import type * as conversationActions from "../conversationActions.js";
 import type * as conversationExtract from "../conversationExtract.js";
 import type * as conversationExtractActions from "../conversationExtractActions.js";
+import type * as conversationPeople from "../conversationPeople.js";
 import type * as conversationView from "../conversationView.js";
 import type * as conversations from "../conversations.js";
 import type * as conversationsApi from "../conversationsApi.js";
@@ -1036,6 +1037,7 @@ declare const fullApi: ApiFromModules<{
   conversationActions: typeof conversationActions;
   conversationExtract: typeof conversationExtract;
   conversationExtractActions: typeof conversationExtractActions;
+  conversationPeople: typeof conversationPeople;
   conversationView: typeof conversationView;
   conversations: typeof conversations;
   conversationsApi: typeof conversationsApi;

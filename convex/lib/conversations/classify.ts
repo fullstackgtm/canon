@@ -15,7 +15,7 @@ export type ConversationClass = "sales" | "customer" | "vendor" | "marketing" | 
 export const SALES_MIN_CONFIDENCE = 0.6;
 
 /** Sender mailboxes that are never a person writing to us. */
-const BULK_LOCAL = /^(no-?reply|do-?not-?reply|notifications?|newsletters?|marketing|mailer|mailer-daemon|bounces?|digest|alerts?|billing|receipts?|invoices?|webinars?)([+._-].*)?$/i;
+export const BULK_LOCAL = /^(no-?reply|do-?not-?reply|notifications?|newsletters?|marketing|mailer|mailer-daemon|bounces?|digest|alerts?|billing|receipts?|invoices?|webinars?)([+._-].*)?$/i;
 
 /** Text that only bulk and automated mail carries. */
 const BULK_TEXT = /\b(unsubscribe|manage (your )?(email )?preferences|view (this email )?in (your )?browser|you('| a)re receiving this|opt[- ]out)\b/i;

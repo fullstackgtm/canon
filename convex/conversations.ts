@@ -18,7 +18,15 @@ import { can } from "./lib/capabilities";
 import { INTAKE_CONSENT } from "./lib/conversations/consent";
 import { BACKFILL_DAYS, EXTRACT_QUIET_MS, emailMessageKey, emailReceivedKey, messageKey, replyKey, slugOf } from "./lib/conversations/intake";
 import { advanceIntakeJob, finishIntakeJob, startIntakeJob } from "./lib/conversations/intakeJob";
-import { accountCopy, eraseConversation, firstCopy, linkContacts, storedInOrg } from "./lib/conversations/store";
+import { isOurSide, teamOf } from "./lib/calls/suggestions";
+import { exchangeWith, type MessageHead } from "./lib/conversations/extract";
+import { accountCopy, eraseConversation, firstCopy, linkContacts, ownerHeads, ownerMessage, storedInOrg } from "./lib/conversations/store";
+import { chatgptConnected } from "./chatgptAuth";
+import { currentContact } from "./dealCommittee";
+import { languageOf } from "./lib/email/languages";
+import { comeBackOn, readReceived } from "./lib/email/replies";
+import { dayOrder } from "./lib/region";
+import { LISTED_DAYS } from "./lib/unanswered";
 import { sentByCanon } from "./lib/email/canonSends";
 import { emailThreadKey, messageIdForms } from "./lib/email/messageIds";
 import { loggingMember } from "./emailLog";
@@ -238,13 +246,15 @@ export const emailIntakeAccount = internalQuery({
 /** Who is on the inbox owner's team, by Granola's rules (lib/calls/suggestions.ts teamOf): members and what an admin added. */
 export const emailTeam = internalQuery({
   args: { orgId: v.id("organizations") },
-  handler: async (ctx, args): Promise<{ memberEmails: string[]; ourTeam: string[] }> => {
-    const members = (await ctx.db.query("users").withIndex("by_orgId", (q) => q.eq("orgId", args.orgId)).take(MEMBERS_MAX)).filter((m) => m.isActive);
-    const granola = await ctx.db.query("integrations").withIndex("by_orgId_provider", (q) => q.eq("orgId", args.orgId).eq("provider", "granola")).first();
-    const ourTeam = Array.isArray(granola?.syncConfig?.granolaOurTeam) ? (granola.syncConfig.granolaOurTeam as unknown[]).filter((x): x is string => typeof x === "string") : [];
-    return { memberEmails: members.map((m) => m.email.toLowerCase()), ourTeam };
-  },
+  handler: (ctx, args) => emailTeamOf(ctx, args.orgId),
 });
+
+async function emailTeamOf(ctx: QueryCtx, orgId: Id<"organizations">): Promise<{ memberEmails: string[]; ourTeam: string[] }> {
+  const members = (await ctx.db.query("users").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(MEMBERS_MAX)).filter((m) => m.isActive);
+  const granola = await ctx.db.query("integrations").withIndex("by_orgId_provider", (q) => q.eq("orgId", orgId).eq("provider", "granola")).first();
+  const ourTeam = Array.isArray(granola?.syncConfig?.granolaOurTeam) ? (granola.syncConfig.granolaOurTeam as unknown[]).filter((x): x is string => typeof x === "string") : [];
+  return { memberEmails: members.map((m) => m.email.toLowerCase()), ourTeam };
+}
 
 /** The contact a cadence of this sender enrolled under LinkedIn provider id `providerId`, newest first. */
 export const contactForProviderId = internalQuery({
@@ -363,8 +373,12 @@ const answerOf = (messageId: string, contactId: string | undefined) => `${messag
  * One intake matched meanwhile is kept.
  */
 export async function matchLate(ctx: MutationCtx, conversation: Doc<"conversations">, contactId: string, now: number) {
-  if (conversation.contactIds.length) return;
-  await ctx.db.patch(conversation._id, { contactIds: [contactId] });
+  if (!conversation.contactIds.length) await attach(ctx, conversation, contactId, now);
+}
+
+/** Put a conversation on one more person's record, its messages so far on their timeline. */
+async function attach(ctx: MutationCtx, conversation: Doc<"conversations">, contactId: string, now: number) {
+  await ctx.db.patch(conversation._id, { contactIds: [...conversation.contactIds, contactId] });
   await linkContacts(ctx, conversation.orgId, conversation._id, [contactId]);
   const earlier = await ctx.db.query("conversationMessages").withIndex("by_conversationId_and_at", (q) => q.eq("conversationId", conversation._id)).take(ATTACH_MAX);
   const timeline = conversation.channel === "linkedin" ? linkedinTimeline(conversation.ownerUserId) : emailTimeline(conversation.ownerUserId, false);
@@ -372,24 +386,95 @@ export async function matchLate(ctx: MutationCtx, conversation: Doc<"conversatio
 }
 
 /**
- * A person was added from one conversation: the owner's other threads with them are matched too, one a step (each
- * logs up to ATTACH_MAX messages), so all of it shows on their record.
+ * A person was added from one conversation (`conversationId`): it and the owner's other threads with them are matched to
+ * them, one a step (each logs up to ATTACH_MAX messages), so all of it shows on their record. Then Home hears where
+ * the owner and they stand.
  */
 export const matchPerson = internalMutation({
-  args: { ownerUserId: v.id("users"), orgId: v.id("organizations"), email: v.string(), contactId: v.string() },
-  handler: async (ctx, args) => {
-    const rows = ctx.db.query("conversations").withIndex("by_ownerUserId_and_counterpart_email", (q) => q.eq("ownerUserId", args.ownerUserId).eq("counterpart.email", args.email));
-    for await (const c of rows) {
-      if (c.orgId !== args.orgId || c.contactIds.length) continue;
-      await matchLate(ctx, c, args.contactId, Date.now());
+  args: { ownerUserId: v.id("users"), orgId: v.id("organizations"), email: v.string(), contactId: v.string(), conversationId: v.optional(v.id("conversations")) },
+  handler: async (ctx, { conversationId, ...args }): Promise<void> => {
+    /** Whether this one still has to be matched: others on it may have been added before them. Not while its owner keeps Canon out of the inbox; mail they logged themselves has none. */
+    const open = async (c: Doc<"conversations">) => c.orgId === args.orgId && c.ownerUserId === args.ownerUserId && c.contactIds.length < CONTACTS_MAX
+      && !(await Promise.all(c.contactIds.map(async (id) => (await currentContact(ctx, args.orgId, id)) ?? id))).includes(args.contactId)
+      && (c.accountRef === loggedAccountRef(c.ownerUserId) || !await conversationClosed(ctx, c._id));
+    const from = conversationId && await ctx.db.get(conversationId);
+    if (from && await open(from)) {
+      await attach(ctx, from, args.contactId, Date.now());
       await ctx.scheduler.runAfter(0, internal.conversations.matchPerson, args);
       return;
     }
+    const rows = ctx.db.query("conversations").withIndex("by_ownerUserId_and_counterpart_email", (q) => q.eq("ownerUserId", args.ownerUserId).eq("counterpart.email", args.email));
+    for await (const c of rows) {
+      if (!await open(c)) continue;
+      await attach(ctx, c, args.contactId, Date.now());
+      await ctx.scheduler.runAfter(0, internal.conversations.matchPerson, args);
+      return;
+    }
+    await tellHome(ctx, args);
   },
 });
 
-const mergedPeople = (a: NonNullable<Doc<"conversations">["participants"]>, b: NonNullable<Doc<"conversations">["participants"]>) =>
-  [...new Map([...b, ...a].map((p) => [p.email, p])).values()].slice(0, 20);
+/** Threads with one person, and the latest emails of each, looked at for where the owner and they stand. */
+const HOME_THREADS = 20;
+const HOME_LINKS = 100;
+const HOME_HEADS = 30;
+const HOME_BYTES = 6_000_000;
+
+/**
+ * Someone just added wrote with the owner before Canon knew them. The latest email between them goes where it would have
+ * gone had they been in Canon then: theirs waits for the owner's answer, the owner's own waits for theirs
+ * (emailAccounts.logReceived, logSent). A request to be left alone holds, whatever was written since. Nothing older than
+ * Home shows comes up.
+ */
+async function tellHome(ctx: MutationCtx, { orgId, ownerUserId, email, contactId }: { orgId: Id<"organizations">; ownerUserId: Id<"users">; email: string; contactId: string }) {
+  const budget = { bytes: HOME_BYTES };
+  const found: Array<{ head: MessageHead; answers: string | null; inbox: Doc<"emailAccounts"> }> = [];
+  const links = await ctx.db.query("conversationContacts").withIndex("by_orgId_and_contactId", (q) => q.eq("orgId", orgId).eq("contactId", contactId)).take(HOME_LINKS);
+  const threads = (await Promise.all(links.map((l) => ctx.db.get(l.conversationId)))).flatMap((c) => (c ? [c] : [])).sort((a, b) => b.lastMessageAt - a.lastMessageAt).slice(0, HOME_THREADS);
+  for (const c of threads) {
+    const account = c.channel === "email" && c.ownerUserId === ownerUserId && c.lastMessageAt > Date.now() - LISTED_DAYS * DAY_MS && budget.bytes > 0 ? await accountOf(ctx, c.accountRef) : null;
+    if (account?.channel !== "email" || await intakeClosed(ctx, account)) continue;
+    const heads = await ownerHeads(ctx, c, ownerUserId, HOME_HEADS, budget);
+    const { theirs, ours } = exchangeWith(email, heads);
+    for (const head of [theirs, ours]) if (head && head.at > Date.now() - LISTED_DAYS * DAY_MS) found.push({ head, answers: heads.find((h) => h.direction === "out" && h.at < head.at)?.id ?? null, inbox: account.row });
+  }
+  const latest = (direction: "in" | "out") => found.filter((f) => f.head.direction === direction).reduce<(typeof found)[number] | null>((a, b) => (a && a.head.at >= b.head.at ? a : b), null);
+  const theirs = latest("in"), ours = latest("out");
+  if (theirs) {
+    const { head, inbox } = theirs;
+    // A new subject answers the owner's email all the same, when that came first.
+    const answers = theirs.answers ?? (ours && ours.head.at < head.at ? ours.head.id : null);
+    const text = (await ownerMessage(ctx, orgId, ownerUserId, head.id))?.text ?? "";
+    const order = dayOrder(await ctx.db.get(orgId));
+    const read = readReceived({ from: head.from, subject: head.subject, body: text, inbox: inbox.address, now: Date.now(), order });
+    if (read.kind === "reply" && (read.class === "unsubscribe" || !ours || head.at > ours.head.at)) {
+      const backOn = read.class === "not_now" ? comeBackOn(read.said, head.at, order) : null;
+      const language = languageOf(read.said);
+      await ctx.runMutation(internal.emailAccounts.logReceived, {
+        orgId, userId: ownerUserId, contactId, from: head.from, to: inbox.address, subject: head.subject, messageId: head.id, at: head.at, reply: "reply", quiet: true,
+        ...(read.class ? { class: read.class } : {}), ...(backOn ? { backOn } : {}), ...(language ? { language } : {}), ...(answers ? { inReplyTo: answers } : {}),
+      });
+    }
+  }
+  // A teammate's email is theirs to follow up.
+  if (ours && (!theirs || ours.head.at >= theirs.head.at) && ours.head.from.toLowerCase() === ours.inbox.address.toLowerCase()) {
+    const { head, inbox } = ours;
+    // A colleague on it is not someone to wait for (emailActions.sentMail).
+    const { memberEmails, ourTeam } = await emailTeamOf(ctx, orgId);
+    const team = teamOf(memberEmails, ourTeam), outside = head.to.filter((to) => to !== inbox.address.toLowerCase() && !isOurSide(team, to));
+    await ctx.runMutation(internal.emailAccounts.logSent, {
+      accountId: inbox._id, subject: head.subject, messageId: head.id, at: head.at, to: [email], providerIds: [],
+      // To comes before Cc in what is stored.
+      people: [{ contactId, address: email, addressed: outside[0] === email }], awaits: outside.length === 1,
+    });
+  }
+}
+
+/** Everyone on a thread, once each, with the first name any of its emails gave them. */
+const mergedPeople = (a: NonNullable<Doc<"conversations">["participants"]>, b: NonNullable<Doc<"conversations">["participants"]>) => {
+  const named = new Map([...b, ...a].flatMap((p) => (p.name ? [[p.email, p] as const] : [])));
+  return [...new Map([...b, ...a].map((p) => [p.email, named.get(p.email) ?? p])).values()].slice(0, 20);
+};
 
 const direction = v.union(v.literal("in"), v.literal("out"));
 
@@ -647,6 +732,8 @@ export const backfillAdvance = internalMutation({
     }
     await advanceIntakeJob(ctx, found, now, step, 0);
     await finishIntakeJob(ctx, found, now, { done: true });
+    // Its people are listed now, not at the next scheduled look (conversationPeople.ts).
+    await ctx.scheduler.runAfter(0, internal.conversationExtract.startDue, { listing: true });
     await patchIntake(ctx, found, { ingestBackfillCursor: undefined, ingestBackfilledAt: row.ingestBackfilledAt ?? now, ingestSyncedAt: now, ingestLeaseUntil: undefined }, null);
   },
 });
@@ -663,7 +750,11 @@ export const reconcile = internalMutation({
       ...(await ctx.db.query("linkedinAccounts").withIndex("by_status", (q) => q.eq("status", "ok")).take(ACCOUNTS_MAX)).map((row) => ({ channel: "linkedin" as const, row })),
       ...(await ctx.db.query("emailAccounts").withIndex("by_status", (q) => q.eq("status", "ok")).take(ACCOUNTS_MAX)).map((row) => ({ channel: "email" as const, row })),
     ];
-    for (const found of rows) await startPass(ctx, found, Math.floor(Math.random() * RECONCILE_SPREAD_MS));
+    for (const found of rows) {
+      await startPass(ctx, found, Math.floor(Math.random() * RECONCILE_SPREAD_MS));
+      // Threads left behind without a plan, from before the list that needs none or since a plan was disconnected.
+      if (found.channel === "email" && found.row.ingest && !await intakeClosed(ctx, found) && !await chatgptConnected(ctx, found.row.userId)) await ctx.scheduler.runAfter(0, internal.conversationExtract.resume, { userId: found.row.userId });
+    }
   },
 });
 

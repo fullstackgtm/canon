@@ -280,11 +280,13 @@ test("count-ordered aggregates retain the largest groups and count every matchin
 test("Claude tool calls reject schema violations and retry once", async () => {
   await hegel.testAsync(async (tc) => {
     const answer = tc.draw(label);
+    // A field the schema wants even when there is nothing to say, as the conversation facts are asked for.
+    const note = tc.draw(gs.booleans()) ? answer : null;
     const bad = tc.draw(gs.sampledFrom(["not json", "{}", '{"answer":5}', '{"answer":"valid","extra":true}']));
     const recovers = tc.draw(gs.booleans());
     let attempts = 0;
     const result = forcedToolCall("Describe the account", "answer", {
-      type: "object", properties: { answer: { type: "string" } }, required: ["answer"], additionalProperties: false,
+      type: "object", properties: { answer: { type: "string" }, note: { type: ["string", "null"] } }, required: ["answer", "note"], additionalProperties: false,
     }, "sonnet", {
       provider: "claude-code", apiKey: "test-plan-token",
       claudeCode: { baseUrl: "https://records.example.test", serviceToken: "service-token", userId: "test-user" },
@@ -292,10 +294,10 @@ test("Claude tool calls reject schema violations and retry once", async () => {
         assert.equal(input, "https://records.example.test/v1/claude-code/run");
         assert.equal(init?.redirect, "error");
         attempts += 1;
-        return Response.json({ text: attempts === 2 && recovers ? JSON.stringify({ answer }) : bad });
+        return Response.json({ text: attempts === 2 && recovers ? JSON.stringify({ answer, note }) : bad });
       },
     });
-    if (recovers) assert.deepEqual(await result, { answer });
+    if (recovers) assert.deepEqual(await result, { answer, note });
     else await assert.rejects(result, /invalid structured response/);
     assert.equal(attempts, 2);
   }, settings);

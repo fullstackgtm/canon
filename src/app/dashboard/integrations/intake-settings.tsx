@@ -14,7 +14,8 @@ import { granolaReadState, readStateOf, StatusDot, statusTextClass, type ReadSta
 import { useGranolaDisconnect } from "./granola-card";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { FindingsText, useFindings } from "@/components/crm/conversation-findings";
-import { ChatgptConnect } from "./chatgpt-card";
+import { ConnectPlan, usePlanNames } from "@/components/connect-plan";
+import { useClickPlan } from "@/lib/use-click-plan";
 
 type Channel = keyof typeof INTAKE_CONSENT;
 type AccountId = Id<"linkedinAccounts"> | Id<"emailAccounts">;
@@ -100,22 +101,25 @@ function useRun() {
 }
 
 /**
- * Above the "Read my messages" switches: that suggestions need the person's ChatGPT plan, with the sign-in, until
- * they connect it; and what reading has found so far, with the link to it.
+ * Above the "Read my messages" switches: what suggestions come without a plan and what a plan adds, with the sign-in
+ * until one is connected; and what reading has found so far, with the link to it.
  */
-export function ReadingResults() {
-  const chatgpt = useQuery(api.chatgptAuth.status);
+export function ReadingResults({ channel }: { channel: Channel }) {
   const available = useQuery(api.integrationsAvailable.status)?.chatgpt;
+  const { plan, loading } = useClickPlan();
+  const names = usePlanNames();
   const findings = useFindings();
-  if (!chatgpt || !available) return null;
-  const connect = chatgpt.status !== "connected" && <ChatgptConnect />;
-  if (!findings && !connect) return null;
+  if (available === undefined || loading || findings === undefined) return null;
+  const connect = available && !plan && <ConnectPlan />;
+  if (!findings && (plan === "chatgpt" || (channel === "linkedin" && !available))) return null;
   return (
     <section data-testid="reading-results" aria-label="Suggestions from your messages" className="mb-6 border border-border bg-card p-5">
       <h3 className="mb-3 text-sm font-medium">Suggestions from your messages</h3>
       {findings ? <FindingsText findings={findings}>{connect}</FindingsText> : (
         <div className="space-y-3 text-sm">
-          <p>Your ChatGPT plan looks through what Canon reads and suggests companies, people and deals. You can turn reading on first; Canon catches up once the plan is connected. A Claude plan can&apos;t do this, because it runs only when you press a button.</p>
+          {channel === "email" && <p>Turn on reading below, and Canon lists the people you write back and forth with, for you to pick who you sell to. That needs no AI plan.</p>}
+          {plan === "claude" ? <p>{channel === "email" ? "Your Claude plan can then look for open deals and next steps" : "Turn on reading below. Your Claude plan can then look for companies, people and deals"}, a few conversations each time you press for it.</p>
+            : available && <p>{channel === "email" ? `Your ${names} can also look for open deals and next steps` : `Your ${names} looks for companies, people and deals in what Canon reads`}. ChatGPT does it in the background; you can turn reading on first, and it catches up.</p>}
           {connect}
         </div>
       )}

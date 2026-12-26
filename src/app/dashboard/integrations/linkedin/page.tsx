@@ -16,7 +16,7 @@ export default function LinkedinIntegrationPage() {
       <Panel title="Account">
         <LinkedinControls />
       </Panel>
-      {account && <ReadingResults />}
+      {account && <ReadingResults channel="linkedin" />}
       {account && <IntakeSettings account={account} />}
       {account && (
         <Panel title="Limits and sending hours">

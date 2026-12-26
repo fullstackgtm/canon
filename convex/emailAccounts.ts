@@ -511,6 +511,8 @@ export const logReceived = internalMutation({
     colleague: v.optional(v.literal(true)),
     /** Whom the reply leads to (lib/email/colleagues.ts). */
     colleagues: v.optional(v.array(colleagueValidator)),
+    /** An old one, from before they were added: it waits on Home, and the bell says nothing. */
+    quiet: v.optional(v.literal(true)),
   },
   handler: async (ctx, args) => {
     const logged = (key: string) => ctx.db.query("observations")
@@ -529,7 +531,7 @@ export const logReceived = internalMutation({
     // Before the checks below: conversation intake may have logged this email first, and without its class.
     if (did) await tellBuyerEvents(ctx, args.orgId, args.contactId, [{ ...did, ref: args.messageId, at: args.at }]);
     if (known) return false;
-    const { orgId, userId, contactId, from, to, subject, body: _b, messageId: _m, at, backOn: _back, accepted: _accepted, colleagues: _colleagues, ...detail } = args;
+    const { orgId, userId, contactId, from, to, subject, body: _b, messageId: _m, at, backOn: _back, accepted: _accepted, colleagues: _colleagues, quiet: _quiet, ...detail } = args;
     const occurredAt = Math.min(at, Date.now());
     const intake = await logged(emailMessageKey(args.messageId));
     // Intake's line holds no text to read, so it is told what was read here. A colleague's answer says nothing of this person.

@@ -4,6 +4,7 @@ import { join, relative } from "node:path";
 import test from "node:test";
 import { accessOf } from "../convex/lib/access.ts";
 import { teamOf } from "../convex/lib/calls/suggestions.ts";
+import { EMAIL_INTAKE_TEXT_VERSION } from "../convex/lib/conversations/consent.ts";
 import { intakeMailOf, mailEventOf, mailVerdict, sentMailOf } from "../convex/lib/conversations/email.ts";
 import { contactBySlug } from "../convex/lib/conversations/intake.ts";
 import { ownerThreadWith, readableTexts, readableThread } from "../convex/lib/conversations/store.ts";
@@ -142,6 +143,9 @@ test("an email is kept with its reply text when it is with someone outside the t
   assert.equal(verdict({ ...sent, to_attendees: [{ identifier: "grace@gmail.com" }] }).keep, true);
   assert.deepEqual(verdict({ headers: [{ name: "List-Unsubscribe", value: "<mailto:u@hopper.io>" }] }), { keep: false, reason: "automated" });
   assert.deepEqual(verdict({ from_attendee: { identifier: "no-reply@hopper.io" } }), { keep: false, reason: "automated" });
+  // The inbox's own out-of-office answer; its own sequence email carries a list header and is still theirs.
+  assert.deepEqual(verdict({ ...sent, to_attendees: [{ identifier: "grace@gmail.com" }], headers: [{ name: "Auto-Submitted", value: "auto-replied" }] }), { keep: false, reason: "automated" });
+  assert.equal(verdict({ ...sent, to_attendees: [{ identifier: "grace@gmail.com" }], headers: [{ name: "List-Unsubscribe", value: "<mailto:u@acme.com>" }] }).keep, true);
   assert.deepEqual(verdict({ ...sent, to_attendees: Array.from({ length: 11 }, (_, i) => ({ identifier: `p${i}@hopper.io` })) }), { keep: false, reason: "bulk" });
   assert.equal(intakeMailOf({ ...raw, role: "drafts" }, "ada@acme.com"), null);
   assert.deepEqual(mailEventOf({ event: "mail_sent", account_id: "acc", email_id: "e1" }), { accountId: "acc", emailId: "e1" });
@@ -431,7 +435,7 @@ test("a mailbox whose owner left the workspace is not read by the webhook, the b
     conversations: [{ _id: "conversations:c", orgId: "organizations:o", ownerUserId: "users:gone", channel: "email", accountRef: "emailAccounts:gone", externalThreadId: "msg:m0", counterpart: {}, contactIds: [], extractDueAt: 1 }],
   });
   const scheduled: string[] = [];
-  const ctx = { db, scheduler: { runAfter: async (_ms: number, fn: unknown, args: { accountId?: string }) => { scheduled.push(`${String(fn)} ${args.accountId ?? ""}`); } } };
+  const ctx = { db, scheduler: { runAfter: async (_ms: number, fn: unknown, args: { accountId?: string; userId?: string }) => { scheduled.push(`${String(fn)} ${args.accountId ?? args.userId ?? ""}`); } } };
   const call = (fn: string, args: Record<string, unknown>) => M["conversations.ts"][fn].handler(ctx, args);
   assert.deepEqual(plain(await call("emailIntakeAccount", { unipileAccountId: "u-gone" })), null);
   assert.equal(await call("storeEmail", {
@@ -446,7 +450,7 @@ test("a mailbox whose owner left the workspace is not read by the webhook, the b
     delete process.env.UNIPILE_API_KEY;
     delete process.env.UNIPILE_DSN;
   }
-  assert.deepEqual(scheduled, ["internal.conversationActions.backfillEmail emailAccounts:ada"]);
+  assert.deepEqual(scheduled, ["internal.conversationActions.backfillEmail emailAccounts:ada", "internal.conversationExtract.resume users:ada"]);
   assert.deepEqual(plain(await M["conversationExtract.ts"].context.handler(ctx, { conversationId: "conversations:c" })), { skip: "owner is no longer a member" });
   assert.equal(db.rows("conversationMessages").length, 0);
 });
@@ -536,12 +540,99 @@ test("an inbox's 90-day read is a tray job its owner alone sees, also when it be
   assert.equal(db.rows("backgroundJobs").length, 1);
 
   // Turning reading off and on starts a fresh job; turning it off closes it; a step that fails says why.
-  await call("setIntake", { accountId: "emailAccounts:a", on: true, textVersion: "2026-12-24-email" });
+  await call("setIntake", { accountId: "emailAccounts:a", on: true, textVersion: EMAIL_INTAKE_TEXT_VERSION });
   assert.deepEqual(plain([db.rows("backgroundJobs").length, (await job()).status]), [2, "processing"]);
   await call("backfillAdvance", { accountId: "emailAccounts:a", since: (await db.get("emailAccounts:a"))?.ingestSince, cursor: null, stop: true, error: "Reading this inbox stopped: Unipile said no." });
   assert.deepEqual(plain([(await job()).status, (await job()).error]), ["failed", "Reading this inbox stopped: Unipile said no."]);
   await call("setIntake", { accountId: "emailAccounts:a", on: false });
   assert.equal((await job()).status, "failed");
+});
+
+test("without ChatGPT a mailbox lists the people on both sides of it once, a press lends them Claude, and accepting one tells Home where they stand", async () => {
+  const DAY = 86_400_000, now = Date.now();
+  const thread = (id: string, email: string, extra: Record<string, unknown> = {}) => ({
+    _id: `conversations:${id}`, orgId: "organizations:o", ownerUserId: "users:owner", channel: "email", accountRef: "emailAccounts:g", externalThreadId: `msg:${id}`,
+    counterpart: { email, name: undefined, domain: email.endsWith("gmail.com") ? undefined : email.split("@")[1] }, participants: [{ email, ...(id === "dana" ? { name: "Dana Reyes" } : {}) }], contactIds: [], lastMessageAt: now - DAY, extractDueAt: now - 1, ...extra,
+  });
+  const mail = (id: string, conversation: string, direction: "in" | "out", daysAgo: number, them: string, subject = "Pilot", text = "Could you send the proposal?") => ({
+    _id: `conversationMessages:${id}`, orgId: "organizations:o", conversationId: `conversations:${conversation}`, externalMessageId: id, direction, at: now - daysAgo * DAY, subject, text,
+    from: direction === "in" ? them : "owner@acme.com", to: direction === "in" ? "owner@acme.com" : them,
+  });
+  const db = memoryDb({
+    organizations: [{ _id: "organizations:o" }],
+    users: members("owner", "mate").map((u) => ({ ...u, role: "rep", name: u._id })),
+    emailAccounts: [{ _id: "emailAccounts:g", orgId: "organizations:o", userId: "users:owner", unipileAccountId: "u-g", address: "owner@acme.com", status: "ok", ingest: true, ingestBackfilledAt: now },
+      { _id: "emailAccounts:off", orgId: "organizations:o", userId: "users:owner", unipileAccountId: "u-off", address: "old@acme.com", status: "ok", ingest: false }],
+    conversations: [
+      thread("dana", "dana@globex.example"), thread("lee", "lee@globex.example"), thread("sam", "sam@gmail.com"),
+      // Wrote to them and never heard back; written to and only answered by a machine; a teammate; already in Canon; dismissed before; answered only from another inbox.
+      thread("cold", "seller@pitch.example"), thread("away", "ana@initech.example"), thread("mate", "mate@acme.com"), thread("known", "kim@known.example"), thread("no", "max@no.example"),
+      thread("split", "pat@split.example"), thread("split2", "pat@split.example", { accountRef: "emailAccounts:off", extractDueAt: undefined }), thread("dana2", "dana@globex.example", { accountRef: "emailAccounts:off", extractDueAt: undefined }),
+    ],
+    conversationMessages: [
+      mail("d1", "dana", "out", 3, "dana@globex.example"), mail("d2", "dana", "in", 1, "dana@globex.example"),
+      mail("l1", "lee", "in", 5, "lee@globex.example"), mail("l2", "lee", "out", 4, "lee@globex.example, mate@acme.com"),
+      mail("s1", "sam", "in", 5, "sam@gmail.com"), mail("s2", "sam", "out", 4, "sam@gmail.com"),
+      mail("c1", "cold", "in", 1, "seller@pitch.example"),
+      mail("a1", "away", "out", 3, "ana@initech.example"), mail("a2", "away", "in", 2, "ana@initech.example", "Automatic reply: Pilot"),
+      mail("m1", "mate", "in", 2, "mate@acme.com"), mail("m2", "mate", "out", 1, "mate@acme.com"),
+      mail("k1", "known", "in", 2, "kim@known.example"), mail("k2", "known", "out", 1, "kim@known.example"),
+      mail("n1", "no", "in", 2, "max@no.example"), mail("n2", "no", "out", 1, "max@no.example"),
+      mail("p1", "split", "in", 2, "pat@split.example"), mail("p2", "split2", "out", 1, "pat@split.example"),
+    ],
+    callSuggestions: [["contact", "max@no.example"], ["account", "no.example"]].map(([kind, key]) => ({ _id: `callSuggestions:${kind}`, orgId: "organizations:o", userId: "users:mate", kind, key, status: "dismissed", values: {} })),
+  });
+  const L = loadConvex(["conversationPeople.ts", "conversationExtract.ts", "conversations.ts", "callSuggestions.ts", "emailAccounts.ts"], {
+    "lib.ts": (real) => ({ ...real, requireUser: async () => db.rows("users")[0], getCurrentUser: async () => db.rows("users")[0], currentMemberInOrg: async () => db.rows("users")[0], agentClientOf: async () => null }),
+    "records.ts": (real) => ({ ...real, clientFor: () => ({}) }),
+    "associations.ts": (real) => ({ ...real, knownTo: async () => ({ emails: new Set(["kim@known.example"]), domains: new Set(["known.example"]) }) }),
+  }, { process: { env: { TOKEN_ENCRYPTION_KEY: "test-encryption-key" } } });
+  const queue: Array<[string, unknown]> = [];
+  const run = (fn: unknown, args: unknown): Promise<unknown> => { const [, file, name] = String(fn).split("."); return L[`${file}.ts`][name].handler(ctx, args); };
+  const ctx = { db, runQuery: run, runMutation: run, scheduler: { runAfter: async (_ms: number, fn: unknown, args: unknown) => void queue.push([String(fn), args]) } };
+  /** Run what was scheduled in these modules, until nothing more is. */
+  const settle = async () => { while (queue.length) { const [fn, args] = queue.shift()!; if (/conversationPeople|startDue|resume|matchPerson/.test(fn)) await run(fn, args); } };
+  const pending = () => db.rows("callSuggestions").filter((s) => s.status === "pending");
+  const said = () => plain(pending().map((s) => [s.key, (s.values as { name: string }).name, (s.spoke as { by: string }).by]));
+  const skipped = (id: string) => db.rows("conversations").find((c) => c._id === `conversations:${id}`)!.extractSkipped;
+
+  await run("internal.conversationExtract.startDue", {});
+  await settle();
+  assert.deepEqual(said(), [
+    ["globex.example", "Globex", "them"], ["dana@globex.example", "Dana Reyes", "them"], ["lee@globex.example", "lee@globex.example", "you"], ["sam@gmail.com", "sam@gmail.com", "you"],
+  ]);
+  assert.ok(pending().every((s) => !(s.values as { title?: string }).title && s.kind !== "deal"));
+  assert.deepEqual(["cold", "split", "away", "mate", "dana"].map(skipped), ["only one side wrote", "only one side wrote", "only one side wrote", "only one side wrote", "its people are listed"]);
+
+  // A press takes threads one by one; one it couldn't read is given back, and no timer takes it up on that plan.
+  const first = await run("internal.conversationExtract.claimNext", {}) as { conversationId: string; lease: number; was: string };
+  assert.equal((await run("api.conversationExtract.findings", {}) as { pressable: number }).pressable, 4);
+  await run("internal.conversationExtract.giveBack", { ...first, failed: false });
+  assert.equal((await run("api.conversationExtract.findings", {}) as { pressable: number }).pressable, 5);
+  assert.equal(await run("internal.conversationExtract.startDue", {}), 0);
+
+  // What a plan reads there later adds to the person waiting: no second suggestion, and none for who was turned down.
+  await run("internal.callSuggestions.record", { orgId: "organizations:o", userId: "users:owner", conversationId: "conversations:lee", fromInbox: true, reason: "suggested", suggestions: [
+    { kind: "contact", key: "lee@globex.example", values: { name: "Lee Wong", email: "lee@globex.example", title: "CFO" }, evidence: "I run finance here" }, { kind: "contact", key: "max@no.example", values: { name: "Max" } },
+  ] });
+  assert.deepEqual(pending().filter((s) => s.kind === "contact").map((s) => (s.values as { name: string }).name), ["Dana Reyes", "Lee Wong", "sam@gmail.com"]);
+
+  // Accepted: the thread is theirs, a reply waits for its answer without a notice, and an unanswered email waits for theirs.
+  const accept = async (key: string, contactId: string) => {
+    const s = pending().find((x) => x.key === key)!;
+    await run("internal.callSuggestions.finish", { orgId: "organizations:o", userId: "users:owner", created: [{ id: s._id, recordId: contactId }] });
+    await settle();
+  };
+  await accept("dana@globex.example", "contact-dana");
+  await accept("lee@globex.example", "contact-lee");
+  assert.deepEqual(plain(db.rows("conversations").filter((c) => (c.contactIds as string[]).length).map((c) => c.contactIds)), [["contact-dana"], ["contact-lee"]]);
+  assert.deepEqual(db.rows("notifications").map((n) => [(n.reply as { contactId: string }).contactId, (n.reply as { messageId: string }).messageId, typeof n.readAt]), [["contact-dana", "d2", "number"]]);
+  assert.deepEqual(db.rows("unansweredEmails").map((e) => [e.contactId, e.state]), [["contact-lee", "waiting"]]);
+
+  // ChatGPT connected afterwards takes over what was only listed; Claude has nothing left to press for.
+  await db.insert("chatgptAuth", { userId: "users:owner", status: "connected", connectedAt: now });
+  assert.ok(await run("internal.conversationExtract.resume", { userId: "users:owner" }) as number >= 5);
+  assert.equal(await run("internal.conversationExtract.claimNext", {}), null);
 });
 
 test("a cadence's message echoed back by intake shows once on the timeline", () => {

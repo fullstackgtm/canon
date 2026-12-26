@@ -8,11 +8,40 @@
 import { FREE_EMAIL_DOMAINS } from "../../../engine/src/freeEmailDomains.ts";
 import { domainOfEmail } from "../calls/granola.ts";
 import { planSuggestions, type PlannedSuggestion, type ReadForSuggestions } from "../calls/suggestions.ts";
+import { autoReplyOf } from "../email/replies.ts";
 import { publicIdentifierOf } from "../linkedin/cadence.ts";
 import { CONVERSATION_TEXT_MAX, threadText, type ThreadMessage } from "./facts.ts";
 
 /** Why a pass read nothing, kept on the conversation: the ones a person can do something about (conversationExtract.ts). */
-export const SKIP = { noPlan: "no ChatGPT plan connected", modelFailed: "the model call failed", off: "intake is off" } as const;
+export const SKIP = {
+  noPlan: "no ChatGPT plan connected", modelFailed: "the model call failed", off: "intake is off",
+  /** No plan looked through it, and its people were listed without one (conversationPeople.ts): both sides wrote. */
+  listed: "its people are listed",
+  /** The same, but only one side ever wrote. */
+  oneWay: "only one side wrote",
+} as const;
+
+/** When someone was last in touch and who wrote last: they, the mailbox's owner, or someone else on their team. */
+export type Spoke = { at: number; by: "them" | "you" | "team" };
+/** Who wrote a stored email to whom, without its text. */
+export type MessageHead = { id: string; at: number; direction: "in" | "out"; from: string; to: string[]; subject: string };
+/** The latest email each way between a person and the team; null where there is none. */
+export type Exchange = { theirs: MessageHead | null; ours: MessageHead | null };
+
+/** The latest email from this address and the latest to it. An automatic reply is nobody writing. */
+export function exchangeWith(email: string, messages: readonly MessageHead[]): Exchange {
+  const latest = (of: (m: MessageHead) => boolean) => messages.reduce<MessageHead | null>((held, m) => (of(m) && (!held || m.at > held.at) && !autoReplyOf(m.subject, "", 0, null) ? m : held), null);
+  return {
+    theirs: latest((m) => m.direction === "in" && m.from.toLowerCase() === email),
+    ours: latest((m) => m.direction === "out" && m.to.includes(email)),
+  };
+}
+
+/** Where a two-way exchange stands, or null when one side never wrote. `inbox`: the owner's own address. */
+export function spokeOf({ theirs, ours }: Exchange, inbox: string): Spoke | null {
+  if (!theirs || !ours) return null;
+  return theirs.at > ours.at ? { at: theirs.at, by: "them" } : { at: ours.at, by: ours.from.toLowerCase() === inbox.toLowerCase() ? "you" : "team" };
+}
 
 /** The waits after each failed model call; past the last one the thread waits for its owner, or for a new message. */
 export const RETRY_AFTER_MS = [15, 60, 4 * 60, 24 * 60, 72 * 60].map((minutes) => minutes * 60_000);
