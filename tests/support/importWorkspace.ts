@@ -1,6 +1,7 @@
 /** A workspace that imports CSV files and undoes them, with the record service's lists read from the ledger as its projector writes them. */
 import assert from "node:assert/strict";
 import { importIdOf } from "../../convex/lib/objects/csvImport.ts";
+import { linkedinKey } from "../../convex/lib/objects/duplicates.ts";
 import { loadConvex, memoryDb } from "../convexHandlers.ts";
 
 const handlers = loadConvex(["csvImports.ts", "crmMoves.ts", "importUndo.ts", "backgroundJobs.ts", "ledgerFeed.ts", "permissions.ts", "associations.ts", "objects.ts", "deals.ts", "agentIdentityData.ts", "canon.ts", "lib/objects/write.ts"], {
@@ -91,6 +92,10 @@ export function importWorkspace(base: { account?: Record<string, Values>; contac
       nudgeProjector: async (_org: string, heads: unknown) => heads,
       getContact: async (_org: string, id: string) => register("contact").find((r) => r.id === id) ?? null,
       csvCompanyContacts: async () => [],
+      profileHolders: async (_org: string, keys: string[]) => keys.flatMap((key) => {
+        const held = register("contact").filter((r) => linkedinKey(String(r.values.linkedinUrl ?? ""), "contact") === key);
+        return held.length ? [{ key, id: held[0].id, people: held.length }] : [];
+      }),
       registerIds: async (_org: string, object: string, streams: readonly string[]) => new Map(streams.map((s) => [s, idOf(s, object)])),
       listContacts: async (_org: string, req: { filter: { accountIds: string[] } }) => ({ rows: register("contact").filter((r) => r.accountId && req.filter.accountIds.includes(r.accountId)), nextCursor: null }),
       listObjects: async (_org: string, object: string, req: { filter: [{ field: string; value: string[] }] }) => ({

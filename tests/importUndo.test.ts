@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
+import { linkedinKey } from "../convex/lib/objects/duplicates.ts";
 import { importWorkspace } from "./support/importWorkspace.ts";
 
 // docs/import-undo.md. `takeBack` also checks every undo against the numbers its confirmation showed.
@@ -180,6 +181,56 @@ test("the same file read another way is another taking of it, and an undo of one
   assert.deepEqual(Object.values(w.seen().account).map((a) => [a.name, a.industry]), [["North", "Retail"], ["South", undefined], ["West", "Mining"]]);
 });
 
+test("a later LinkedIn export updates people by profile, adds nobody twice, and comes back out whole", async () => {
+  const w = importWorkspace({ ...BASE, contact: {
+    con_ann: { fullName: "Ann", linkedinUrl: "https://uk.linkedin.com/in/ann/", title: "Buyer", phone: "+1 555 0100", accountId: "acc_south" },
+    con_bob: { fullName: "Bob", email: "bob@south.test", linkedinUrl: "linkedin.com/in/bob" },
+    con_cat: { fullName: "Cat", linkedinUrl: "https://linkedin.com/in/cat" }, con_kat: { fullName: "Kat", linkedinUrl: "https://www.linkedin.com/in/cat?x=1" },
+  } });
+  const before = w.seen();
+  const skips = async (file: string) => structuredClone((await w.review("contact", file)).problems).map((p: { row: number; message: string }) => [p.row, p.message.split(". ")[0]]);
+  const file = `Full name,LinkedIn,Email,Title,Company,Phone
+Ann Lee,http://linkedin.com/in/Ann,,CEO,north.test,+1 555 0199
+Bob,https://www.linkedin.com/in/bob,bob@home.test,CTO,,
+Cat,https://www.linkedin.com/in/cat,cat@home.test,,,
+Ann Again,https://www.linkedin.com/in/ann/,,,,
+Bob,https://www.linkedin.com/in/bob,bob@south.test,,,
+Dan,https://www.linkedin.com/in/dan,,,,
+Dan,https://www.linkedin.com/in/dan/,dan@home.test,,,`;
+  assert.deepEqual(await skips(file), [
+    [3, "Same person as row 6"], [4, "2 people in Canon have this LinkedIn profile"], [5, "Same LinkedIn profile as row 2"], [7, "Same LinkedIn profile as row 8"],
+  ]);
+  const { jobId } = await w.load("contact", file);
+  const { con_ann } = w.seen().contact;
+  assert.deepEqual([con_ann.fullName, con_ann.title, con_ann.linkedinUrl, con_ann.at], ["Ann Lee", "CEO", "https://uk.linkedin.com/in/ann/", "acc_north"]);
+  assert.deepEqual(Object.values(w.seen().contact).map((p) => p.fullName).sort(), ["Ann Lee", "Bob", "Cat", "Dan", "Kat"]);
+  await w.takeBack(jobId);
+  assert.deepEqual(w.seen(), before);
+
+  // An email Canon doesn't have joins the one on record, and finds them from then on.
+  const other = await w.load("contact", "Full name,LinkedIn,Email\nBob,https://www.linkedin.com/in/bob,bob@home.test");
+  assert.deepEqual([w.seen().contact.con_bob.email, w.seen().contact.con_bob.additionalEmails], ["bob@south.test", ["bob@home.test"]]);
+  assert.match((await w.load("contact", "Full name,LinkedIn,Email,Title\nBob,https://www.linkedin.com/in/bob,bob@home.test,CFO")).detail, /1 updated/);
+  await w.takeBack(String(w.db.rows("csvImportRuns").at(-1)!.jobId));
+  await w.takeBack(other.jobId);
+  assert.deepEqual(w.seen(), before);
+
+  // The profile says who they are: an address an undone record had, or one two rows share, finds nobody else.
+  await w.takeBack((await w.load("contact", "Full name,Email\nOld,bob@home.test")).jobId);
+  const free = await w.load("contact", "Full name,LinkedIn,Email,Company\nBob,https://linkedin.com/in/bob,bob@home.test,north.test");
+  const bob = w.seen().contact.con_bob;
+  assert.deepEqual([bob.email, bob.additionalEmails, bob.at], ["bob@south.test", ["bob@home.test"], "acc_north"]);
+  await w.takeBack(free.jobId);
+  assert.deepEqual(w.seen(), before);
+  assert.deepEqual(await skips("Full name,LinkedIn,Email\nAnn,https://linkedin.com/in/ann,team@north.test\nBob,https://linkedin.com/in/bob,team@north.test"),
+    [[2, "Different people in this file use the same email"], [3, "Different people in this file use the same email"]]);
+  assert.deepEqual(await skips("Full name,LinkedIn,Email\nBob,https://linkedin.com/in/ann,bob@south.test\nAnn,https://linkedin.com/in/ann,\n,https://linkedin.com/in/eli,\nEli,https://linkedin.com/in/eli,\nBob,https://linkedin.com/in/bob,"),
+    [[2, "Someone else in Canon has this LinkedIn profile, so it was left out"], [4, "Same LinkedIn profile as row 5"], [6, "Row 2 is this person by email, with another LinkedIn profile"]]);
+  await w.load("contact", "Full name,LinkedIn,Email,Title\nBob,https://www.linkedin.com/in/Bob/,bob@south.test,CEO\nBob,https://linkedin.com/in/bob,bob@south.test,Intern");
+  assert.deepEqual([w.seen().contact.con_bob.title, w.seen().contact.con_bob.linkedinUrl], ["CEO", "linkedin.com/in/bob"], "the first row by their email is the one written");
+  assert.deepEqual(await skips("Full name,LinkedIn,Company\nJo,https://linkedin.com/in/ann,north.test\nJo,https://linkedin.com/in/jo,north.test"), [], "one name at one company can be two people");
+});
+
 const CODES = ["account", "deal", "product"].map((apiName) => ({ apiName, customFields: [{ fieldId: "custom.code", apiName: "custom.code", label: "Code", type: "text", unique: true }] }));
 
 test("what an undone record holds is free for the corrected file: an address checked since, and a unique value", async () => {
@@ -252,12 +303,12 @@ const settings = { profile: "ci", testCases: Number(process.env.CANONCRM_HEGEL_C
 const cell = (...of: string[]) => gs.sampledFrom(["", ...of]);
 const rowGen = gs.record({
   company: gs.sampledFrom(["north.test", "south.test", "west.test", "east.test"]), name: gs.sampledFrom(["A", "B", "C"]), industry: cell("Mining", "Energy"),
-  email: gs.sampledFrom(["lee@north.test", "wes@west.test", "eve@east.test"]), person: gs.sampledFrom(["P", "Q"]), title: cell("CEO", "CTO"), deal: gs.sampledFrom(["D1", "D2"]), amount: cell("100", "250"),
+  email: cell("lee@north.test", "wes@west.test", "eve@east.test"), profile: cell("http://linkedin.com/in/pat", "https://uk.linkedin.com/in/Pat/", "www.linkedin.com/in/quinn"), person: gs.sampledFrom(["P", "Q"]), title: cell("CEO", "CTO"), deal: gs.sampledFrom(["D1", "D2"]), amount: cell("100", "250"),
 });
-type FileRow = { company: string; name: string; industry: string; email: string; person: string; title: string; deal: string; amount: string };
+type FileRow = { company: string; name: string; industry: string; email: string; profile: string; person: string; title: string; deal: string; amount: string };
 const HEAD: Record<string, [string, (r: FileRow) => string]> = {
   account: ["Name,Domain,Industry", (r) => [r.name, r.company, r.industry].join()],
-  contact: ["Full name,Email,Title,Company", (r) => [r.person, r.email, r.title, r.company].join()],
+  contact: ["Full name,Email,LinkedIn,Title,Company", (r) => [r.person, r.email, r.profile, r.title, r.company].join()],
   deal: ["Deal name,Amount,Stage,Close date,Company,Contacts", (r) => [r.deal, r.amount, "Proposal", "2027-01-15", r.company, r.email].join()],
 };
 const once = <T,>(rows: readonly T[], key: (row: T) => string) => [...new Map(rows.map((r) => [key(r), r])).values()];
@@ -269,12 +320,19 @@ test("importing any files and undoing them in any order leaves Canon as it was; 
     const order = tc.draw(gs.arrays(gs.integers({ minValue: 0, maxValue: 3 }), { minSize: 4, maxSize: 4 }));
     const edited = tc.draw(gs.booleans());
     const w = importWorkspace(BASE);
-    const text = (object: string, rows: readonly FileRow[]) => [HEAD[object][0], ...once(rows, (r) => object === "account" ? r.company : object === "contact" ? r.email : r.deal + r.company).map(HEAD[object][1])].join("\n");
+    const text = (object: string, rows: readonly FileRow[]) => [HEAD[object][0], ...once(rows, (r) => object === "account" ? r.company : object === "contact" ? r.email || r.profile : r.deal + r.company).map(HEAD[object][1])].join("\n");
     // Records Canon's ledger already holds, from an import nobody undoes.
     if (seed.length) for (const object of ["account", "contact", "deal"]) await w.load(object, text(object, seed));
     const before = w.seen();
     const jobs = [];
-    for (const f of files) jobs.push((await w.load(f.object, text(f.object, f.rows))).jobId);
+    const profileOf = (p: Record<string, unknown>) => linkedinKey(String(p.linkedinUrl ?? ""), "contact");
+    for (const f of files) {
+      const had = w.seen().contact;
+      jobs.push((await w.load(f.object, text(f.object, f.rows))).jobId);
+      const now = Object.entries(w.seen().contact), profiles = now.map(([, p]) => profileOf(p));
+      // Nobody is added with a profile someone else has, however it was written.
+      for (const [id, p] of now) if (!had[id] && profileOf(p)) assert.equal(profiles.filter((x) => x === profileOf(p)).length, 1, text(f.object, f.rows));
+    }
     const touched = edited ? w.db.rows("csvImportReceipts").find((r) => r.object === "account") : undefined;
     if (touched) await w.edit("account", String(touched.streamId), { industry: "Mine" });
     for (let round = 0; round < 6; round++) {

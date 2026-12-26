@@ -27,6 +27,11 @@ describe("duplicate candidates over the register", () => {
       { key: "linkedin.com/in/new", fullName: "Old Buyer", accountId: "another" },
     ] });
     assert.deepEqual(result.json.sort(), ["linkedin.com/in/josé", "linkedin.com/in/old"]);
+    const holders = async () => (await ws.post("register/contact/duplicates", { holders: ["linkedin.com/in/josé", "linkedin.com/in/new"] })).json;
+    const [first] = await holders();
+    assert.deepEqual([(await holders()).length, first.key, first.people], [1, "linkedin.com/in/josé", 1]);
+    await ws.post("contacts/upsert", { records: [{ accountDomain: "buyer.example", fullName: "J. Lee", email: "j@buyer.example", linkedinUrl: "http://linkedin.com/in/José" }], source: "pdl", idempotencyKey: "c2" });
+    assert.equal((await holders())[0].people, 2);
   });
 
   it("returns companies and people that share a name, LinkedIn URL or name at one company, with a total", async () => {
