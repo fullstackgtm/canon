@@ -20,11 +20,11 @@ type Place = { contactId?: string; dealId?: string };
 
 const NAME = { google: GOOGLE, microsoft: MICROSOFT } as const;
 
-/** Go to the provider's sign-in for the person's own mailbox (convex/mailboxSignInActions.ts startLink), and come back to this page. */
-export function useMailboxSignIn({ contactId, dealId }: Place = {}) {
+/** Go to the provider's sign-in for the person's own mailbox, or their calendar (convex/mailboxSignInActions.ts startLink), and come back: for a mailbox to this page, for a calendar to its own. */
+export function useMailboxSignIn({ contactId, dealId, calendar }: Place & { calendar?: boolean } = {}) {
   const { busy, run } = useViewerTask();
   const signIn = (provider: SignInProvider, address?: string) => void run(
-    (client) => client.action(api.mailboxSignInActions.startLink, { provider, ...(contactId ? { contactId } : {}), ...(dealId ? { dealId } : {}), ...(address ? { address } : {}) }),
+    (client) => client.action(api.mailboxSignInActions.startLink, { provider, ...(contactId ? { contactId } : {}), ...(dealId ? { dealId } : {}), ...(address ? { address } : {}), ...(calendar ? { calendar } : {}) }),
     ({ url }) => { window.location.assign(url); },
   );
   return { busy, signIn };
@@ -33,8 +33,8 @@ export function useMailboxSignIn({ contactId, dealId }: Place = {}) {
 const OTHER_NOT_LINKED = "The mailbox wasn't linked. Use an app password and not the one you sign in with, your whole email address, and check that IMAP is turned on in your mailbox's settings. Then link it again. You can also write from your own mail program until it works.";
 
 /** Why the sign-in the person just came back from linked nothing. It stays until they leave the page. */
-export function NotLinked({ why }: { why: string | null }) {
-  return why ? <p role="alert" className="max-w-xl border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-foreground" data-testid="mailbox-not-linked">{why === OTHER_MAILBOX ? OTHER_NOT_LINKED : whyNotLinked(why)}</p> : null;
+export function NotLinked({ why, calendar }: { why: string | null; calendar?: boolean }) {
+  return why ? <p role="alert" className="max-w-xl border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-foreground" data-testid={calendar ? "calendar-not-connected" : "mailbox-not-linked"}>{why === OTHER_MAILBOX ? OTHER_NOT_LINKED : whyNotLinked(why, calendar ? "calendar" : "mailbox")}</p> : null;
 }
 
 const list = (names: string[]) => new Intl.ListFormat("en", { type: "disjunction" }).format(names);
@@ -83,6 +83,57 @@ export function LinkSignIn({ provider, title = MAILBOXES[provider], address, ...
   );
 }
 
+/**
+ * Connect the person's calendar on their own install by signing in: one button once the install has its app at the
+ * provider, else the way to set that up or who can. `children`: the other way, its private link. On the hosted app that is all there is.
+ */
+export function CalendarSignIn({ provider, address, children }: { provider: SignInProvider; address?: string; children: ReactNode }) {
+  const setup = useQuery(api.mailboxSignIn.setup, { provider });
+  const { busy, signIn } = useMailboxSignIn({ calendar: true });
+  const [editing, setEditing] = useState(false);
+  if (setup === undefined) return null;
+  if (!setup) return children;
+  const { app } = setup, name = NAME[provider], google = provider === "google";
+  return (
+    <div className="mt-4 space-y-4" data-testid={`calendar-${provider}`}>
+      {setup.ready ? (
+        <section aria-label={`Sign in with ${name}`} className="max-w-xl space-y-3">
+          <Button type="button" disabled={busy} onClick={() => signIn(provider, address)}>{busy ? <Loader2 className="animate-spin" /> : <LogIn />} Sign in with {name}</Button>
+          <p className="text-sm text-muted-foreground">You sign in at {name}, and there is nothing to copy. Canon sees when your meetings are and who is on them, and can’t change anything. {google ? "Works with your company’s Google Workspace accounts." : setup.personal ? "Works with Microsoft 365 work and school accounts, and personal ones." : "Works with your organization’s Microsoft 365 accounts."} Your mailbox is linked apart from this, and one works without the other.</p>
+          <Trouble provider={provider} calendar />
+          {app && !editing && <details className="text-sm">
+            <summary className="cursor-pointer text-muted-foreground">Was this install’s app made before Canon could read calendars?</summary>
+            <p className="mt-2 text-muted-foreground">{google ? <>Open its project in Google Cloud and press <b>Enable</b> for the <Out href={CALENDAR_API}>Google Calendar API</Out>. If your Google Workspace administrator allowed the app only certain access, they add reading Calendar events. </>
+              : <>Open it in <Out href={ENTRA_APPS}>App registrations in Microsoft Entra</Out>. Under <b>API permissions</b>, press <b>Add a permission</b>, <b>Microsoft Graph</b>, <b>Delegated permissions</b>, tick <b>Calendars.ReadBasic</b>, and press <b>Grant admin consent</b>. </>}Nothing changes in Canon, and nobody links their mailbox again.</p>
+            <button type="button" className="mt-2 underline underline-offset-2" onClick={() => setEditing(true)}>Change this install&apos;s {name} app</button>
+          </details>}
+        </section>
+      ) : app ? (
+        !editing && <div className="max-w-xl space-y-2 text-sm">
+          <p className="text-muted-foreground">Or let everyone here sign in instead of copying a link. You register an app at {name} once, for free, in about ten minutes.{!google && " Then Outlook also says who is invited."}</p>
+          <Button type="button" size="sm" variant="outline" onClick={() => setEditing(true)}>Set up sign-in with {name}</Button>
+        </div>
+      ) : <p className="max-w-xl text-sm text-muted-foreground">{setup.fixers.length ? list(setup.fixers) : "An admin"} can set up sign-in with {name} on this page. Then you need no link.</p>}
+      {app && editing && <AppForm key={app.clientId} provider={provider} app={app} ready={setup.ready} personal={setup.personal} onDone={() => setEditing(false)} />}
+      {setup.ready ? <details className="text-sm"><summary className="cursor-pointer text-muted-foreground">Paste a private link instead</summary>{children}</details> : children}
+    </div>
+  );
+}
+
+/** Bring in the calendar beside a mailbox they signed in to, once: nothing when a calendar is connected, or none can be this way. */
+export function OfferCalendar({ provider, address }: { provider: SignInProvider; address: string }) {
+  const setup = useQuery(api.mailboxSignIn.setup, { provider });
+  const calendar = useQuery(api.calendarFeeds.mine);
+  const { busy, signIn } = useMailboxSignIn({ calendar: true });
+  if (!setup?.ready || calendar?.calendar !== null) return null;
+  return (
+    <section aria-label="Your calendar" className="mb-4 flex flex-wrap items-center justify-between gap-3 border border-border bg-muted/30 px-4 py-3 text-sm" data-testid="offer-calendar">
+      <p className="min-w-0 flex-1 basis-60">Bring in your calendar too: your buyer meetings show on Home, and you can offer times when you are free. {NAME[provider]} asks you once more, and your mailbox stays as it is.</p>
+      <Button type="button" size="sm" disabled={busy} onClick={() => signIn(provider, address)}>{busy && <Loader2 className="animate-spin" />} Bring in my calendar</Button>
+    </section>
+  );
+}
+
 /** The app this install signs in with, for whoever may change it: a new secret goes here when the one Canon has stopped working. */
 export function ChangeApp({ provider, onDone }: { provider: SignInProvider; onDone: () => void }) {
   const setup = useQuery(api.mailboxSignIn.setup, { provider });
@@ -105,12 +156,17 @@ const TROUBLE: Record<SignInProvider, ReadonlyArray<[says: string, then: string]
     ["AADSTS50105 or AADSTS53003, blocked or not assigned", "Your organization’s rules keep you out. Ask your Microsoft 365 administrator to let you use the app."],
   ],
 };
-function Trouble({ provider }: { provider: SignInProvider }) {
+/** What to do about the same ones when it is the calendar that didn't connect. */
+const CALENDAR_THEN: Record<string, string> = {
+  "Error 403: org_internal": "You chose an account outside the company the app is for. Use your work account. A personal Google calendar connects with its private link.",
+  "“Need admin approval”": "Your Microsoft 365 administrator has to allow it once: in Entra ID, the app, API permissions, add Calendars.ReadBasic, Grant admin consent. Until then your mailbox works as before.",
+};
+function Trouble({ provider, calendar }: { provider: SignInProvider; calendar?: boolean }) {
   return (
     <details className="text-sm">
       <summary className="cursor-pointer text-muted-foreground">{NAME[provider]} showed an error instead?</summary>
       <dl className="mt-2 space-y-2 text-muted-foreground [&_dt]:font-medium [&_dt]:text-foreground">
-        {TROUBLE[provider].map(([says, then]) => <div key={says}><dt>{says}</dt><dd>{then}</dd></div>)}
+        {TROUBLE[provider].map(([says, then]) => <div key={says}><dt>{says}</dt><dd>{(calendar && CALENDAR_THEN[says]) || then}</dd></div>)}
       </dl>
     </details>
   );
@@ -120,18 +176,21 @@ const Step = ({ children }: { children: ReactNode }) => <li className="pl-1">{ch
 const Out = ({ href, children }: { href: string; children: ReactNode }) => <a className="underline underline-offset-2" href={href} target="_blank" rel="noreferrer">{children}</a>;
 const Address = ({ text }: { text: string }) => <span className="mt-1 flex flex-wrap items-center gap-2"><code className="min-w-0 break-all bg-muted px-1.5 py-0.5 text-xs">{text}</code><CopyButton text={text} /></span>;
 
+const CALENDAR_API = "https://console.cloud.google.com/apis/library/calendar-json.googleapis.com";
+const ENTRA_APPS = "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade";
+
 function GoogleSteps({ returnTo }: { returnTo: string }) {
   return (
     <>
       <Step><Out href="https://console.cloud.google.com/projectcreate">Make a project in Google Cloud</Out> with your work account. Name it Canon, and choose your company as its organization.</Step>
-      <Step>In that project, open the <Out href="https://console.cloud.google.com/apis/library/gmail.googleapis.com">Gmail API</Out> and press <b>Enable</b>.</Step>
+      <Step>In that project, open the <Out href="https://console.cloud.google.com/apis/library/gmail.googleapis.com">Gmail API</Out> and press <b>Enable</b>. Do the same for the <Out href={CALENDAR_API}>Google Calendar API</Out>, so people can bring in their calendar.</Step>
       <Step>Open <Out href="https://console.cloud.google.com/auth/overview">Google Auth Platform</Out> and press <b>Get started</b>. Name the app Canon. Under <b>Audience</b>, choose <b>Internal</b>. Google doesn&apos;t have to review such an app. With <b>External</b>, Google ends every sign-in after seven days while the app is in testing.</Step>
       <Step>
         Under <b>Clients</b>, press <b>Create client</b> and choose <b>Web application</b>. Under <b>Authorized redirect URIs</b>, press <b>Add URI</b> and paste this address exactly:
         <Address text={returnTo} />
       </Step>
       <Step>Press <b>Create</b>, and copy the <b>Client ID</b> and the <b>Client secret</b> into the fields below. Google shows the secret once.</Step>
-      <Step>If your company limits which apps may use Gmail, a Google Workspace administrator opens the <Out href="https://admin.google.com/ac/owl">Admin console</Out>, Security, Access and data control, API controls, and sets this Client ID to <b>Trusted</b>.</Step>
+      <Step>If your company limits which apps may use Gmail or Calendar, a Google Workspace administrator opens the <Out href="https://admin.google.com/ac/owl">Admin console</Out>, Security, Access and data control, API controls, and sets this Client ID to <b>Trusted</b>.</Step>
     </>
   );
 }
@@ -139,14 +198,14 @@ function GoogleSteps({ returnTo }: { returnTo: string }) {
 function MicrosoftSteps({ returnTo }: { returnTo: string }) {
   return (
     <>
-      <Step>Open <a className="underline underline-offset-2" href="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" target="_blank" rel="noreferrer">App registrations in Microsoft Entra</a> with your organization&apos;s Microsoft account, and press <b>New registration</b>.</Step>
+      <Step>Open <Out href={ENTRA_APPS}>App registrations in Microsoft Entra</Out> with your organization&apos;s Microsoft account, and press <b>New registration</b>.</Step>
       <Step>Name it Canon. Under <b>Supported account types</b>, choose <b>Single tenant only</b>. If people here also use outlook.com or hotmail.com addresses, choose <b>Any Entra ID Tenant + Personal Microsoft accounts</b>. Press <b>Register</b>.</Step>
       <Step>From the <b>Overview</b> page, copy the two IDs into the fields below.</Step>
       <Step>
         Under <b>Authentication</b>, press <b>Add Redirect URI</b>, choose <b>Web</b>, and paste this address exactly:
         <Address text={returnTo} />
       </Step>
-      <Step>Under <b>API permissions</b>, press <b>Add a permission</b>, <b>Microsoft Graph</b>, <b>Delegated permissions</b>. Tick <b>Mail.ReadWrite</b>, <b>Mail.Send</b> and <b>offline_access</b>, and leave <b>User.Read</b>. Then press <b>Grant admin consent</b>. That needs an administrator, and without it most organizations stop everyone else at sign-in.</Step>
+      <Step>Under <b>API permissions</b>, press <b>Add a permission</b>, <b>Microsoft Graph</b>, <b>Delegated permissions</b>. Tick <b>Mail.ReadWrite</b>, <b>Mail.Send</b>, <b>Calendars.ReadBasic</b> and <b>offline_access</b>, and leave <b>User.Read</b>. Then press <b>Grant admin consent</b>. That needs an administrator, and without it most organizations stop everyone else at sign-in.</Step>
       <Step>Under <b>Certificates &amp; secrets</b>, press <b>New client secret</b>, and copy its <b>Value</b> into the field below. Microsoft shows it once, and it runs out after two years at most. Canon tells people when it has, and you enter a new one here.</Step>
     </>
   );
@@ -191,14 +250,14 @@ function AppForm({ provider, app, ready, personal: wasPersonal, onDone }: { prov
       {!google && field("tenant", "Directory (tenant) ID", tenantId, setTenantId, { required: true })}
       {field("secret", google ? "Client secret" : "Client secret value", secret, setSecret, { type: "password", required: !ready, ...(ready ? { placeholder: "Leave empty to keep the one Canon has" } : {}) })}
       {!google && <label className="flex items-start gap-2"><Checkbox checked={personal} onCheckedChange={(on) => setPersonal(on === true)} className="mt-0.5" /> <span>Personal addresses like outlook.com can sign in too. Only tick this if you chose the account type for it.</span></label>}
-      {ready && clientId.trim().toLowerCase() !== app.clientId?.toLowerCase() && <p className="text-sm">This is another app than before. Everyone here who signed in with {name} has to link their mailbox again. If only the secret stopped working, keep the app and enter a new secret.</p>}
+      {ready && clientId.trim().toLowerCase() !== app.clientId?.toLowerCase() && <p className="text-sm">This is another app than before. Everyone here who signed in with {name} has to link their mailbox and calendar again. If only the secret stopped working, keep the app and enter a new secret.</p>}
       <p className="text-xs text-muted-foreground">Canon checks these with {name}, then keeps the secret encrypted on this install. It never shows it again.</p>
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" size="sm" disabled={busy}>{busy && <Loader2 className="animate-spin" />} {busy ? `Asking ${name}…` : "Check and save"}</Button>
         <Button type="button" size="sm" variant="outline" onClick={onDone}>Cancel</Button>
         {ready && (removing ? (
           <span className="flex flex-wrap items-center gap-2">
-            Every mailbox here that was signed in to with {name} stops.
+            Every mailbox and calendar here that was signed in to with {name} stops.
             <Button type="button" size="sm" variant="destructive" disabled={busy} onClick={() => void run((client) => client.mutation(api.mailboxSignIn.removeApp, { provider }), () => { onDone(); })}>Remove the app</Button>
           </span>
         ) : <button type="button" className="underline underline-offset-2" onClick={() => setRemoving(true)}>Remove</button>)}

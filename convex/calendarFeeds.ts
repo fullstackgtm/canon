@@ -1,19 +1,24 @@
 /**
- * A member's calendar, read from the private link it gives them (docs/calendar-meetings.md, "The private link"): one a
- * member, its state, and who may write from it. The link is a password to the whole calendar, so nothing here returns
- * it to a browser; convex/calendarFeedActions.ts fetches and reads it.
+ * A member's calendar (docs/calendar-meetings.md): one a member, its state, and who may write from it. It is read from
+ * the private link it gives them, or on their own install from Google or Microsoft, where they signed in to it. Either
+ * is a password to the whole calendar, so nothing here returns it to a browser; convex/calendarFeedActions.ts reads it.
  */
 import { ConvexError, v } from "convex/values";
-import { internalMutation, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
+import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, memberInOrg, requireUser } from "./lib";
+import { can } from "./lib/capabilities";
 import { PAST_DAYS } from "./lib/calendar/events";
 import { linkOf } from "./lib/calendar/bookingLinks";
 import { calendarReadV, feedOf, openRead } from "./lib/calendar/feeds";
 import type { KnownLink } from "./lib/calendar/follow";
+import { calendarFix, SIGN_IN_PROBLEMS, signedInStopText } from "./lib/calendar/problems";
 import { isPlannedUid } from "./lib/calendar/uid";
 import { forget, restored, stopped } from "./lib/connectionStops";
+import { fixFor, type SignInProvider } from "./lib/email/ownMailbox";
+import type { SignedIn } from "./lib/email/signInTokens";
+import { storedApp } from "./lib/email/signInApp";
 import { sealedV, type Sealed } from "./lib/sealed";
 
 const MINUTE = 60_000, DAY = 86_400_000;
@@ -31,19 +36,31 @@ export const FAR_DAYS = 400;
 const LINKS_MAX = 2000;
 
 const providerV = v.union(v.literal("google"), v.literal("microsoft"), v.literal("other"));
-export const calendarProblemV = v.union(v.literal("refused"), v.literal("not_calendar"), v.literal("unreachable"), v.literal("too_big"), v.literal("emptied"));
+export const calendarProblemV = v.union(v.literal("refused"), v.literal("not_calendar"), v.literal("unreachable"), v.literal("too_big"), v.literal("emptied"), ...SIGN_IN_PROBLEMS.map((p) => v.literal(p)));
+const accessV = v.object({ token: sealedV, until: v.number(), clientId: v.string() });
+
+/** How a calendar is opened. `savedId`: the sign-in this is, until it is made anew. */
+export type Way = { link: Sealed } | { provider: SignInProvider; savedId: string; signedIn: SignedIn };
+async function wayOf(ctx: QueryCtx, { orgId, link, refresh, access, provider, savedId }: Doc<"calendarFeeds">): Promise<Way> {
+  if (link !== undefined) return { link };
+  if (refresh === undefined || provider === "other" || !savedId) throw new Error("A calendar has neither a link nor a sign-in.");
+  const app = await storedApp(ctx, orgId, provider);
+  return { provider, savedId, signedIn: { refresh, access: access && access.clientId === app?.clientId ? access : null, app } };
+}
+/** The connecting a calendar is from: each has its own. */
+const savingOf = (feed: Doc<"calendarFeeds">): string => feed.savedId ?? feed._id;
 
 const namesOf = (ctx: Pick<MutationCtx, "db">, feed: Pick<Doc<"calendarFeeds">, "orgId" | "userId">) =>
   ctx.db.query("calendarNames").withIndex("by_userId_and_orgId_and_icalUid", (q) => q.eq("userId", feed.userId).eq("orgId", feed.orgId)).take(NAMES_MAX);
 
-/** The link goes, and with it who its meetings are with. The meetings stay. */
-async function remove(ctx: MutationCtx, feed: Doc<"calendarFeeds">) {
-  for (const name of await namesOf(ctx, feed)) await ctx.db.delete(name._id);
+/** The link or sign-in goes, and with it who its meetings are with, unless `keepNames`. The meetings stay. */
+async function remove(ctx: MutationCtx, feed: Doc<"calendarFeeds">, keepNames = false) {
+  if (!keepNames) for (const name of await namesOf(ctx, feed)) await ctx.db.delete(name._id);
   await ctx.db.delete(feed._id);
   await forget(ctx, feed._id);
 }
 
-/** The caller's calendar as they see it: whose, how it goes, and never its link. */
+/** The caller's calendar as they see it: whose, how it goes, and never its link or sign-in. */
 export const mine = query({
   args: {},
   handler: async (ctx) => {
@@ -52,9 +69,11 @@ export const mine = query({
     const feed = await feedOf(ctx, user.orgId, user._id);
     if (!feed) return { calendar: null };
     const { provider, address, connectedAt, lastReadAt, found, unnamed, problem, failures } = feed;
+    const wrong = (failures ?? 0) >= failuresMax(problem) ? problem ?? null : null;
     return { calendar: {
-      provider, address: address ?? null, connectedAt, lastReadAt: lastReadAt ?? null, found: found ?? 0, unnamed: unnamed ?? 0,
-      problem: (failures ?? 0) >= failuresMax(problem) ? problem ?? null : null,
+      provider, signedIn: feed.refresh !== undefined, address: address ?? null, connectedAt, lastReadAt: lastReadAt ?? null, found: found ?? 0, unnamed: unnamed ?? 0,
+      problem: wrong, /** What to say of it, for one signed in to. */ reason: wrong !== null && feed.refresh !== undefined && provider !== "other" ? signedInStopText(wrong, provider) : null,
+      fix: fixFor({ adminFix: calendarFix(wrong) }, can(user, "integrations.manage")),
     } };
   },
 });
@@ -70,46 +89,59 @@ export const disconnect = mutation({
 });
 
 export type Claimed = {
-  calendarId: Id<"calendarFeeds">; readId: string; orgId: Id<"organizations">; userId: Id<"users">; link: string; memberEmail: string; provider: Doc<"calendarFeeds">["provider"];
+  calendarId: Id<"calendarFeeds">; readId: string; orgId: Id<"organizations">; userId: Id<"users">; way: Way; /** Whose calendar it is, when that is known. */ address: string | null; memberEmail: string; provider: Doc<"calendarFeeds">["provider"];
   names: Array<{ icalUid: string; person: { email: string; name: string } | null }>;
   lastReadAt: number | null; matchedAt: number | null; digest: string | null; total: number | null;
 };
 
-/** Begin a read of this link: any other that is under way writes nothing more. */
+/** Begin a read of this calendar: any other that is under way writes nothing more. */
 async function begin(ctx: MutationCtx, calendarId: Id<"calendarFeeds">, user: Doc<"users">): Promise<Claimed> {
   const readId = crypto.randomUUID();
   await ctx.db.patch(calendarId, { readId, nextReadAt: Date.now() + READ_EVERY_MS });
   const feed = (await ctx.db.get(calendarId))!;
   return {
-    calendarId, readId, orgId: feed.orgId, userId: feed.userId, link: feed.link, memberEmail: (feed.address ?? user.email).toLowerCase(), provider: feed.provider,
+    calendarId, readId, orgId: feed.orgId, userId: feed.userId, way: await wayOf(ctx, feed), address: feed.address ?? null, memberEmail: (feed.address ?? user.email).toLowerCase(), provider: feed.provider,
     names: (await namesOf(ctx, feed)).map(({ icalUid, person }) => ({ icalUid, person: person ?? null })),
     lastReadAt: feed.lastReadAt ?? null, matchedAt: feed.matchedAt ?? null, digest: feed.digest ?? null, total: feed.total ?? null,
   };
 }
 
-/** Keep the link of a calendar that was just read, unless the member changed or removed the one it `replaces` meanwhile. One that shows the meetings the old link did is the same calendar under a new address. Its read begins here, so nobody else's link can come between. */
+/** Whether a link shows meetings this calendar's old link did, or it had none: the same calendar under a new address. */
+async function showsTheSame(ctx: MutationCtx, old: Doc<"calendarFeeds">, icalUids: readonly string[]): Promise<boolean> {
+  const shown = new Set(icalUids);
+  const known = await ctx.db.query("calendarEventLinks").withIndex("by_orgId_ownerUserId_startAt", (q) => q.eq("orgId", old.orgId).eq("ownerUserId", old.userId).gte("startAt", Date.now() - PAST_DAYS * DAY)).take(LINKS_MAX);
+  const its = [...known.filter((l) => l.calendarId === old._id), ...await namesOf(ctx, old)];
+  return !its.length || its.some((x) => shown.has(x.icalUid));
+}
+
+/**
+ * Keep the link or sign-in of a calendar that was just read, unless the member changed or removed the one it `replaces`
+ * meanwhile. The same calendar goes on where it was: a link that shows the meetings the old one did, or a sign-in to the
+ * same address. Its read begins here, so nobody else's can come between.
+ */
 export const store = internalMutation({
-  args: { orgId: v.id("organizations"), userId: v.id("users"), link: sealedV, provider: providerV, address: v.optional(v.string()), icalUids: v.array(v.string()), replaces: v.union(sealedV, v.null()) },
-  handler: async (ctx, { orgId, userId, link, provider, address, icalUids, replaces }): Promise<Claimed> => {
+  args: { orgId: v.id("organizations"), userId: v.id("users"), provider: providerV, address: v.optional(v.string()), icalUids: v.array(v.string()), /** `current`'s `savedId`. */ replaces: v.union(v.string(), v.null()),
+    link: v.optional(sealedV), signIn: v.optional(v.object({ refresh: sealedV, access: accessV })) },
+  handler: async (ctx, { orgId, userId, link, signIn, provider, address, icalUids, replaces }): Promise<Claimed> => {
     const user = await memberInOrg(ctx, userId, orgId);
     if (!user) throw new ConvexError("You are not in this workspace any more.");
     const now = Date.now();
-    const fresh = { link, provider, address, readId: crypto.randomUUID(), nextReadAt: now + READ_EVERY_MS, matchedAt: undefined, digest: undefined, total: undefined, failures: undefined, problem: undefined };
+    const fresh = { ...(signIn ?? { link }), savedId: crypto.randomUUID(), provider, address, readId: crypto.randomUUID(), nextReadAt: now + READ_EVERY_MS, matchedAt: undefined, digest: undefined, total: undefined, failures: undefined, problem: undefined };
     const old = await feedOf(ctx, orgId, userId), booking = await linkOf(ctx, { _id: userId, orgId });
     // Free times read from the old one are no longer offered, or taken.
     if (booking) await ctx.db.patch(booking._id, { changedAt: now, setAt: now });
-    // Each saving encrypts anew, so the same text is the same saving.
-    if ((old?.link ?? null) !== replaces) throw new ConvexError("Your calendar was changed or disconnected while Canon read this link. Paste it again if you still want it.");
+    if ((old ? savingOf(old) : null) !== replaces) throw new ConvexError("Your calendar was changed or disconnected while Canon read this one. Connect it again if you still want it.");
     if (old) {
-      const shown = new Set(icalUids);
-      const names = await namesOf(ctx, old);
-      const known = await ctx.db.query("calendarEventLinks").withIndex("by_orgId_ownerUserId_startAt", (q) => q.eq("orgId", orgId).eq("ownerUserId", userId).gte("startAt", now - PAST_DAYS * DAY)).take(LINKS_MAX);
-      const its = [...known.filter((l) => l.calendarId === old._id), ...names];
-      if (!its.length || its.some((x) => shown.has(x.icalUid))) {
+      const signedIn = old.refresh !== undefined, switched = signedIn !== Boolean(signIn);
+      if (!switched && await (signedIn ? address !== undefined && old.provider === provider && old.address === address : showsTheSame(ctx, old, icalUids))) {
         await ctx.db.patch(old._id, fresh);
+        // It was just read, so what stopped it is over.
+        await restored(ctx, old._id);
         return begin(ctx, old._id, user);
       }
-      await remove(ctx, old);
+      // The other way in may not show everything the old one did, and what it doesn't show is not gone: a calendar of its
+      // own cancels nothing by the change, and takes each meeting over once it shows it (follow.ts).
+      await remove(ctx, old, switched);
     }
     return begin(ctx, await ctx.db.insert("calendarFeeds", { orgId, userId, connectedAt: now, ...fresh }), user);
   },
@@ -132,9 +164,31 @@ export const claim = internalMutation({
 
 export const current = internalQuery({
   args: { orgId: v.id("organizations"), userId: v.id("users") },
-  handler: async (ctx, { orgId, userId }): Promise<{ id: Id<"calendarFeeds">; link: Sealed; total: number | null; memberEmail: string } | null> => {
+  handler: async (ctx, { orgId, userId }): Promise<{ id: Id<"calendarFeeds">; savedId: string; way: Way; total: number | null; address: string | null; memberEmail: string } | null> => {
     const feed = await feedOf(ctx, orgId, userId);
-    return feed && { id: feed._id, link: feed.link, total: feed.total ?? null, memberEmail: (feed.address ?? (await ctx.db.get(userId))?.email ?? "").toLowerCase() };
+    return feed && { id: feed._id, savedId: savingOf(feed), way: await wayOf(ctx, feed), total: feed.total ?? null, address: feed.address ?? null, memberEmail: (feed.address ?? (await ctx.db.get(userId))?.email ?? "").toLowerCase() };
+  },
+});
+
+/** The sign-in to a calendar as it is now; null once it was disconnected or made anew. */
+export const signedIn = internalQuery({
+  args: { calendarId: v.id("calendarFeeds"), savedId: v.string() },
+  handler: async (ctx, { calendarId, savedId }): Promise<SignedIn | null> => {
+    const feed = await ctx.db.get(calendarId);
+    if (!feed || feed.savedId !== savedId) return null;
+    const way = await wayOf(ctx, feed);
+    return "signedIn" in way ? way.signedIn : null;
+  },
+});
+
+/** Keep the tokens Google or Microsoft just gave a calendar, before they are used. False once it was disconnected or signed in to anew. */
+export const renewed = internalMutation({
+  args: { calendarId: v.id("calendarFeeds"), savedId: v.string(), access: accessV, refresh: v.optional(sealedV) },
+  handler: async (ctx, { calendarId, savedId, ...tokens }): Promise<boolean> => {
+    const feed = await ctx.db.get(calendarId);
+    if (!feed || feed.savedId !== savedId || feed.refresh === undefined) return false;
+    await ctx.db.patch(calendarId, tokens);
+    return true;
   },
 });
 
@@ -169,7 +223,7 @@ export const finish = internalMutation({
   },
 });
 
-/** The read failed. The member hears of a link that is refused again and again, or can't be reached for a while. */
+/** The read failed. The member hears of a calendar that is refused again and again, or can't be reached for a while. */
 export const failed = internalMutation({
   args: { calendarRead: calendarReadV, problem: calendarProblemV },
   handler: async (ctx, { calendarRead, problem }): Promise<null> => {

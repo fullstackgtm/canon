@@ -61,3 +61,21 @@ export const microsoft: SignInPart = {
     account: "That Microsoft account can't use this install's app: the app is registered for another organisation, or not for personal accounts. Sign in with your work account, or ask whoever set this up to let other accounts in.",
   },
 };
+
+// The events of the person's own calendars, to read only: guests and times, and never what is written in them.
+const CALENDAR = "Calendars.ReadBasic";
+const CALENDAR_SCOPES = [CALENDAR, "User.Read", "offline_access"];
+const ALLOW = `to open the app in Entra ID, under API permissions, add ${CALENDAR} and press Grant admin consent`;
+const NOT_CONNECTED = "so your calendar isn't connected. Email isn't affected.";
+
+/** The same for the person's calendar, a sign-in of its own: Microsoft stops a whole sign-in for one permission nobody approved, and a mailbox must not wait for this one. */
+export const microsoftCalendar: SignInPart = {
+  ...microsoft,
+  scopes: CALENDAR_SCOPES,
+  grants: { scope: CALENDAR_SCOPES.join(" ") },
+  words: {
+    declined: `You didn't let Canon read your calendar at Microsoft, ${NOT_CONNECTED} Sign in again and accept. If Microsoft said that needs an administrator, ask yours ${ALLOW}.`,
+    approval: `Your organisation wants an administrator to allow this first, ${NOT_CONNECTED} Ask your Microsoft 365 administrator ${ALLOW}. Then sign in again.`,
+    account: `That Microsoft account can't use this install's app, ${NOT_CONNECTED} Sign in with your work account, or ask whoever set this up to let other accounts in.`,
+  },
+};

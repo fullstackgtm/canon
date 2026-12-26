@@ -16,13 +16,13 @@ const redirect = (url: URL) => new Response(null, {
   headers: { Location: url.href, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
 });
 
-/** Back from Google or Microsoft with a mailbox to link, or a refusal, to the page the person started on (convex/mailboxSignInActions.ts finishLink). */
+/** Back from Google or Microsoft with a mailbox to link or a calendar to connect, or a refusal, to the page the person started on (convex/mailboxSignInActions.ts finishLink). */
 async function mailboxReturn(request: Request, provider: SignInProvider) {
   const base = publicOrigin(request);
   const given = new URL(request.url).searchParams;
-  const back = (page: string, why: string | null) => {
+  const back = (page: string, why: string | null, calendar = false) => {
     const url = new URL(page, base);
-    url.searchParams.set("gmail", why ? "failed" : "connected");
+    url.searchParams.set(calendar ? "calendar" : "gmail", why ? "failed" : "connected");
     if (why) url.searchParams.set("why", whyParam(provider, why));
     return redirect(url);
   };
@@ -34,11 +34,11 @@ async function mailboxReturn(request: Request, provider: SignInProvider) {
     if (!session?.token) return back(home, "ended");
     const client = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
     client.setAuth(session.token);
-    const { page, why } = await client.action(api.mailboxSignInActions.finishLink, {
+    const { page, why, calendar } = await client.action(api.mailboxSignInActions.finishLink, {
       // The provider's own words go no further than this.
       provider, state, ...(error ? { refused: SIGN_IN[provider].refusalOf(error, given.get("error_description") ?? "") } : code ? { code } : {}),
     });
-    return back(page, why);
+    return back(page, why, calendar);
   } catch {
     return back(home, "failed");
   }

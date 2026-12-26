@@ -9,8 +9,8 @@
  * Pure: no database access, no Node-only imports.
  */
 import ICAL from "ical.js";
-import type { CalendarAttendee, CalendarEvent } from "./events.ts";
-import { ATTENDEES_MAX } from "./events.ts";
+import type { CalendarEvent } from "./events.ts";
+import { guestList } from "./guests.ts";
 import { validTimezone, wallIn } from "../timeZone.ts";
 
 const DAY_MS = 86_400_000;
@@ -19,7 +19,6 @@ const INSTANCES_MAX = 4000;
 /** Occurrences walked for one rule: a daily one from 40 years ago. */
 const STEPS_MAX = 15_000;
 const UID_MAX = 500;
-const EMAIL = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
 
 /** `single`: it does not repeat, so its UID alone says which event it is, whenever it is. */
 /** `free`: it leaves its owner's time open (TRANSP, or Outlook's "free" and "working elsewhere"). */
@@ -164,16 +163,11 @@ export function readCalendar(text: string, { from, to, far, since = from, zone =
 /** What an event says about itself, the same for each of its instances. */
 function said(event: ICAL.Component): Pick<CalendarEvent, "title" | "allDay" | "cancelled" | "visibility" | "eventType" | "attendees" | "location"> & { free: boolean } {
   const text = (name: string) => { const value = event.getFirstPropertyValue(name); return typeof value === "string" ? value.trim() : ""; };
-  const attendees = new Map<string, CalendarAttendee>();
+  const guests = guestList();
   const invite = (prop: ICAL.Property, organizer: boolean) => {
-    // Rooms and equipment are invited like people.
     if (/^(ROOM|RESOURCE)$/i.test(prop.getFirstParameter("cutype") ?? "")) return;
-    const email = [String(prop.getFirstValue() ?? "").replace(/^mailto:/i, ""), prop.getFirstParameter("email") ?? ""].map((e) => e.trim().toLowerCase()).find((e) => EMAIL.test(e) && e.length <= 254);
-    // One more than the most a meeting has says that it is too many.
-    if (!email || /(^unknownorganizer@|@(resource|group)\.)calendar\.google\.com$/.test(email) || attendees.has(email) || attendees.size > ATTENDEES_MAX) return;
-    const name = (prop.getFirstParameter("cn") ?? "").trim().slice(0, 200);
     const answer = (prop.getFirstParameter("partstat") ?? "").toUpperCase();
-    attendees.set(email, { email, ...(name && !name.includes("@") ? { name } : {}), response: organizer ? "accepted" : RESPONSE[answer as keyof typeof RESPONSE] ?? "pending" });
+    guests.invite([String(prop.getFirstValue() ?? "").replace(/^mailto:/i, ""), prop.getFirstParameter("email")], prop.getFirstParameter("cn"), organizer ? "accepted" : RESPONSE[answer as keyof typeof RESPONSE] ?? "pending");
   };
   for (const prop of event.getAllProperties("attendee")) invite(prop, false);
   for (const prop of event.getAllProperties("organizer")) invite(prop, true);
@@ -184,6 +178,6 @@ function said(event: ICAL.Component): Pick<CalendarEvent, "title" | "allDay" | "
     visibility: !visibility || visibility === "public" ? "default" : visibility === "confidential" ? "confidential" : "private",
     free: busy !== "OOF" && (text("transp").toUpperCase() === "TRANSPARENT" || busy === "FREE" || busy === "WORKINGELSEWHERE"),
     eventType: busy === "OOF" ? "outofoffice" : busy === "WORKINGELSEWHERE" ? "workinglocation" : "default",
-    attendees: [...attendees.values()], ...(location ? { location: location.slice(0, 500) } : {}),
+    attendees: guests.people(), ...(location ? { location: location.slice(0, 500) } : {}),
   };
 }

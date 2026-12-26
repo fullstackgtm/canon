@@ -29,25 +29,26 @@ export function useLinkMailbox(contactId?: string, dealId?: string) {
   return { busy, link };
 }
 
-/** A sign-in returns to the page it started from with `?gmail=connected` or `failed` (emailActions.startConnect), with `why` for a mailbox that is not Gmail or Outlook; one on a person's own install with `why` as well (mailboxSignInActions.finishLink). */
-const returnedFromLink = () => new URLSearchParams(window.location.search).get("gmail");
+/** A sign-in returns to the page it started from with `?gmail=connected` or `failed` (emailActions.startConnect), with `why` for a mailbox that is not Gmail or Outlook; one on a person's own install with `why` as well (mailboxSignInActions.finishLink). A calendar's says `calendar` (its page). */
+type Param = "gmail" | "calendar";
+const returnedFromLink = (param: Param = "gmail") => new URLSearchParams(window.location.search).get(param);
 
 /** Whether a sign-in just came back to this page, whoever reads its answer. */
 export const cameBackFromLink = () => typeof window !== "undefined" && returnedFromLink() !== null;
 
 /** How the sign-in the person just came back from ended, or null, and why it linked nothing where that is known. Use it only in what is drawn after hydration. */
-export function useMailboxReturn(): { returned: string | null; why: string | null } {
+export function useMailboxReturn(param: Param = "gmail"): { returned: string | null; why: string | null } {
   const session = useViewerSession();
-  const [returned] = useState(returnedFromLink);
-  const [why] = useState(() => (returnedFromLink() === "failed" ? new URLSearchParams(window.location.search).get("why") : null));
+  const [returned] = useState(() => returnedFromLink(param));
+  const [why] = useState(() => (returnedFromLink(param) === "failed" ? new URLSearchParams(window.location.search).get("why") : null));
   useEffect(() => {
-    if (!returnedFromLink()) return;
+    if (!returnedFromLink(param)) return;
     const url = new URL(window.location.href);
-    url.searchParams.delete("gmail");
+    url.searchParams.delete(param);
     url.searchParams.delete("why");
     window.history.replaceState(null, "", url);
-    if (returned === "failed" && !why) void viewerToast(session).error("The mailbox wasn't linked. Try again.");
-  }, [returned, session, why]);
+    if (returned === "failed" && !why) void viewerToast(session).error(param === "calendar" ? "Your calendar wasn't connected. Try again." : "The mailbox wasn't linked. Try again.");
+  }, [param, returned, session, why]);
   return { returned, why };
 }
 

@@ -5,6 +5,7 @@ import { Loader2 } from "lucide-react";
 import { api } from "../../../../../convex/_generated/api";
 import { useMailboxReturn } from "@/components/crm/link-mailbox";
 import { Panel } from "@/components/salesforce-sync/ui";
+import { OfferCalendar } from "@/components/crm/link-sign-in";
 import { IntegrationPage } from "../integration-ui";
 import { GmailControls } from "../gmail-card";
 import { ReadingResults, ReadMyMessages, UnlinkedReads } from "../intake-settings";
@@ -14,8 +15,10 @@ export default function GmailIntegrationPage() {
   const { returned, why } = useMailboxReturn();
   const linked = returned === "connected";
   const reading = mine?.accounts.some((account) => account.intake.on);
+  const signedIn = mine?.accounts.find((account) => account.signIn && account.status === "ok");
   return (
     <IntegrationPage integration="gmail">
+      {signedIn?.signIn && <OfferCalendar provider={signedIn.signIn} address={signedIn.address} />}
       {linked && mine && (
         <p role="status" className="mb-4 flex items-center gap-2 border border-border bg-muted/30 px-4 py-3 text-sm">
           {mine.accounts.length ? `Your linked mailboxes are below.${reading ? "" : " Turn on Read my messages to see who you write back and forth with, and pick who you sell to."} If the one you just signed in to isn't there within a minute, link it again, and sign in with your whole email address.`

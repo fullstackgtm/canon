@@ -118,7 +118,7 @@ export const INTEGRATION_GROUPS: { title: string; items: IntegrationDef[] }[] = 
         mark: "CA",
         summary: "Buyer meetings from Google Calendar or Outlook",
         description:
-          "Paste your calendar's private link and Canon shows the buyer meetings already in it: the next ones on Home, the past ones on the people, companies and deals they were about.",
+          "Connect your calendar and Canon shows the buyer meetings already in it: the next ones on Home, the past ones on the people, companies and deals they were about.",
         href: "/dashboard/integrations/calendar",
       },
       {

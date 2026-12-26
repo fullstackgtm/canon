@@ -163,6 +163,10 @@ with an app password or by signing in with Google or Microsoft.
   `gmail.googleapis.com`. For Outlook and Microsoft 365
   `login.microsoftonline.com` and `graph.microsoft.com`, and for a file over
   3 MB the upload address Microsoft gives. No other company is involved.
+  A calendar you bring in by signing in is read every ten minutes from
+  `www.googleapis.com` or `graph.microsoft.com`, and stays apart from the
+  mailbox. Canon asks to read events only, keeps the meetings with people it
+  knows, and stores the tokens encrypted.
 - **Sends:** a test email to yourself when you link, then each email you press
   **Send** on, with the copies and PDFs a deal's email has. An AI agent you
   connected can send one from it too, under the same approval as its other

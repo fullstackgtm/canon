@@ -44,7 +44,8 @@ async function must(box: Tokens, path: string, init?: Ask): Promise<Response> {
   if (!response.ok) throw failed(await problemIn(response));
   return response;
 }
-const read = async <T>(box: Tokens, path: string, init?: Ask) => await (await must(box, path, init)).json().catch(() => { throw failed("busy"); }) as T;
+/** Read something. `path`: at Graph. */
+export const read = async <T>(box: Tokens, path: string, init?: Ask) => await (await must(box, path, init)).json().catch(() => { throw failed("busy"); }) as T;
 const json = (body: unknown, method = "POST"): Ask => ({ method, body: JSON.stringify(body), headers: { "Content-Type": "application/json" } });
 
 /** Whose mailbox a sign-in opened. */

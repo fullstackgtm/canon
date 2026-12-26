@@ -1,11 +1,12 @@
 "use node";
 /**
- * Reading a member's calendar from its private link (docs/calendar-meetings.md): fetch it, expand it
- * (lib/calendar/ics.ts), follow the meetings Canon knows from it (lib/calendar/follow.ts) and keep the new ones
- * (convex/calendarEvents.ts). Every ten minutes, when the member connects, and when they look at what was left out.
+ * Reading a member's calendar (docs/calendar-meetings.md): from its private link, fetched and expanded here
+ * (lib/calendar/ics.ts), or from Google or Microsoft, where they signed in to it (lib/calendar/signedIn.ts). Both ways
+ * then follow the meetings Canon knows from it (lib/calendar/follow.ts) and keep the new ones (convex/calendarEvents.ts):
+ * every ten minutes, when the member connects, and when they look at what was left out.
  *
- * The link is a password. It is decrypted here and goes nowhere but the request, and every failure is one of
- * `PROBLEM`'s words: an error of the network's own can quote the address.
+ * The link and the tokens are passwords. They are decrypted here and go nowhere but the request, and every failure is in
+ * Canon's words: an error of the network's own can quote the address.
  */
 import { createHash } from "node:crypto";
 import { ConvexError, v } from "convex/values";
@@ -14,7 +15,7 @@ import { FREE_EMAIL_DOMAINS } from "../engine/src/freeEmailDomains";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import type { Claimed } from "./calendarFeeds";
+import type { Claimed, Way } from "./calendarFeeds";
 import { FAR_DAYS } from "./calendarFeeds";
 import { keepEvents, matchEvents, suggestUnknown } from "./calendarEvents";
 import { nameFromEmail } from "./lib/personName";
@@ -26,8 +27,13 @@ import type { CalendarReadRef } from "./lib/calendar/feeds";
 import { follow, SERIES_MOVE_MS } from "./lib/calendar/follow";
 import { readCalendar, type CalendarRead, type ReadEvent } from "./lib/calendar/ics";
 import { calendarLink } from "./lib/calendar/link";
+import { calendarProblemOf, SIGN_IN_PROBLEMS, signInProblemText, type SignInProblem } from "./lib/calendar/problems";
+import { readSignedIn } from "./lib/calendar/signedIn";
 import { busyIn, freeTimes, OFFER_DAYS, type Busy } from "./lib/calendar/free";
 import { OFFER_MINUTES, zoneOfCountry, zoneOfNumbers } from "./lib/calendar/offers";
+import { MailboxError, type SignInProvider } from "./lib/email/ownMailbox";
+import { signInTokens } from "./lib/email/signInTokens";
+import type { Tokens } from "./lib/email/signInWire";
 import { ASK_DAYS, meetingEnd, meetingState } from "./lib/meetings";
 import { LIST_LIMIT_MAX } from "./lib/objects/listSpec";
 import { validTimezone } from "./lib/timeZone";
@@ -37,6 +43,7 @@ import { callerClient, clientFor, requireCaller } from "./records";
 import { rowsById } from "./associations";
 
 const DAY = 86_400_000;
+const CONNECTED_READ_MS = 2 * 60_000;
 const BYTES_MAX = 15_000_000;
 /** For each of at most three requests: the link and two redirects. */
 const TIMEOUT_MS = 15_000;
@@ -57,14 +64,18 @@ const UIDS_MAX = 1000;
 /** Titles listed for each reason. */
 const LISTED = 50;
 
-type Problem = "refused" | "not_calendar" | "unreachable" | "too_big" | "emptied";
-const PROBLEM: Record<Problem, string> = {
+type LinkProblem = "refused" | "not_calendar" | "unreachable" | "too_big" | "emptied";
+type Problem = LinkProblem | SignInProblem;
+const PROBLEM: Record<LinkProblem, string> = {
   refused: "Your calendar did not accept that link. It may have been reset or turned off. Copy it again.",
   not_calendar: "That link does not lead to a calendar. Copy the one that ends in .ics.",
   unreachable: "Canon could not reach your calendar just now. Try again in a minute.",
   too_big: "That calendar is too large for Canon to read.",
   emptied: "Your calendar came back empty.",
 };
+const isSignInProblem = (problem: Problem): problem is SignInProblem => problem === "unreachable" || SIGN_IN_PROBLEMS.some((p) => p === problem);
+/** What stopped this calendar, for its owner. */
+const problemText = (problem: Problem, way: Way) => ("provider" in way && isSignInProblem(problem) ? signInProblemText(problem, way.provider) : PROBLEM[problem as LinkProblem]);
 
 /** One meeting, or one repeating series, of the member's own calendar. */
 export type CalendarItem = { icalUid: string; title: string; startAt: number; times: number; with: string[] };
@@ -79,7 +90,7 @@ export type CalendarReport = {
   counts: { found: number; unnamed: number; unreadable: number };
 };
 
-async function fetchCalendar(url: string): Promise<{ text: string } | { problem: Problem }> {
+async function fetchCalendar(url: string): Promise<{ text: string } | { problem: LinkProblem }> {
   try {
     const headers = { accept: "text/calendar", "user-agent": "CanonCRM/1 (+https://github.com/fullstackgtm/canon)" };
     const { status, body } = isTwinnedUrl(url)
@@ -94,18 +105,51 @@ async function fetchCalendar(url: string): Promise<{ text: string } | { problem:
   }
 }
 
+type Opened = { read: CalendarRead; until: number; /** Whose calendar it is, where a sign-in says so. */ address?: string };
+/** The days Canon keeps. Repeats are read a little past them, so a series moved later is not taken for gone at its end. */
+const keptDays = (now: number) => ({ from: now - PAST_DAYS * DAY, to: now + FUTURE_DAYS * DAY + SERIES_MOVE_MS, far: now + FAR_DAYS * DAY });
+/** The days times are offered on, by the member's clock in `zone`. */
+type OfferDays = { now: number; to: number; zone: string };
+
 /** The calendar behind `url`, its repeats expanded over the days Canon keeps, or over `window`. */
-async function openCalendar(url: string, window?: Parameters<typeof readCalendar>[1]): Promise<{ read: CalendarRead; until: number } | { problem: Problem }> {
+async function openLink(url: string, window?: Parameters<typeof readCalendar>[1]): Promise<Opened | { problem: Problem }> {
   const got = await fetchCalendar(url);
   if ("problem" in got) return got;
-  // Repeats are read a little past the window, so a series moved later is not taken for gone at its end.
-  const now = Date.now(), until = now + FAR_DAYS * DAY;
+  const kept = keptDays(Date.now()), until = kept.far;
   try {
-    const read = bounded(() => readCalendar(got.text, window ?? { from: now - PAST_DAYS * DAY, to: now + FUTURE_DAYS * DAY + SERIES_MOVE_MS, far: until }, (work) => bounded(work, RULE_MS)), READ_MS);
+    const read = bounded(() => readCalendar(got.text, window ?? kept, (work) => bounded(work, RULE_MS)), READ_MS);
     return read ? { read, until } : { problem: "not_calendar" };
   } catch {
     return { problem: "too_big" };
   }
+}
+
+/** The calendar behind a sign-in. `calendarId`: where it is kept, for the tokens Google or Microsoft may give anew; none while it is first read. */
+async function openSignIn(ctx: ActionCtx, { provider, savedId, signedIn }: Extract<Way, { provider: unknown }>, calendarId: Id<"calendarFeeds">, whose: Whose, offer?: OfferDays): Promise<Opened | { problem: Problem }> {
+  const token = signInTokens(provider, "calendar", signedIn, {
+    again: () => ctx.runQuery(internal.calendarFeeds.signedIn, { calendarId, savedId }),
+    keep: (tokens) => ctx.runMutation(internal.calendarFeeds.renewed, { calendarId, savedId, ...tokens }),
+  });
+  return readTokens(provider, token, whose, offer);
+}
+/** `address`: whose calendar it is, when Canon knows; `memberEmail`: that, or the member's address in Canon. */
+type Whose = { address: string | null; memberEmail: string };
+async function readTokens(provider: SignInProvider, token: Tokens["token"], { address, memberEmail }: Whose, offer?: OfferDays): Promise<Opened | { problem: Problem }> {
+  // An event that runs into the days asked for comes with them. An all-day one is a day in another zone than ours.
+  const days = offer ? { from: offer.now - DAY, to: offer.to, far: offer.to } : keptDays(Date.now());
+  try {
+    const opened = await readSignedIn(provider, { token }, days, address, memberEmail);
+    return { read: opened.read, until: days.far, ...(opened.address ? { address: opened.address } : {}) };
+  } catch (cause) {
+    if (cause instanceof MailboxError) return { problem: calendarProblemOf(cause.problem) };
+    throw cause;
+  }
+}
+
+/** A member's calendar, whichever way it is read: the days Canon keeps, or those times are offered on. */
+async function openCalendar(ctx: ActionCtx, feed: Whose & { id: Id<"calendarFeeds">; way: Way }, offer?: OfferDays): Promise<Opened | { problem: Problem }> {
+  if ("provider" in feed.way) return openSignIn(ctx, feed.way, feed.id, feed, offer);
+  return openLink(await decryptFromStorage(feed.way.link), offer && { from: offer.now - LONG_REPEAT_DAYS * DAY, to: offer.to, far: offer.to, since: offer.now - LONG_AGO_DAYS * DAY, zone: offer.zone });
 }
 
 /** The events with whom the member said they are with, where the calendar doesn't. Only the UID tells: two series can share a title. */
@@ -115,11 +159,11 @@ function nameGuests(read: CalendarRead, claimed: Claimed): { events: ReadEvent[]
   const asks = !read.namesGuests && claimed.provider !== "google";
   const said = new Map(claimed.names.map((n) => [n.icalUid, n.person]));
   const events = read.events.map((e) => {
-    if (e.attendees.some((a) => a.email !== claimed.memberEmail)) return e;
+    // Their word stands when the calendar names guests now, since it is read another way.
+    if (said.get(e.icalUid) === null) { const left = { ...e, attendees: [] }; notBuyer.add(left); return left; }
     const person = said.get(e.icalUid);
-    if (person) return { ...e, attendees: [{ email: person.email, name: person.name, response: "accepted" as const }] };
-    if (person === null) notBuyer.add(e);
-    else if (asks) unnamed.add(e);
+    if (person) return e.attendees.some((a) => a.email === person.email.toLowerCase()) ? e : { ...e, attendees: [...e.attendees, { email: person.email, name: person.name, response: "accepted" as const }] };
+    if (asks && !e.attendees.some((a) => a.email !== claimed.memberEmail)) unnamed.add(e);
     return e;
   });
   return { events, unnamed, notBuyer };
@@ -139,8 +183,9 @@ const nearestFirst = <E extends { startAt: number }>(events: readonly E[], now: 
   [...events].sort((a, b) => Number(b.startAt >= now) - Number(a.startAt >= now) || (a.startAt >= now ? a.startAt - b.startAt : b.startAt - a.startAt));
 
 /** Write what a calendar that was read says. `report`: also say what became of each event. Null when a later read took over. */
-async function apply(ctx: ActionCtx, claimed: Claimed, opened: { read: CalendarRead; until: number }, readAt: number, report: boolean): Promise<CalendarReport | null> {
+async function apply(ctx: ActionCtx, claim: Claimed, opened: Opened, readAt: number, report: boolean): Promise<CalendarReport | null> {
   const { read, until } = opened;
+  const claimed = opened.address ? { ...claim, memberEmail: opened.address } : claim;
   const calendarRead: CalendarReadRef = { calendarId: claimed.calendarId, readId: claimed.readId };
   if (!read.total && claimed.total) {
     await ctx.runMutation(internal.calendarFeeds.failed, { calendarRead, problem: "emptied" });
@@ -228,10 +273,10 @@ async function readNow(ctx: ActionCtx, calendarId: Id<"calendarFeeds">, report: 
   const claimed = await ctx.runMutation(internal.calendarFeeds.claim, { calendarId });
   if (!claimed) return null;
   const readAt = Date.now();
-  const opened = await openCalendar(await decryptFromStorage(claimed.link));
+  const opened = await openCalendar(ctx, { ...claimed, id: calendarId });
   if ("problem" in opened) {
     await ctx.runMutation(internal.calendarFeeds.failed, { calendarRead: { calendarId, readId: claimed.readId }, problem: opened.problem });
-    if (report) throw new ConvexError(PROBLEM[opened.problem]);
+    if (report) throw new ConvexError(problemText(opened.problem, claimed.way));
     return null;
   }
   return apply(ctx, claimed, opened, readAt, report);
@@ -255,15 +300,30 @@ export const connect = action({
     const who = { orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users"> };
     const old = await ctx.runQuery(internal.calendarFeeds.current, who);
     const readAt = Date.now();
-    const opened = await openCalendar(link.url);
-    if ("problem" in opened) throw new ConvexError(PROBLEM[opened.problem]);
+    const opened = await openLink(link.url);
+    if ("problem" in opened) throw new ConvexError(PROBLEM[opened.problem as LinkProblem]);
     const claimed = await ctx.runMutation(internal.calendarFeeds.store, {
-      ...who, replaces: old?.link ?? null, link: await encryptForStorage(link.url), provider: link.provider,
+      ...who, replaces: old?.savedId ?? null, link: await encryptForStorage(link.url), provider: link.provider,
       ...(link.address ? { address: link.address } : {}), icalUids: [...new Set(opened.read.events.map((e) => e.icalUid))].slice(0, UIDS_MAX),
     });
     return apply(ctx, claimed, opened, readAt, true);
   },
 });
+
+/** Connect the calendar a member just signed in to, for the sign-in that ends (convex/mailboxSignInActions.ts). It is kept only once it was read. */
+export async function connectSignedIn(ctx: ActionCtx, { orgId, userId, email }: { orgId: Id<"organizations">; userId: Id<"users">; email: string }, provider: SignInProvider, tokens: { access: string; until: number; refresh: string; clientId: string }): Promise<Problem | null> {
+  const who = { orgId, userId };
+  const old = await ctx.runQuery(internal.calendarFeeds.current, who);
+  const opened = await readTokens(provider, async () => tokens.access, { address: null, memberEmail: email });
+  if ("problem" in opened) return opened.problem;
+  const claimed = await ctx.runMutation(internal.calendarFeeds.store, {
+    ...who, replaces: old?.savedId ?? null, provider, ...(opened.address ? { address: opened.address } : {}), icalUids: [],
+    signIn: { refresh: await encryptForStorage(tokens.refresh), access: { token: await encryptForStorage(tokens.access), until: tokens.until, clientId: tokens.clientId } },
+  });
+  // Its page, where the member is taken now, reads it at once and shows what is in it. This is for someone who left.
+  await ctx.scheduler.runAfter(CONNECTED_READ_MS, internal.calendarFeedActions.read, { calendarId: claimed.calendarId });
+  return null;
+}
 
 /** Read the caller's calendar now, and say which meetings Canon found and what it left out. */
 export const check = action({
@@ -282,32 +342,32 @@ export type FreeTimes = {
   /** Where the buyer is, when all their numbers say so; else where their company is, which only suggests it. */
   theirs: { zone: string } | null; company: { country: string; zone: string } | null;
   /** `none`: no calendar is connected. `problem`: it is, and can't say when the person is free. Then there are no times. */
-  calendar: { state: "none" } | { state: "problem"; problem: string } | { state: "read"; readAt: number; times: number[] };
+  calendar: { state: "none" } | { state: "problem"; problem: string } | { state: "read"; readAt: number; /** Asked of Google or Microsoft themselves; a private link can be hours behind. */ live: boolean; times: number[] };
 };
 
 /**
- * What fills a member's coming days: their calendar's private link, read now, and the meetings planned in Canon. It is
+ * What fills a member's coming days: their calendar, read now, and the meetings planned in Canon. It is
  * for working out free times and goes no further. One part of the calendar that can't be read leaves nothing to go by.
  */
-export async function busyFor(ctx: ActionCtx, who: { orgId: Id<"organizations">; userId: Id<"users"> }, zone: string, now: number): Promise<Exclude<FreeTimes["calendar"], { state: "read" }> | { state: "read"; busy: Busy[] }> {
+export async function busyFor(ctx: ActionCtx, who: { orgId: Id<"organizations">; userId: Id<"users"> }, zone: string, now: number): Promise<Exclude<FreeTimes["calendar"], { state: "read" }> | { state: "read"; live: boolean; busy: Busy[] }> {
   const feed = await ctx.runQuery(internal.calendarFeeds.current, who);
   if (!feed) return { state: "none" };
   const to = now + (OFFER_DAYS + 2) * DAY;
-  const opened = await openCalendar(await decryptFromStorage(feed.link), { from: now - LONG_REPEAT_DAYS * DAY, to, far: to, since: now - LONG_AGO_DAYS * DAY, zone });
-  if ("problem" in opened) return { state: "problem", problem: PROBLEM[opened.problem] };
+  const opened = await openCalendar(ctx, feed, { now, to, zone });
+  if ("problem" in opened) return { state: "problem", problem: problemText(opened.problem, feed.way) };
   // One that had events and now has none is broken, not free (`apply` takes it so too).
   if (!opened.read.total && feed.total) return { state: "problem", problem: PROBLEM.emptied };
-  const busy = busyIn(opened.read, feed.memberEmail, zone);
+  const busy = busyIn(opened.read, opened.address ?? feed.memberEmail, zone);
   if (!busy) return { state: "problem", problem: "Canon could not read all of your calendar, so it can't tell when you are free." };
   // Their own meetings, read whole whatever fields their role hides: only the times left free are told.
   const planned = await clientFor(ctx).listObjects(who.orgId, "meeting", { fields: ["startAt", "endAt", "outcome"], skipCount: true, limit: LIST_LIMIT_MAX, sort: { field: "startAt", dir: "asc" },
     filter: [{ field: "ownerId", op: "eq", value: who.userId }, { field: "startAt", op: "gte", value: now - DAY }, { field: "startAt", op: "lte", value: to }] });
   for (const m of planned.rows) if (["ahead", "now"].includes(meetingState(m, now))) busy.push({ from: m.values.startAt as number, to: meetingEnd(m.values.startAt as number, m.values.endAt) });
-  return { state: "read", busy };
+  return { state: "read", live: "provider" in feed.way, busy };
 }
 
 /**
- * When the caller is free for a meeting with this person: read from their calendar's private link now, and from the
+ * When the caller is free for a meeting with this person: read from their calendar now, and from the
  * meetings planned in Canon. Only the free times come back. What fills the others is not returned, stored or logged,
  * and one part of the calendar that can't be read leaves no times at all (lib/calendar/free.ts).
  */
@@ -330,7 +390,7 @@ export const free = action({
 
     const now = Date.now(), busy = await busyFor(ctx, who, zone, now);
     if (busy.state !== "read") return { ...about, calendar: busy };
-    return { ...about, calendar: { state: "read", readAt: now, times: freeTimes({ busy: busy.busy, now, minutes, zone, ...(theirs ? { theirZone: theirs } : {}) }) } };
+    return { ...about, calendar: { state: "read", readAt: now, live: busy.live, times: freeTimes({ busy: busy.busy, now, minutes, zone, ...(theirs ? { theirZone: theirs } : {}) }) } };
   },
 });
 

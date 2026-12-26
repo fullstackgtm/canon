@@ -31,7 +31,7 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.audiences.disconnectSequencer": "removing a sequencer key cuts off campaign access for the workspace",
   "api.billing.openPortal": "the portal URL grants access to payment methods and subscriptions",
   "api.ownMailboxActions.link": "a person types the password of their own mailbox",
-  "api.mailboxSignInActions.startLink": "a person signs in to their own mailbox at Google or Microsoft",
+  "api.mailboxSignInActions.startLink": "a person signs in to their own mailbox or calendar at Google or Microsoft",
   "api.mailboxSignInActions.saveApp": "an admin pastes the secret of the app the install registered at Google or Microsoft",
   "api.mailboxSignIn.removeApp": "an admin withdraws that app, which stops every mailbox linked with it",
   "api.chatgptAuth.disconnect": "only the plan owner withdraws access to their ChatGPT plan",
@@ -229,7 +229,7 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.calendarFeedActions.connect": "stores the private link to a person's whole calendar, which only they can copy and paste",
   "api.calendarFeedActions.check": "a person's look at which events of their own calendar were left out; those titles are shown to nobody else",
   "api.calendarFeedActions.name": "who a private calendar event is with is for the person whose calendar it is to say",
-  "api.calendarFeeds.disconnect": "forgets a person's own calendar link; only they decide that",
+  "api.calendarFeeds.disconnect": "forgets the way in to a person's own calendar; only they decide that",
   // docs/calendar-meetings.md "The booking link": strangers take time in a person's calendar through it.
   "api.bookings.save": "a person opens their own calendar to strangers, or closes it; agents read the link and its settings (canon_activities booking_link)",
   "api.bookings.renew": "a person takes back every copy of their own booking link; agents read it (canon_activities booking_link)",

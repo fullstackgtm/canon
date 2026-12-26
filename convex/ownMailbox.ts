@@ -17,10 +17,10 @@ import { integrationEnabled } from "./lib/integrationsAvailable";
 import { sentMailOf } from "./lib/conversations/email";
 import { DAILY_SEND_CAP } from "./lib/email/compose";
 import { adminFixOf, isGmailHost, isOwnMailbox, needsPerson, ownMailboxId, problemText, sendKeyOf, signedInWith, type MailProblem, type SignInProvider } from "./lib/email/ownMailbox";
+import { providerV, storedApp, type StoredApp } from "./lib/email/signInApp";
 import { emailReplyOf, receivedArgs } from "./lib/linkedin/inbound";
 import { noticeRoute } from "./lib/outbound/noticeRoute";
 import { sealedV, type Sealed } from "./lib/sealed";
-import { providerV, storedApp, type StoredApp } from "./mailboxSignIn";
 
 const MINUTE_MS = 60_000;
 /** The wait between two reads of an inbox. */
@@ -39,12 +39,12 @@ const accessV = v.object({ token: sealedV, until: v.number(), clientId: v.string
 /** Who is linking a mailbox: a signed-in person, never an agent acting for them. */
 export const linker = internalQuery({
   args: {},
-  handler: async (ctx): Promise<{ orgId: Id<"organizations">; userId: Id<"users">; name: string | null; /** Whether Canon will send them their own notices through it. */ reminders: boolean }> => {
+  handler: async (ctx): Promise<{ orgId: Id<"organizations">; userId: Id<"users">; email: string; name: string | null; /** Whether Canon will send them their own notices through it. */ reminders: boolean }> => {
     const user = await requireUser(ctx);
     if (await agentClientOf(ctx)) throw new ConvexError("Link a mailbox from your signed-in browser session.");
     if (!integrationEnabled("ownMailbox")) throw new ConvexError("Linking your own mailbox directly is for self-hosted installs.");
     if (!process.env.TOKEN_ENCRYPTION_KEY?.trim()) throw new ConvexError("TOKEN_ENCRYPTION_KEY is not set, so Canon will not store a mailbox's password or sign-in. See \"Keep the token encryption key\" in docs/self-hosting.md.");
-    return { orgId: user.orgId, userId: user._id, name: user.name?.trim() || null, reminders: (await noticeRoute(ctx, user.orgId, user._id)).by === null };
+    return { orgId: user.orgId, userId: user._id, email: user.email.toLowerCase(), name: user.name?.trim() || null, reminders: (await noticeRoute(ctx, user.orgId, user._id)).by === null };
   },
 });
 

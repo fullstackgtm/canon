@@ -92,7 +92,7 @@ function Edit({ own: { link, calendar, canEmail } }: { own: Own }) {
         </div>}
       </fieldset>
       <p className="text-xs text-muted-foreground">
-        Visitors see your name, the length and your free times for the next two weeks, from three hours ahead. They never see what fills the rest. Canon reads your calendar again when they press, counts meetings booked here as busy, and takes at most {PER_DAY_MAX} a day. A meeting you added to your calendar in the last hours may not be in its link yet.
+        Visitors see your name, the length and your free times for the next two weeks, from three hours ahead. They never see what fills the rest. Canon reads your calendar again when they press, counts meetings booked here as busy, and takes at most {PER_DAY_MAX} a day. With a private link, a meeting you added in the last hours may not be in it yet.
       </p>
       <p className="text-xs text-muted-foreground">Canon can’t write to your calendar and sends the visitor no email by itself. They get a calendar file, and Home lets you send them the invitation and add the meeting to your own calendar.</p>
     </form>

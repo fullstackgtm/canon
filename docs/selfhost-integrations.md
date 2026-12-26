@@ -152,7 +152,9 @@ Google**. It shows these steps and the address for step 4:
    organization.
 2. In that project, open the
    [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com)
-   and press **Enable**.
+   and press **Enable**. Do the same for the
+   [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com),
+   so people can bring in their calendar.
 3. Open [Google Auth Platform](https://console.cloud.google.com/auth/overview)
    and press **Get started**. Under **Audience**, choose **Internal**.
 4. Under **Clients**, press **Create client** and choose **Web application**.
@@ -160,7 +162,7 @@ Google**. It shows these steps and the address for step 4:
    install's address followed by `/api/integrations/oauth/google`.
 5. Copy the **Client ID** and the **Client secret** into Canon and press
    **Check and save**. Google shows the secret once.
-6. If your company limits which apps may use Gmail, an administrator opens the
+6. If your company limits which apps may use Gmail or Calendar, an administrator opens the
    Admin console, **Security → Access and data control → API controls**, and
    sets this Client ID to **Trusted**.
 
@@ -217,8 +219,8 @@ Microsoft**. It shows these steps and the address for step 3:
    the address Canon shows. It is your install's address followed by
    `/api/integrations/oauth/microsoft`.
 4. Under **API permissions**, add the Microsoft Graph **delegated** permissions
-   `Mail.ReadWrite`, `Mail.Send` and `offline_access`. `User.Read` is there
-   already. Press **Grant admin consent**.
+   `Mail.ReadWrite`, `Mail.Send`, `Calendars.ReadBasic` and `offline_access`.
+   `User.Read` is there already. Press **Grant admin consent**.
 5. Under **Certificates & secrets**, make a client secret and copy its
    **Value**, not its ID, into Canon. Press **Check and save**.
 
@@ -250,6 +252,48 @@ against a stand-in. These need a real account:
 5. Plan a meeting and send its invitation. The other mailbox offers to accept.
 6. The next morning the mailbox still says **Linked**.
 7. If you let personal accounts in, repeat 1 to 3 with an outlook.com address.
+
+### Your calendar
+
+Once the app above is set up, everyone can bring in their calendar without a
+link to paste: **Integrations → Calendar**, then **Sign in with Google** or
+**Sign in with Microsoft**. On the page of a mailbox that was signed in to,
+**Bring in my calendar** does the same. Buyer meetings then show on Home, and
+*Offer times* knows when you are free.
+
+It is a sign-in of its own. A mailbox works without the calendar, the calendar
+without a mailbox, and disconnecting one leaves the other. Canon reads when
+your meetings are and who is on them. It can't change a calendar, and it never
+asks for the text of an event.
+
+If you made the app before Canon could read calendars, add this once. Nothing
+changes in Canon, and nobody links their mailbox again:
+
+- **Google:** open the app's project and enable the
+  [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com).
+  If your administrator allowed the app only certain access, they add
+  `https://www.googleapis.com/auth/calendar.events.owned.readonly`.
+- **Microsoft:** open the app in
+  [App registrations](https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade).
+  Under **API permissions**, add the Microsoft Graph **delegated** permission
+  `Calendars.ReadBasic` and press **Grant admin consent**.
+
+A personal Google calendar, iCloud, and an install without such an app use the
+calendar's private link, on the same page.
+
+#### Check the calendar with a real account
+
+Built from Google's and Microsoft's documentation and tested against stand-ins.
+These need a real account:
+
+1. Sign in on the calendar page. The meetings Canon lists have the right times
+   and guests, also a weekly one, one occurrence you moved, and an all-day one.
+2. Move a meeting with a buyer, then cancel it. Home follows within about ten
+   minutes each time.
+3. *Offer times* leaves out what is in your calendar.
+4. If you had pasted a private link before, no meeting shows twice.
+5. As someone whose administrator hasn't allowed the calendar, try to connect
+   it. Canon says who can allow it, and the mailbox still works.
 
 Canon only connects to mail servers on the public internet. To allow one on
 your own network, name it in `.env.integrations`:
