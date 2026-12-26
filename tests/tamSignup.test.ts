@@ -177,7 +177,7 @@ test("refused and empty directory searches schedule planning once, pinned to the
   }
 });
 
-test("paid calls off still plans people phrases and automatically starts from the post-import entry point", async () => {
+test("with paid calls off no company can be checked, so the signup map ends by itself and leaves nothing waiting", async () => {
   const { modules: m, ctx, db } = fixture();
   await m["researchSessions.ts"].claim.handler(ctx, { token: "first" });
   await m["researchSessions.ts"].patchImport.handler(ctx, { sessionId: "first", importStatus: "done" });
@@ -195,8 +195,21 @@ test("paid calls off still plans people phrases and automatically starts from th
   await m["tamInvestigationWorker.ts"].makePlan.handler(actions, { investigationId: id });
   assert.equal(db.rows("marketSourceSearches")[0].status, "refused");
   assert.deepEqual(plain(db.rows("marketSourceSearches")[0].seeds), [{ name: "Django shop", domain: "shop.example" }]);
-  assert.equal((await db.get(id))!.status, "running");
-  assert.deepEqual(plain((await db.get(id))!.plan), { sources: [{ kind: "people_phrase", ref: "Django developer", label: 'People with "Django developer" in their title', estimatedCompanies: 100 }] });
+  const run = (await db.get(id))!;
+  assert.deepEqual([run.status, plain(run.plan), (await db.get(run.jobId as string))!.status, db.rows("creditLedger").length], ["done", { sources: [] }, "completed", 0]);
+});
+
+test("a map open for one ICP is never handed to someone mapping another, until it is dropped", async () => {
+  const { modules: m, ctx, db } = fixture();
+  await db.insert("icps", { _id: "other", orgId: "org", name: "Agencies", active: true, source: "manual", spec });
+  const fn = m["tamInvestigations.ts"], plan = (icpId: string) => fn.plan.handler(ctx, { icpId });
+  const id = await plan("icp");
+  await fn.planned.handler(ctx, { investigationId: id, sources: [{ kind: "people_phrase", ref: "Django developer", label: "Developers", estimatedCompanies: 100 }], note: "Planned" });
+  assert.equal(await plan("icp"), id);
+  await assert.rejects(plan("other"), /Django developers/);
+  await fn.stop.handler(ctx, { investigationId: id });
+  assert.deepEqual([(await db.get(id))!.status, (await db.get((await db.get(id))!.jobId as string))!.status], ["done", "completed"]);
+  assert.equal((await db.get(await plan("other") as string))!.icpId, "other");
 });
 
 test("a signup estimate above 500 reserves only the automatic cap and Stop returns it", async () => {

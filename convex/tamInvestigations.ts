@@ -10,7 +10,7 @@ import { readIcps, type IcpRow } from "./lib/icpsInterface";
 import { chargeHeldCredits, creditState, holdCredits, settleHold } from "./credits";
 import { CREDIT_RATES, MICRO, creditMonth } from "./lib/creditPacks";
 import { addStagedBatch, createStagedRun, finishIcpReview, readyRun, STAGED_TTL_MS } from "./staging";
-import { appendEvent, creditReservation, INVESTIGATION_TRIGGERS, transition, type InvestigationStatus, type InvestigationTrigger } from "./lib/tam/investigation";
+import { appendEvent, creditReservation, endedReason, INVESTIGATION_TRIGGERS, PLAN_DROPPED, transition, type InvestigationStatus, type InvestigationTrigger } from "./lib/tam/investigation";
 import { candidateKeys, dedupeCandidates, unionSources } from "./lib/tam/dedupe";
 import { candidateFields, planSource } from "./lib/tam/investigationValidator";
 import { catalogAllowsFetch } from "./lib/tam/sourceCatalog";
@@ -28,19 +28,26 @@ async function owned(ctx: QueryCtx | MutationCtx, id: Id<"tamInvestigations">) {
   if (!run || run.orgId !== user.orgId) throw new ConvexError("Investigation not found.");
   return run;
 }
+const OPEN: readonly InvestigationStatus[] = ["planning", "awaiting_start", "running", "paused_at_cap"];
+/** The workspace's open map, or its newest one. */
+async function currentMap(ctx: QueryCtx | MutationCtx, orgId: Id<"organizations">) {
+  const recent = await ctx.db.query("tamInvestigations").withIndex("by_orgId_and_createdAt", (q) => q.eq("orgId", orgId)).order("desc").take(20);
+  return recent.find((r) => OPEN.includes(r.status)) ?? recent[0] ?? null;
+}
 export const read = query({
   args: { investigationId: v.optional(v.id("tamInvestigations")) },
   handler: async (ctx, a) => {
     let user;
-    try { user = await manager(ctx); } catch { return { canMap: false, run: null }; }
-    const run = a.investigationId ? await owned(ctx, a.investigationId) : await ctx.db.query("tamInvestigations").withIndex("by_orgId_and_createdAt", (q) => q.eq("orgId", user.orgId)).order("desc").first();
+    try { user = await manager(ctx); } catch { return { canMap: false, paidOff: false, run: null }; }
+    const run = a.investigationId ? await owned(ctx, a.investigationId) : await currentMap(ctx, user.orgId);
     const candidates: Doc<"tamCandidates">[] = [];
     if (run) for (const state of ["kept", "rejected", "duplicate", "found"] as const) {
       if (candidates.length === 100) break;
       candidates.push(...await ctx.db.query("tamCandidates").withIndex("by_investigationId_and_state", (q) => q.eq("investigationId", run._id).eq("state", state)).take(100 - candidates.length));
     }
     const review = run && await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", run.jobId)).unique();
-    return { canMap: true, run: run ? { ...run, candidates, reviewOpen: review?.state === "ready" && review.expiresAt > Date.now() } : null };
+    const icpName = run && ((await readIcps(ctx, user.orgId)).find((i) => i.key === run.icpId)?.name ?? null);
+    return { canMap: true, paidOff: !paidCallsAllowed(), run: run ? { ...run, icpName, candidates, reviewOpen: review?.state === "ready" && review.expiresAt > Date.now() } : null };
   },
 });
 /** Every dashboard page asked for this banner until #2121. A tab opened before a release still does, and without an answer the whole page fails. */
@@ -53,9 +60,14 @@ export const plan = mutation({
     const icps = await readIcps(ctx, user.orgId);
     const icp = a.icpId ? icps.find((i) => i.key === a.icpId) : icps.find((i) => i.active);
     if (!icp) throw new ConvexError("Choose an ICP before mapping your market.");
-    const recent = await ctx.db.query("tamInvestigations").withIndex("by_orgId_and_createdAt", (q) => q.eq("orgId", user.orgId)).order("desc").take(20);
-    const active = recent.find((r) => ["planning", "awaiting_start", "running", "paused_at_cap"].includes(r.status));
-    if (active) return active._id;
+    const current = await currentMap(ctx, user.orgId), active = current && OPEN.includes(current.status) ? current : null;
+    // Plans made before empty ones ended by themselves still wait here.
+    if (active?.status === "awaiting_start" && !active.plan.sources.length) await finish(ctx, active, "done", PLAN_DROPPED);
+    else if (active) {
+      if (active.icpId === icp.key) return active._id;
+      const name = icps.find((i) => i.key === active.icpId)?.name, open = name ? `The map for "${name}"` : "An earlier map";
+      throw new ConvexError(`${open} is still open, and Canon works on one at a time. ${["planning", "awaiting_start"].includes(active.status) ? "Start or drop it" : "Wait for it to end, or stop it"} before you map "${icp.name}".`);
+    }
     return createInvestigation(ctx, user, icp, "manual", capCredits);
   },
 });
@@ -117,7 +129,8 @@ export const MAP_STOPPED = "Stopped by you. Companies already kept remain availa
 export const stop = mutation({ args, handler: async (ctx, a) => {
   const run = await owned(ctx, a.investigationId);
   if (["done", "failed"].includes(run.status)) return null;
-  await finish(ctx, run, run.status === "planning" || run.status === "awaiting_start" ? "failed" : "done", MAP_STOPPED);
+  const unstarted = run.status === "planning" || run.status === "awaiting_start";
+  await finish(ctx, run, "done", unstarted ? PLAN_DROPPED : MAP_STOPPED);
   return null;
 } });
 
@@ -166,6 +179,7 @@ export const planned = internalMutation({
   handler: async (ctx, a) => {
     const run = await ctx.db.get(a.investigationId);
     if (!run || run.status !== "planning") return;
+    if (!a.sources.length) { await finish(ctx, run, "done", a.note); return; }
     const estimateCredits = a.sources.reduce((n, s) => n + s.estimatedCompanies * CREDIT_RATES.tamCompany, 0);
     const status = transition(run.status, INVESTIGATION_TRIGGERS[run.trigger].planned, run.trigger);
     const patch = { status, plan: { sources: a.sources }, estimateCredits, events: appendEvent(run.events, { at: Date.now(), stage: "plan", message: a.note }), updatedAt: Date.now() };
@@ -280,7 +294,7 @@ export const resolved = internalMutation({
 });
 export const complete = internalMutation({ args, handler: async (ctx, a) => {
   const run = await ctx.db.get(a.investigationId);
-  if (run?.status === "running") await finish(ctx, run, "done", `${run.counts.kept} companies kept for review. ${run.spentCredits} credits charged. Unused reserved credits returned.`);
+  if (run?.status === "running") await finish(ctx, run, "done", endedReason(run.counts, run.spentCredits));
 } });
 export const fail = internalMutation({ args: { ...args, message: v.string() }, handler: async (ctx, a) => {
   const run = await ctx.db.get(a.investigationId);
@@ -294,18 +308,6 @@ export const recordCall = internalMutation({
   args: { orgId: v.id("organizations"), provider: v.union(v.literal("treg"), v.literal("openrouter")), endpoint: v.string(), costMicro: v.number(), hit: v.boolean(), callId: v.optional(v.string()) },
   handler: async (ctx, { hit, ...a }) => { await insertProviderCall(ctx, { ...a, feature: "tam_investigation", outcome: hit ? "hit" : "miss", at: Date.now() }); },
 });
-export const previewFixture = internalMutation({ args: {}, handler: async (ctx) => {
-  if (process.env.CANONCRM_LOCAL_STACK !== "true" || paidCallsAllowed()) throw new ConvexError("Fixtures require a local stack with paid calls off.");
-  const user = await manager(ctx), now = Date.now();
-  const icpId = await insertIcp(ctx, { orgId: user.orgId, name: "Django development companies", description: "Software companies that build Django applications", offer: "Developer tooling for Django engineering teams", source: "manual", createdBy: user._id, active: true, spec: { market: { industries: ["software development"], countries: [], employeeBands: [] }, persona: { levels: [], departments: ["engineering"], titles: ["Django developer"] }, exclude: { industries: [], countries: [], titles: [] } } });
-  const url = "https://www.djangoproject.com/foundation/corporate-members/";
-  const prior = await ctx.db.query("marketSources").withIndex("by_key", (q) => q.eq("key", url)).unique();
-  const source = { key: url, url, title: "Django Software Foundation corporate members", kind: "association" as const, listedCount: 30, markets: ["software development"], seedHits: 1, firstSeenAt: now, lastSeenAt: now };
-  if (prior) await ctx.db.replace(prior._id, source); else await ctx.db.insert("marketSources", source);
-  await ctx.db.insert("marketSourceSearches", { orgId: user.orgId, startedBy: user._id, startedAt: now, status: "done", reason: "Local source fixture. The investigation will fetch the real public directory.", seeds: [], results: [{ sourceKey: url, seedDomain: "atlascloud.example", quote: "Local source fixture", query: "Local source fixture" }], calls: 0, costMicro: 0 });
-  return { icpId, source: url };
-} });
-
 export const signupPreviewFixture = internalMutation({
   args: {},
   handler: async (ctx) => {

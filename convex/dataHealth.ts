@@ -8,6 +8,7 @@ import { importOf } from "./lib/csvImportJob";
 import { fillStatus } from "./lib/fillRecovery";
 import { visibleIds } from "./lib/scopedRecordClient";
 import { callerClient, requireCaller, type ActionCaller } from "./records";
+import { PLAN_DROPPED } from "./lib/tam/investigation";
 import { MAP_STOPPED } from "./tamInvestigations";
 
 const day = 86_400_000;
@@ -21,7 +22,7 @@ async function outcome(ctx: QueryCtx, job: Doc<"backgroundJobs">) {
   const { status, retryAt, detail } = fillStatus(job);
   if (retryAt !== undefined) return null;
   const c = job.counters;
-  const stopped = c?.stoppedByUser || detail === MAP_STOPPED;
+  const stopped = c?.stoppedByUser || detail === MAP_STOPPED || detail === PLAN_DROPPED;
   if (status === "failed") return stopped ? "stopped" : "failed";
   if (status !== "completed") return null;
   const staged = await ctx.db.query("stagedRuns").withIndex("by_jobId", q => q.eq("jobId", job._id)).unique();
@@ -34,6 +35,8 @@ async function outcome(ctx: QueryCtx, job: Doc<"backgroundJobs">) {
     return { found: !!found, retried: !!c?.fillAttempt };
   }
   const market = await ctx.db.query("tamInvestigations").withIndex("by_jobId", q => q.eq("jobId", job._id)).unique();
+  // A map whose plan had nothing to read searched nothing.
+  if (market?.orgId === job.orgId && !stopped && !market.plan.sources.length) return null;
   if (market?.orgId === job.orgId) return !market.counts.kept && stopped ? "stopped" : { found: !!market.counts.kept, retried: false };
   const company = await ctx.db.query("companyPeopleRuns").withIndex("by_jobId", q => q.eq("jobId", job._id)).unique();
   return company?.orgId === job.orgId ? { found: !!company.people.length, retried: false } : "unsaved";

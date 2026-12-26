@@ -3,6 +3,7 @@
  * after"): matches to review, nothing new, a search that failed, or one an open review held up. Every dashboard page
  * reads it (convex/shell.ts), so it imports only light helpers. The daily email sends the same items.
  */
+import { PLAN_DROPPED } from "./tam/investigation";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { RULES_MAX } from "../../modules/kernel/automation";
@@ -149,7 +150,8 @@ async function mapItem(ctx: QueryCtx, orgId: Id<"organizations">, now: number): 
     if (!kept) {
       if (now - map.updatedAt >= MAP_RECENT_MS) return null;
       const why = map.events.at(-1)?.message ?? "";
-      return map.status === "failed" ? { id, kind: "map", message: `Your market map ended before it finished. ${why}`.trim(), ...page } : { id, kind: "map", message: "Your market map ended without finding new companies.", ...page };
+      if (why === PLAN_DROPPED) return null;
+      return map.status === "failed" ? { id, kind: "map", message: `Your market map ended before it finished. ${why}`.trim(), ...page } : { id, kind: "map", message: `Your market map ended without new companies. ${why}`.trim(), ...page };
     }
     if (!(await reviewOf(ctx, map.jobId, now))?.open) return null;
     const rest = `${map.status === "failed" ? "The map stopped before it finished. " : ""}Review them before they join your CRM. New searches for this ICP wait until you do.`;

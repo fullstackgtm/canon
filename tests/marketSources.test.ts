@@ -84,7 +84,6 @@ test("refuses without paid calls before touching any injected provider", async (
   const { deps } = fixture({ paid: false, serp: fail, fetchPage: fail, model: fail });
   const result = await searchMarketSources(seeds, deps);
   assert.equal(result.status, "refused");
-  assert.equal(result.reason?.includes("dev and production"), true);
 });
 
 test("catalog matches canonical industries and normalizes workspace countries", async () => {

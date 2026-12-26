@@ -15,7 +15,7 @@ const classificationSchema = z.object({
   markets: z.array(z.string()).default([]).transform((values) => [...new Set(values.flatMap((value) => { const key = canonIndustry(value); return key ? [key] : []; }))]),
 });
 export type SourceClassification = z.infer<typeof classificationSchema>;
-export const SEARCH_REFUSAL = "Website searches run on dev and production. Paid searches are switched off on this deployment.";
+export const SEARCH_REFUSAL = "Canon can't search the web for directories here, because paid lookups are off.";
 export const SOURCE_MAX_AGE = 30 * 24 * 60 * 60_000;
 export function seedQueries(seed: Seed): string[] {
   const name = seed.name.replace(/"/g, "");
