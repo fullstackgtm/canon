@@ -17,7 +17,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { dealsOfCompany } from "./deals";
 import { callerClient, requireCaller } from "./records";
-import { hiddenFields, isRestricted, may, ownerScope, refuseHiddenUse, type Access } from "./lib/access";
+import { hiddenFields, isRestricted, may, ownerScope, refuseHiddenUse, seesDealCompany, type Access } from "./lib/access";
 import { accessFor, dealVisible, requireWriteAccess } from "./permissions";
 import { edgeStore, mergedRecords, peopleOfCompany, rowsById } from "./associations";
 import { survivorOf } from "./canon";
@@ -154,7 +154,9 @@ export const dealPeople = internalQuery({
     if (!user || !deal || !sees(args.access, deal)) return null;
     const access = await accessFor(ctx, user);
     if (!dealVisible(access, deal)) return null;
-    return { companyId: deal.companyId ?? null, canEdit: mayEdit(user, deal) && may(access, "deal", "edit"), members: await currentMembers(ctx, args.orgId, deal, args.streamId) };
+    // Every read of a deal's people passes here, so its Account stays hidden wherever the caller's role hides it.
+    const companyHidden = !seesDealCompany(access) || Boolean(args.access && !seesDealCompany(args.access as Access));
+    return { companyId: companyHidden ? null : deal.companyId ?? null, companyHidden, canEdit: mayEdit(user, deal) && may(access, "deal", "edit"), members: await currentMembers(ctx, args.orgId, deal, args.streamId) };
   },
 });
 
@@ -421,7 +423,7 @@ export async function crmRolesOf(ctx: ActionCtx, client: RecordClient, orgId: Id
 }
 
 export type DealPerson = { contactId: string; name: string; title: string | null; email: string | null; role: DealRole; reason: string | null; atCompany: boolean };
-export type DealPeople = { companyId: string | null; canEdit: boolean; members: DealPerson[]; companyPeople: Array<{ id: string; fullName: string; title?: string; email?: string }>; crmRoles: CrmRole[] };
+export type DealPeople = { companyId: string | null; /** The caller's role hides a deal's Account: `companyId` is null whether or not it has one. */ companyHidden?: true; canEdit: boolean; members: DealPerson[]; companyPeople: Array<{ id: string; fullName: string; title?: string; email?: string }>; crmRoles: CrmRole[] };
 
 /**
  * A deal's people for its record page, named from the register, and the
@@ -453,7 +455,7 @@ export const forDeal = action({
       return [{ contactId: m.contactId, name, title, email: typeof row?.values.email === "string" && row.values.email ? row.values.email : null, role: m.role, reason: m.reason, atCompany: atCompany.has(m.contactId) }];
     });
     return {
-      companyId: data.companyId, canEdit: data.canEdit, members,
+      companyId: data.companyId, ...(data.companyHidden ? { companyHidden: true as const } : {}), canEdit: data.canEdit, members,
       companyPeople: people.map((p) => ({ id: p.id, fullName: p.name, ...(p.title ? { title: p.title } : {}), ...(p.email ? { email: p.email } : {}) })),
       crmRoles,
     };

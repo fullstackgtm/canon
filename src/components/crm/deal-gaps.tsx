@@ -49,7 +49,9 @@ export function DealGaps({ streamId, onChanged }: { streamId: string; onChanged:
   const companies = data.suggestions.filter((s) => s.kind === "account");
   const people = data.suggestions.filter((s) => s.kind === "contact");
   const stage = data.stage;
-  if (data.hasCompany && data.hasPeople && !people.length && !stage) return null;
+  // Null: the viewer's role hides a deal's Account, so there is nothing for them to find or link here.
+  const hidden = data.hasCompany === null;
+  if ((hidden || (data.hasCompany && data.hasPeople && !people.length)) && !stage) return null;
 
   function run<T>(label: string, work: (client: ViewerClient) => Promise<T>, publish?: (result: T) => undefined) {
     if (busy || !session.isActive()) return;
@@ -157,8 +159,8 @@ export function DealGaps({ streamId, onChanged }: { streamId: string; onChanged:
   return (
     <div className="grid gap-3" data-testid="deal-gaps">
       {stageCard}
-      {!data.hasCompany && section("Missing company", companies, "Nothing in your CRM or conversations names this deal's company yet.", "account", "Search companies")}
-      {(!data.hasPeople || people.length > 0) && section(data.hasPeople ? "Suggested people" : "Missing people", people, "No suggestions yet. For open deals created manually in Canon, the first check starts about two minutes after creation.", "contact", "Search people")}
+      {data.hasCompany === false && section("Missing company", companies, "Nothing in your CRM or conversations names this deal's company yet.", "account", "Search companies")}
+      {!hidden && (!data.hasPeople || people.length > 0) && section(data.hasPeople ? "Suggested people" : "Missing people", people, "No suggestions yet. For open deals created manually in Canon, the first check starts about two minutes after creation.", "contact", "Search people")}
     </div>
   );
 }

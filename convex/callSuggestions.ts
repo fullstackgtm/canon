@@ -13,7 +13,7 @@ import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { currentMemberInOrg, getCurrentUser, requireUser } from "./lib";
 import { callerClient, clientFor, requireCaller } from "./records";
-import { may, refuseLockedWrite, type Access } from "./lib/access";
+import { may, refuseLockedWrite, seesDealCompany, type Access } from "./lib/access";
 import { accessFor, dealVisible, requireWriteAccess } from "./permissions";
 import { edgeStore } from "./associations";
 import { createDealAsUser, saveDealEdit } from "./deals";
@@ -159,7 +159,7 @@ export const mine = query({
       if (dealStream) {
         // A deal's missing company and people: gone once the deal closes or has its company.
         const deal = await dealOfStream(ctx, user.orgId, dealStream);
-        const open = deal && !deal.isClosed && deal.archivedAt === undefined ? items.filter((s) => s.kind === "contact" || s.kind === "stage" || !deal.companyId) : [];
+        const open = deal && !deal.isClosed && deal.archivedAt === undefined ? items.filter((s) => s.kind === "stage" || (seesDealCompany(access) && (s.kind === "contact" || !deal.companyId))) : [];
         if (!deal || !dealVisible(access, deal) || !open.length) return null;
         return {
           key, callId: null, conversationId: null, dealStreamId: dealStream, meetingUrl: null, source: "deal" as const,

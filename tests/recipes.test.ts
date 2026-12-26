@@ -36,7 +36,7 @@ const stubs: Record<string, unknown> = {
   "./agentIdentityData": {},
   "./records": { requireCaller: async () => caller, callerClient: () => ({}) },
   "./lib": { memberInOrg: async (_ctx: unknown, id: string, orgId: string) => id === user._id && orgId === user.orgId ? user : null },
-  "./lib/access": { may: () => true, isRestricted: () => false },
+  "./lib/access": { seesDealCompany: () => true, may: () => true, isRestricted: () => false },
   "./permissions": { dealVisible: () => true },
   "./dealCommittee": { dealOfStream: async () => ({ _id: "deal", name: "Northstar" }), mayEdit: () => true },
   "./associations": {}, "./activityTargets": {}, "./lib/linkedin/cadence": {}, "./lib/icpGates": {}, "./lib/plays/prospectSelection": {},

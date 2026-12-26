@@ -29,7 +29,7 @@ export function DealCommittee({ data, busy, onSet, onRemove }: {
 }) {
   const [addSlot, setAddSlot] = useState<Slot>("user");
   const [addPerson, setAddPerson] = useState("");
-  const { companyId, companyPeople: people } = data;
+  const { companyId, companyHidden, companyPeople: people } = data;
   const members = useMemo(() => data.members.filter((m) => m.role !== "involved"), [data]);
   const onCommittee = useMemo(() => new Set(members.map((m) => m.contactId)), [members]);
   const suggestions = useMemo(() => {
@@ -57,7 +57,7 @@ export function DealCommittee({ data, busy, onSet, onRemove }: {
           <span className="text-xs font-medium text-muted-foreground">Coverage {covered} of {CORE.length}</span>
         </div>
       </div>
-      {!companyId ? (
+      {!companyId && !companyHidden ? (
         <p className="text-sm text-muted-foreground">Link this deal to a company to choose its committee from the company&apos;s people.</p>
       ) : (
         <>
@@ -77,7 +77,7 @@ export function DealCommittee({ data, busy, onSet, onRemove }: {
                             <span className="font-medium">{m.name}</span>
                             {m.title && <span className="text-muted-foreground"> · {m.title}</span>}
                             <Level title={m.title} />
-                            {!m.atCompany && <div className="text-xs text-amber-600">Not among this company&apos;s people</div>}
+                            {!companyHidden && !m.atCompany && <div className="text-xs text-amber-600">Not among this company&apos;s people</div>}
                             {m.reason &&<div className="text-xs text-muted-foreground">Picked by Canon: {m.reason}</div>}
                           </div>
                           {data.canEdit && (
@@ -100,7 +100,7 @@ export function DealCommittee({ data, busy, onSet, onRemove }: {
                       )}
                       {holders.length === 0 && !suggested && (
                         <span className="text-muted-foreground">
-                          {slot === "champion" ? "None yet" : people.length === 0 ? "No people at this company yet" : "No one senior enough to suggest"}
+                          {slot === "champion" || companyHidden ? "None yet" : people.length === 0 ? "No people at this company yet" : "No one senior enough to suggest"}
                         </span>
                       )}
                     </td>

@@ -492,6 +492,10 @@ test("deal.roles and account.dealRoles read what forDeal and forCompany read, to
     await sameAsWrapped(w, { object: "deal", id: DEAL, method: "roles" }, "dealCommittee.forDeal", { streamId: DEAL });
     if (member !== "users:narrow") await sameAsWrapped(w, { object: "account", id: "acc_1", method: "dealRoles", args: { domain: "atlas.example" } }, "dealCommittee.forCompany", { companyId: "acc_1", domain: "atlas.example" });
   }
+  // A role that can't see a deal's Account gets the people on the deal, and neither its company nor the company's people.
+  w.as("users:nocompany");
+  const seen = await w.fn("dealCommittee.forDeal", { streamId: DEAL });
+  assert.deepEqual(plain([seen.companyId, seen.companyHidden, seen.companyPeople, seen.members.map((m: { contactId: string }) => m.contactId)]), [null, true, [], ["con_1"]]);
   // forCompany answers a company the caller does not see with no roles; the method refuses it as not found (D4).
   w.as("users:narrow");
   assert.deepEqual(plain(await w.fn("dealCommittee.forCompany", { companyId: "acc_1" })), []);

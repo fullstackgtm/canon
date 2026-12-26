@@ -164,6 +164,9 @@ export function canReadDealMoney(access: Access): boolean {
   return read && fields.amount !== "hidden" && fields.currency !== "hidden";
 }
 
+/** Whether the caller's role shows a deal's Account. */
+export const seesDealCompany = (access: Access) => fieldLevel(access, "deal", "companyId") !== "hidden";
+
 /** The fields of `object` the caller may not see. */
 export function hiddenFields(access: Access, object: string): string[] {
   return Object.entries(permissionOf(access, object).fields).filter(([, l]) => l === "hidden").map(([f]) => f);
