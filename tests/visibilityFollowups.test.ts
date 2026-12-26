@@ -278,7 +278,7 @@ test("approving a staged fill as a narrowed manager writes no field onto a compa
     }, rules);
     const { ctx, mutations } = await as(db, MORGAN);
     const jobId = "backgroundJobs:j";
-    await fn("internal.staging.promote").handler(ctx, { jobId, kind: "account", cursor: null, added: 3 });
+    await fn("internal.staging.promote").handler(ctx, { jobId, approvalJobId: "backgroundJobs:a", kind: "account", cursor: null, added: 3 });
     if (rules) {
       // The approver lost access between pages. Keep the failed job visible even though a retry is possible.
       const stopped = mutations.find((m) => m.ref === "internal.staging.settleApproval")!;
@@ -292,7 +292,7 @@ test("approving a staged fill as a narrowed manager writes no field onto a compa
       await assert.rejects(fn("staging.approve").handler(ctx, { jobId, selection: {} }), /staged import/);
     }
     if (!rules) {
-      await fn("internal.staging.settleApproval").handler(ctx, { jobId, added: 1, refused: 1 });
+      await fn("internal.staging.settleApproval").handler(ctx, { jobId, approvalJobId: "backgroundJobs:a", added: 1, refused: 1 });
       const { approval } = await fn("staging.run").handler(ctx, { jobId });
       assert.equal(approval.refused, 1);
       assert.match(approval.detail, /1 record.*1 refused/);
@@ -350,7 +350,7 @@ test("staged approval rechecks the approver and both kinds before writing a cont
   await approve();
   const promote = async () => {
     mutations.length = 0;
-    await fn("internal.staging.promote").handler(ctx, { jobId, kind: "contact", cursor: null, added: 2 });
+    await fn("internal.staging.promote").handler(ctx, { jobId, approvalJobId: (db.rows("stagedRuns")[0].approval as { jobId: string }).jobId, kind: "contact", cursor: null, added: 2 });
     return mutations.find(m => m.ref === "internal.staging.settleApproval")?.args ?? {};
   };
   await rules(locked("contact", "title"));
@@ -389,7 +389,7 @@ test("a staged approval returns to review when a page still cannot be read after
     ...ctx,
     runQuery: async () => { throw new Error("InvalidCursor"); },
     runMutation: (ref: unknown, args: unknown) => fn(String(ref)).handler(ctx, args),
-  }, { jobId, kind: "contact", cursor: "invalid", added: 501, attempt: 4 });
+  }, { jobId, approvalJobId: "backgroundJobs:a", kind: "contact", cursor: "invalid", added: 501, attempt: 4 });
   const run = await fn("staging.run").handler(ctx, { jobId });
   assert.equal(run.state, "ready");
   assert.equal(run.approval.status, "failed");
@@ -411,9 +411,9 @@ test("a preview blocks a new staged approval but does not suspend an admitted on
   const id = await preview();
   await assert.rejects(approve(), /preview/);
   await db.delete(id);
-  await approve();
+  const { approvalJobId } = await approve();
   await preview();
-  await fn("internal.staging.promote").handler(ctx, { jobId, kind: "account", cursor: null, added: 0 });
+  await fn("internal.staging.promote").handler(ctx, { jobId, approvalJobId, kind: "account", cursor: null, added: 0 });
   const page = await records.listRegister(ORG, "account", { limit: 10 });
   assert.ok(page.rows.some(r => r.values.domain === "new.example"));
 });

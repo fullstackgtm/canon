@@ -7172,7 +7172,7 @@ export default defineSchema({
     companies: v.optional(searchedCompanies),
     /** The groups and keywords the review was left on (lib/staging.ts Selection). */
     selection: v.optional(selectionValidator),
-    /** Counts every change to a single record's tick and every new search on this run, so an approval can tell that the numbers it was shown are old. */
+    /** Counts every change to a single record's tick and every start and end of a search on this run, so an approval can tell that the numbers it was shown are old. */
     choices: v.optional(v.number()),
     /** The approval's own tray job and what it added. */
     approval: v.optional(v.object({
@@ -7181,6 +7181,8 @@ export default defineSchema({
       accounts: v.number(),
       contacts: v.number(),
       byUserId: v.id("users"),
+      /** Its pages name it (staging.ts approvalArg). Unset on one that an older version began: only that one takes a page that names none. */
+      named: v.optional(v.literal(true)),
     })),
   })
     .index("by_jobId", ["jobId"])

@@ -213,7 +213,7 @@ test("a staged fill tells only a reviewer who sees every record which companies 
   await db.delete("rolePermissions:manager");
   const approvalId = await db.insert("backgroundJobs", { orgId: ORG, status: "processing", phases: [{ key: "add" }] });
   await db.patch("stagedRuns:r", { state: "approving", approval: { jobId: approvalId, accounts: 2, contacts: 0 } });
-  await fn("internal.staging.settleApproval").handler(ctx, { jobId: args.jobId, added: 1, refused: 1 });
+  await fn("internal.staging.settleApproval").handler(ctx, { jobId: args.jobId, approvalJobId: approvalId, added: 1, refused: 1 });
   const receipt = (await fn("staging.run").handler(ctx, args)).approval;
   assert.deepEqual([receipt.added, receipt.refused], [1, 1]);
   const shared = await db.get(approvalId);

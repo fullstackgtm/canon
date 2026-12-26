@@ -689,7 +689,7 @@ test("daily decisions release the next import before saving 90 days of review hi
       await decide();
       if (decision === "approve") {
         // Nobody was added, so nobody may stay out of the next import.
-        await w.call("internal.staging.settleApproval", { jobId: "first", added: 0, error: "Failed" });
+        await w.call("internal.staging.settleApproval", { jobId: "first", approvalJobId: (w.db.rows("stagedRuns")[0].approval as { jobId: string }).jobId, added: 0, error: "Failed" });
         assert.ok(!w.queue.some(task => task.ref === "internal.staging.rememberPage"));
         w.queue.length = 0;
         await decide();
