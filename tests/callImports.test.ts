@@ -80,7 +80,14 @@ test("a call's words go to no teammate's agent, and only someone who may read a 
   assert.deepEqual(await reads(), [false, false, false], "a teammate's agent runs on the teammate's");
   agent = null;
   assert.deepEqual(await reads(), [true, true, true], "a teammate who may read the call reads it on the screen");
+  /** Whether getting ready for a meeting says this one has a transcript, and whether the questions their AI plan suggests read it. */
+  const ready = async () => Promise.all([false, true].map(async (forPlan) => (await mods["callImports.ts"]!.wordsOn!.handler(ctx, { meetingIds: ["m"], forPlan })).length));
+  assert.deepEqual(await ready(), [1, 0]);
+  me = "owner";
+  assert.deepEqual(await ready(), [1, 1]);
+  me = "mate";
   hidden = ["notes"];
+  assert.deepEqual(await ready(), [0, 0]);
   assert.deepEqual((await reads()).slice(0, 2), [false, false], "a role that hides what was said in a meeting");
   hidden = ["title"];
   const { before } = mods["callImports.ts"]!;

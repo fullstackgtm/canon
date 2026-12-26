@@ -36,6 +36,7 @@ import { RecordMissing, RecordOpening } from "./record-opening";
 import { RunRule } from "./run-rule";
 import { RecordSummary } from "./record-summary";
 import { CRM_NAME, CrmFieldNote } from "./crm-note";
+import { MeetingPageBrief } from "@/components/crm/meeting-brief-part";
 import { groupOf } from "../../../convex/lib/canon/personHold";
 import { announceDealStage, RecordLink, STAGE_FIELDS } from "./record-context";
 import { RegisterRecordPage } from "./register-page";
@@ -343,6 +344,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
         <ConvertLeadDialog leadId={id} open={converting} onClose={() => setConverting(false)} onConverted={() => inDialog?.onSaved([])} />
       )}
       {!deleted && <RecordEnquiries object={object} id={id} />}
+      {object === "meeting" && active && <MeetingPageBrief id={id} record={record} />}
       {!page.some((s) => s.component === "header") && followUp(null)}
       {shape.provider(<RecordBlocks
         data={{ object, id, title: record.title, values: { ...record.values, ...computed }, desc, version: record.version, team, splitTeam,

@@ -33,6 +33,14 @@ export type Message = Who & {
   ours: FetchedPage | null;
 };
 
+/** A date as the caller's calendar has it: "Thursday, 2026-12-24". */
+export function dayIn(timeZone: string | undefined): (at: number) => string {
+  const format = (zone: string) => new Intl.DateTimeFormat("en-CA", { timeZone: zone, weekday: "long", year: "numeric", month: "2-digit", day: "2-digit" });
+  let days: Intl.DateTimeFormat;
+  try { days = format(timeZone ?? "UTC"); } catch { days = format("UTC"); }
+  return (at) => { const part = Object.fromEntries(days.formatToParts(at).map((p) => [p.type, p.value])); return `${part.weekday}, ${part.year}-${part.month}-${part.day}`; };
+}
+
 const USED = { type: "array", items: { type: "integer" }, description: "The numbers of the entries that anything in the message comes from. Empty when there are none." } as const;
 
 export const MESSAGE_TOOL = "write_message";
@@ -57,7 +65,7 @@ const signOff = (sender: string | null) => `- ${sender ? "Sign off with the send
 const GAP = "Never invent facts, prices, dates, customers or promises. Where the message needs something that isn't above, leave a gap in square brackets that says what to fill in, such as [two times that suit you].";
 
 /** Who wrote or said an entry, so a buyer's words are never taken for ours. */
-const by = (e: HistoryEntry) => (e.kind === "email" || e.kind === "linkedin" ? (e.direction === "in" ? "their words" : e.mine ? "the sender's words" : "a teammate's words") : e.kind === "enquiry" ? "their words" : "our own notes");
+export const by = (e: HistoryEntry) => (e.kind === "email" || e.kind === "linkedin" ? (e.direction === "in" ? "their words" : e.mine ? "the sender's words" : "a teammate's words") : e.kind === "enquiry" ? "their words" : "our own notes");
 
 /** What Canon holds, numbered, or "" when it holds nothing. */
 function heldText({ entries, deals, now, day }: Held): string {

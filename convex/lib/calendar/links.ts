@@ -21,15 +21,18 @@ export async function linkPlanned(ctx: MutationCtx, orgId: Id<"organizations">, 
   await ctx.db.insert("calendarEventLinks", { orgId, ownerUserId, icalUid: plannedUid(meetingStreamId), instanceStart: startAt, meetingStreamId, startAt, contactIds, updatedAt: Date.now() });
 }
 
-/** Keep a planned meeting's link true to it: moved with its start, and gone with the meeting. */
-export async function syncPlanned(ctx: MutationCtx, orgId: Id<"organizations">, meetingStreamId: string, change: { deleted: boolean; startAt?: unknown }): Promise<void> {
-  if (!change.deleted && typeof change.startAt !== "number") return;
+/** Keep a planned meeting's link true to it: moved with its start, naming who it turned out to be with, and gone with the meeting. */
+export async function syncPlanned(ctx: MutationCtx, orgId: Id<"organizations">, meetingStreamId: string, change: { deleted: boolean; startAt?: unknown; /** The person someone just named. `plan`: whose meeting it is and when, while it is ahead. */ named?: { contactId: string; plan: { ownerUserId: Id<"users">; startAt: number } | null } }): Promise<void> {
+  const { named } = change;
+  if (!change.deleted && typeof change.startAt !== "number" && !named) return;
   const links = await ctx.db.query("calendarEventLinks").withIndex("by_meetingStreamId", (q) => q.eq("meetingStreamId", meetingStreamId)).take(CANDIDATES_MAX);
   for (const link of links) {
     if (link.orgId !== orgId || !isPlannedUid(link.icalUid)) continue;
     if (change.deleted) await ctx.db.delete(link._id);
-    else await ctx.db.patch(link._id, { startAt: change.startAt as number });
+    else await ctx.db.patch(link._id, { ...(typeof change.startAt === "number" ? { startAt: change.startAt } : {}), ...(named && !link.contactIds.includes(named.contactId) ? { contactIds: [...link.contactIds, named.contactId] } : {}) });
   }
+  // Planned with nobody, it had no link: its calendar event is found from now on.
+  if (named?.plan && !links.length) await linkPlanned(ctx, orgId, named.plan.ownerUserId, meetingStreamId, named.plan.startAt, [named.contactId]);
 }
 
 /** Whether a meeting is still there: one someone deleted keeps its link. Left out, any will do. */

@@ -5,6 +5,9 @@ export type RecordTarget = { object: string; id: string };
 export const recordHref = (object: string, id: string) =>
   object === "account" ? `/dashboard/accounts/${encodeURIComponent(id)}` : `/dashboard/records/${encodeURIComponent(object)}/${encodeURIComponent(id)}`;
 
+/** A person's page, at one message on their timeline, by its key there. */
+export const entryHref = (object: string, id: string, entry: string) => `${recordHref(object, id)}?${new URLSearchParams({ entry })}`;
+
 /** The record a text search hit opens, at the entry its words are in. */
 export const foundHref = (hit: Pick<TextHit, "object" | "id" | "match">, q: string) => {
   const own = hit.match.object === hit.object && hit.match.id === hit.id;

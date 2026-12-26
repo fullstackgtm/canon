@@ -11,7 +11,7 @@ import { can } from "./lib/capabilities";
 import { accessFor, dealVisible, requireWriteAccess } from "./permissions";
 import { recordVisibleTo, view } from "./objects";
 import { callReader } from "./lib/modules/transcripts";
-import { isBroughtIn, readingOf, type Reading } from "./lib/calls/broughtIn";
+import { isBroughtIn, readableOnPlanOf, readingOf, type Reading } from "./lib/calls/broughtIn";
 import { purgeCall } from "./lib/calls/purge";
 import { hiddenFields, may, withoutHidden, type Access } from "./lib/access";
 import { handedTo } from "./lib/calls/words";
@@ -20,6 +20,8 @@ import { compileTextSearch, saysAll, textAround } from "./lib/objects/textSearch
 const MEMBERS_MAX = 500;
 /** Calls one meeting shows: a note and what someone brought in, with room to spare. */
 const ON_MEETING_MAX = 5;
+/** Meetings one brief asks about. */
+const MEETINGS_WORDS_MAX = 20;
 /** More transcript lines than one call keeps (callIntelligence.ts), so one step deletes them all. */
 const SEGMENTS_MAX = 4_100;
 
@@ -192,6 +194,29 @@ export const saying = internalQuery({
         text: textAround(c.transcriptText, s), contactIds, accountIds,
         deal: deal?.name ? { id: deal.id, title: deal.name, updatedAt: deal.updatedAt, companyId: null } : null,
       });
+    }
+    return out;
+  },
+});
+
+/** The most of one call's words given to a plan: how it began, and how it ended, where people say what comes next. */
+const [HEAD, TAIL] = [1_500, 3_500];
+
+/** Those of these meetings with recorded words the caller may read. `forPlan`: with the words cut to size, from the calls that may go to the caller's own AI plan. */
+export const wordsOn = internalQuery({
+  args: { meetingIds: v.array(v.string()), forPlan: v.boolean() },
+  handler: async (ctx, args): Promise<Array<{ meetingId: string; text: string }>> => {
+    const user = await getCurrentUser(ctx);
+    const readable = user && await wordsReader(ctx, user.orgId, await accessFor(ctx, user));
+    if (!readable) return [];
+    const out: Array<{ meetingId: string; text: string }> = [];
+    for (const meetingId of args.meetingIds.slice(0, args.forPlan ? ON_MEETING_MAX : MEETINGS_WORDS_MAX)) {
+      for (const c of await ctx.db.query("callRecordings").withIndex("by_orgId_meetingStreamId", (q) => q.eq("orgId", user.orgId).eq("meetingStreamId", meetingId)).take(ON_MEETING_MAX)) {
+        const said = c.transcriptText?.trim();
+        if (!said || (args.forPlan && !readableOnPlanOf(c, user._id)) || !await readable(c)) continue;
+        out.push({ meetingId, text: !args.forPlan ? "" : said.length <= HEAD + TAIL ? said : `${said.slice(0, HEAD)}\n[…]\n${said.slice(-TAIL)}` });
+        break;
+      }
     }
     return out;
   },

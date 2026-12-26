@@ -31,34 +31,44 @@ const SAVED_MS = 5_000;
 /** The most of the last note shown beside the box. */
 const LAST_CHARS = 3_000;
 
+type Task = Extract<Activity, { kind: "task" }>;
+
 const text = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim() : null);
 type About = { contactId: string; dealId?: string; /** The call or meeting they write about, read whatever its age. */ about?: string };
 
-/** The notes of these meetings, less those about a person, company or deal the caller can't see: a meeting's words can name them. */
+/** The records a meeting's own fields name. */
+const LINKS = ["contactId", "accountId", "dealId"];
+
+/** The notes of these meetings ("" without any), less those about a person, company or deal the caller can't see: a meeting's words can name them. */
 async function meetingNotes(ctx: ActionCtx, caller: ActionCaller, client: RecordClient, activities: readonly Activity[], about?: string): Promise<Map<string, string>> {
   const met = activities.filter((a) => a.kind === "meeting").filter((a, i) => i < MEETINGS_READ || a.id === about);
   const hidden = hiddenFields(caller.access, "meeting");
-  if (!met.length || ["notes", "contactId", "accountId", "dealId"].some((f) => hidden.includes(f))) return new Map();
+  if (!met.length || LINKS.some((f) => hidden.includes(f))) return new Map();
   const ids = met.map((m) => m.id);
   const [page, edges] = await Promise.all([
-    client.listObjects(caller.orgId, "meeting", { fields: ["notes", "contactId", "accountId", "dealId"], skipCount: true, filter: [{ field: "id", op: "in", value: ids }], limit: ids.length }),
+    client.listObjects(caller.orgId, "meeting", { fields: [...LINKS, ...(hidden.includes("notes") ? [] : ["notes"])], skipCount: true, filter: [{ field: "id", op: "in", value: ids }], limit: ids.length }),
     ctx.runQuery(internal.activityTargets.targetsOf, { orgId: caller.orgId as Id<"organizations">, activityIds: ids }),
   ]);
   const seen = new Map(met.map((m) => [m.id, new Set((m.targets ?? []).map((t) => t.id))]));
   return new Map(page.rows.flatMap((row): Array<[string, string]> => {
-    const notes = text(row.values.notes);
-    const about = [...["contactId", "accountId", "dealId"].flatMap((f) => text(row.values[f]) ?? []), ...(edges[row.id] ?? [])];
-    return notes && about.every((id) => seen.get(row.id)?.has(id)) ? [[row.id, notes]] : [];
+    const about = [...LINKS.flatMap((f) => text(row.values[f]) ?? []), ...(edges[row.id] ?? [])];
+    return about.every((id) => seen.get(row.id)?.has(id)) ? [[row.id, text(row.values.notes) ?? ""]] : [];
   }));
 }
 
-/** The calls, meetings and notes about the person, and those about the deal. */
-async function saidEntries(ctx: ActionCtx, caller: ActionCaller, client: RecordClient, { contactId, dealId, about }: About, now: number): Promise<{ entries: HistoryEntry[]; /** Those the person's own name, the latest first. */ dealIds: string[]; projectedThrough: ProjectedThrough }> {
-  const reads = await Promise.all([activitiesForRecord(ctx, caller, "contact", contactId, about), ...(dealId ? [activitiesForRecord(ctx, caller, "deal", dealId)] : [])]);
+/** The calls, meetings and notes about the person, and those about the deal; with no person, those about the deal or else the company, each naming who was in it. */
+export async function saidEntries(ctx: ActionCtx, caller: ActionCaller, client: RecordClient, { contactId, dealId, accountId, about }: Omit<About, "contactId"> & { contactId?: string; accountId?: string }, now: number): Promise<{ entries: HistoryEntry[]; /** The tasks among the same activities. */ tasks: Task[]; /** Those the person's own name, the latest first. */ dealIds: string[]; projectedThrough: ProjectedThrough }> {
+  const [own, ...rest] = await Promise.all([
+    contactId ? activitiesForRecord(ctx, caller, "contact", contactId, about) : { activities: [], projectedThrough: {} },
+    ...(dealId ? [activitiesForRecord(ctx, caller, "deal", dealId)] : []), ...(accountId && !contactId && !dealId ? [activitiesForRecord(ctx, caller, "account", accountId)] : []),
+  ]);
+  const reads = [own, ...rest];
   const activities = [...new Map(reads.flatMap((r) => r.activities).map((a) => [a.id, a])).values()].sort((a, b) => b.at - a.at);
+  const theirs = contactId ? own.activities : activities.filter((a) => !a.targets?.some((t) => t.object === "contact"));
   return {
-    entries: activityEntries(activities, new Set(reads[0].activities.map((a) => a.id)), await meetingNotes(ctx, caller, client, activities, about), now),
-    dealIds: [...new Set(reads[0].activities.flatMap((a) => (a.targets ?? []).filter((t) => t.object === "deal").map((t) => t.id)))],
+    entries: activityEntries(activities, new Set(theirs.map((a) => a.id)), await meetingNotes(ctx, caller, client, activities, about), now),
+    tasks: activities.filter((a) => a.kind === "task"),
+    dealIds: [...new Set(own.activities.flatMap((a) => (a.targets ?? []).filter((t) => t.object === "deal").map((t) => t.id)))],
     projectedThrough: lowestThrough(reads.map((r) => r.projectedThrough).filter((p) => Object.keys(p).length > 0)),
   };
 }
@@ -92,6 +102,19 @@ async function onDeal(ctx: ActionCtx, caller: ActionCaller, client: RecordClient
   return Boolean(deal.companyId) && (await peopleOfCompany(ctx, client, orgId, deal.companyId!)).some((p) => p.id === contactId);
 }
 
+/** The emails, LinkedIn messages and website enquiries with this person. The caller has checked that they see the person. */
+export async function writtenEntries(ctx: ActionCtx, caller: ActionCaller, client: RecordClient, contactId: string): Promise<HistoryEntry[]> {
+  const [messages, enquiries, last] = await Promise.all([
+    admitThenRead(client, caller.orgId, (admitted) => ctx.runQuery(internal.observations.forContactFor, { contactId, admitted })),
+    ctx.runQuery(internal.enquiries.read, { contactId }),
+    ctx.runQuery(internal.unanswered.lastOf, { contactId }),
+  ]);
+  const sent = messages ? messageEntries(messages.log, messages.texts, caller.userId) : [];
+  // An email that was not delivered told them nothing.
+  const lost = last && (last.failed || last.returned) ? sent.find((e) => e.mine && e.kind === last.channel && e.subject === last.subject && Math.abs(e.at - last.sentAt) < 60_000) : undefined;
+  return [...sent.map((e) => (e === lost ? { ...e, label: `${e.label} (not delivered)`, direction: null } : e)), ...enquiryEntries(enquiries)];
+}
+
 /** Everything a draft to this person reads, uncut and in no order (history.ts capHistory). The caller has checked that they see the person. */
 export async function buyerHistory(ctx: ActionCtx, caller: ActionCaller, about: About, now: number): Promise<{ entries: HistoryEntry[]; deals: Held["deals"] }> {
   const client = callerClient(ctx, caller);
@@ -100,20 +123,8 @@ export async function buyerHistory(ctx: ActionCtx, caller: ActionCaller, about: 
   await waitForProjector(ctx, client, caller.orgId, AbortSignal.timeout(SAVED_MS)).catch(() => undefined);
   const saying = saidEntries(ctx, caller, client, about, now);
   if (about.dealId && !(await onDeal(ctx, caller, client, { contactId, dealId: about.dealId }, saying))) throw new ConvexError("This person isn’t on that deal or at its company. Add them to the deal, or write to them without it.");
-  const [said, messages, enquiries, last, deals] = await Promise.all([
-    saying,
-    admitThenRead(client, caller.orgId, (admitted) => ctx.runQuery(internal.observations.forContactFor, { contactId, admitted })),
-    ctx.runQuery(internal.enquiries.read, { contactId }),
-    ctx.runQuery(internal.unanswered.lastOf, { contactId }),
-    dealsHeld(ctx, caller, about, saying),
-  ]);
-  const sent = messages ? messageEntries(messages.log, messages.texts, caller.userId) : [];
-  // An email that was not delivered told them nothing.
-  const lost = last && (last.failed || last.returned) ? sent.find((e) => e.mine && e.kind === last.channel && e.subject === last.subject && Math.abs(e.at - last.sentAt) < 60_000) : undefined;
-  return {
-    entries: [...said.entries, ...sent.map((e) => (e === lost ? { ...e, label: `${e.label} (not delivered)`, direction: null } : e)), ...enquiryEntries(enquiries)],
-    deals,
-  };
+  const [said, written, deals] = await Promise.all([saying, writtenEntries(ctx, caller, client, contactId), dealsHeld(ctx, caller, about, saying)]);
+  return { entries: [...said.entries, ...written], deals };
 }
 
 /** The latest call, meeting or note with words about the person, or the deal, to have in view while writing to them; or the call or meeting they write `about`. */

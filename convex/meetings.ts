@@ -12,12 +12,13 @@ import { openDealsOf } from "./buyerReplies";
 import { callerClient, requireCaller } from "./records";
 import { asListError } from "./objects";
 import { dialable } from "./contactHistory";
-import { hiddenFields, may } from "./lib/access";
+import { hiddenFields, may, type Access } from "./lib/access";
 import { contactRules, waysToWrite, type WriteBy } from "./lib/contactRules";
 import { guestOf, invitationDue } from "./lib/calendar/invitations";
 import { ASK_DAYS, meetingEnd, meetingStands, meetingState, type MeetingState } from "./lib/meetings";
 import { LIST_LIMIT_MAX, type ListRow, type ProjectedThrough, type RegisterListRow } from "./lib/objects/listSpec";
 import type { ListBatchItem, RecordClient } from "./lib/recordClient";
+import { targetNames } from "./lib/activities";
 import { touchesFromLog } from "./lib/plays/model";
 
 const DAY = 86_400_000;
@@ -67,15 +68,39 @@ export type HomeMeetings = {
   projectedThrough: ProjectedThrough;
 };
 
-const personOf = (row: ListRow): MeetingPerson => ({ id: row.id, name: row.title || "This person", title: text(row.values.title), email: text(row.values.email) });
+export const personOf = (row: ListRow): MeetingPerson => ({ id: row.id, name: row.title || "This person", title: text(row.values.title), email: text(row.values.email) });
 const companyOf = (row: ListRow) => ({ id: row.id, name: row.title || row.id });
 
 /** These deals as the caller sees them, by id. */
-async function dealsById(client: RecordClient, orgId: string, ids: readonly string[]): Promise<Map<string, ListRow>> {
+export async function dealsById(client: RecordClient, orgId: string, ids: readonly string[]): Promise<Map<string, ListRow>> {
   const unique = [...new Set(ids)].slice(0, LIST_LIMIT_MAX);
   if (!unique.length) return new Map();
   const page = await client.listObjects(orgId, "deal", { filter: [{ field: "id", op: "in", value: unique }], limit: unique.length });
   return new Map(page.rows.map((r) => [r.id, r]));
+}
+
+/** Those of these meetings also with, or about, someone or something the caller can't see: its people beyond the one it names, by id. */
+export async function alsoWithUnseen(ctx: ActionCtx, client: RecordClient, orgId: Id<"organizations">, rows: readonly ListRow[]): Promise<ReadonlySet<string>> {
+  if (!rows.length) return new Set();
+  const on = await ctx.runQuery(internal.activityTargets.targetsOf, { orgId, activityIds: rows.map((r) => r.id) });
+  const rest = rows.map((r) => { const own = [r.values.contactId, r.values.accountId, r.values.dealId]; return (on[r.id] ?? []).filter((id) => !own.includes(id)); });
+  if (!rest.some((ids) => ids.length)) return new Set();
+  const seen = await targetNames(client, orgId, rest.flat());
+  return new Set(rows.filter((_, i) => rest[i].some((id) => !seen.has(id))).map((r) => r.id));
+}
+
+/**
+ * What a meeting's links come to for the caller, from the records they see. Its own words can name whoever it is with,
+ * their company or the deal: one of them unseen (`alsoWithUnseen` for the rest), or a link the role can't read, withholds them (`withheld`).
+ */
+export function partiesOf(access: Access, row: ListRow, seen: { people: ReadonlyMap<string, RegisterListRow>; companies: ReadonlyMap<string, RegisterListRow>; deals: ReadonlyMap<string, ListRow>; alsoUnseen: ReadonlySet<string> }) {
+  const hidden = hiddenFields(access, "meeting");
+  const [contactId, accountId, dealId] = ["contactId", "accountId", "dealId"].map((f) => text(row.values[f]));
+  const person = seen.people.get(contactId ?? "");
+  const deal = seen.deals.get(dealId ?? "");
+  const withheld = !may(access, "contact", "read") || ["contactId", "accountId", "dealId"].some((f) => hidden.includes(f))
+    || Boolean(contactId && !person) || [accountId, person?.accountId].some((id) => id && !seen.companies.has(id)) || Boolean(dealId && !deal) || seen.alsoUnseen.has(row.id);
+  return { person, company: seen.companies.get(accountId ?? "") ?? seen.companies.get(person?.accountId ?? ""), deal, withheld };
 }
 
 export const forHome = action({
@@ -113,9 +138,10 @@ export const forHome = action({
 
     const listed = [...ask, ...ahead, ...off];
     const named = (field: string) => listed.flatMap((r) => text(r.values[field]) ?? []);
-    const [people, deals] = await Promise.all([
+    const [people, deals, alsoUnseen] = await Promise.all([
       may(access, "contact", "read") ? rowsById(client, orgId, "contact", named("contactId")) : new Map<string, RegisterListRow>(),
       may(access, "deal", "read") ? dealsById(client, orgId, named("dealId")) : new Map<string, ListRow>(),
+      alsoWithUnseen(ctx, client, orgId, listed),
     ]);
     const known = [...people.values()];
     const phoneOf = (row: ListRow) => { const phone = text(row.values.phone); return dialable(phone) ? phone : null; };
@@ -151,14 +177,8 @@ export const forHome = action({
       };
     };
 
-    // A meeting's own words can name whoever it is with, their company or the deal: one of them unseen, or a link the role can't read, withholds them.
-    const unseen = !may(access, "contact", "read") || ["contactId", "accountId", "dealId"].some((f) => hidden.includes(f));
     const meetingOf = (row: ListRow): HomeMeeting => {
-      const [contactId, accountId, dealId] = ["contactId", "accountId", "dealId"].map((f) => text(row.values[f]));
-      const person = people.get(contactId ?? "");
-      const company = companies.get(accountId ?? "") ?? companies.get(person?.accountId ?? "");
-      const deal = deals.get(dealId ?? "");
-      const withheld = unseen || (contactId && !person) || [accountId, person?.accountId].some((id) => id && !companies.has(id)) || (dealId && !deal);
+      const { person, company, deal, withheld } = partiesOf(access, row, { people, companies, deals, alsoUnseen });
       const startAt = row.values.startAt as number;
       return {
         id: row.id, version: row.version, title: (!withheld && text(row.values.title)) || "Meeting", state: meetingState(row, now) as HomeMeeting["state"],

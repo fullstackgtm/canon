@@ -83,11 +83,11 @@ test("a draft reads only what the person asking may read, and names what it came
   assert.match(seen.prompt, /follows up on entry 1/);
   assert.match(seen.prompt, /They pay Oakline 40k/);
   assert.deepEqual([seen.made.kind, seen.made.sources.length, seen.made.sources[0].words], ["recap", 1, "They pay Oakline 40k"]);
-  // About a deal the timeline doesn't name to them, or with the link hidden: the meeting stays, its words don't.
+  // About a deal the timeline doesn't name to them, or with the link hidden: the meeting stays, its words don't, its title among them.
   for (const on of [{ meeting: { ...meeting, dealId: deal.id } }, { meeting, rules: [{ object: "meeting", fields: [{ apiName: "dealId", level: "hidden" as const }] }] }]) {
     const { prompt, made } = await draft("firstEmail", {}, { activities: [met], ...on });
-    assert.match(prompt, /Meeting: Pilot/);
-    assert.doesNotMatch(prompt + JSON.stringify(made), /Oakline/);
+    assert.match(prompt, /Meeting/);
+    assert.doesNotMatch(prompt + JSON.stringify(made), /Oakline|Pilot/);
   }
   const line = { observedAt: Date.now() - DAY, body: { type: "email", key: "email:msg:1", event: { kind: "message", direction: "in", userId: "peer", from: "", to: "", subject: "Seats" } } } as unknown as LoggedLine;
   const hidden = await draft("firstEmail", {}, { log: [line], texts: { "email:msg:1": { hidden: { by: "peer" } } } });

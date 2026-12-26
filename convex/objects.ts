@@ -7,6 +7,7 @@ import { CREDIT_RATES, MICRO } from "./lib/creditPacks";
  */
 import { can, refusal } from "./lib/capabilities";
 import { syncPlanned } from "./lib/calendar/links";
+import { meetingState } from "./lib/meetings";
 import { ConvexError, v, type Infer } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -444,9 +445,18 @@ export async function saveAsCaller(ctx: MutationCtx, user: Caller, object: strin
   const result = await save(convexObjectStore(ctx), await userSaveContext(ctx, user, object, opts), cmd);
   if (!opts.byHand && cmd.op !== "create" && "streamId" in cmd && isEntryKind(object) && result.status === "applied") await notAllTheirs(ctx, cmd.streamId);
   if (object === "meeting" && result.status === "applied" && (cmd.op === "update" || cmd.op === "delete")) {
-    await syncPlanned(ctx, user.orgId, cmd.streamId, { deleted: cmd.op === "delete", startAt: cmd.op === "update" ? cmd.values.startAt : undefined });
+    const values = cmd.op === "update" ? cmd.values : {};
+    await syncPlanned(ctx, user.orgId, cmd.streamId, { deleted: cmd.op === "delete", startAt: values.startAt, ...(typeof values.contactId === "string" && values.contactId ? { named: { contactId: values.contactId, plan: await planOf(ctx, user.orgId, cmd.streamId) } } : {}) });
   }
   return result;
+}
+
+/** Whose meeting this is and when, while it is ahead of them. */
+async function planOf(ctx: QueryCtx, orgId: Id<"organizations">, meetingId: string) {
+  const streamId = ctx.db.normalizeId("canonEntities", meetingId);
+  const record = streamId && await view(ctx, orgId, streamId, GET_FOLD_CAP, new Map());
+  const ownerUserId = record && typeof record.values.ownerId === "string" ? ctx.db.normalizeId("users", record.values.ownerId) : null;
+  return record && ownerUserId && typeof record.values.startAt === "number" && meetingState(record, Date.now()) === "ahead" ? { ownerUserId, startAt: record.values.startAt } : null;
 }
 
 /** referenceErrors for `user` in their workspace. */

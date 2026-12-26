@@ -15,7 +15,7 @@ import { requireWritableAgent } from "./agentIdentityData";
 import { callerClient, requireCaller } from "./records";
 import { fetchPage, withDeadline } from "./researchAgentActions";
 import { buyerHistory } from "./emailHistory";
-import { ANSWER_SCHEMA, ANSWER_TOOL, answerPrompt, MESSAGE_SCHEMA, MESSAGE_TOOL, messagePrompt } from "./lib/email/draft";
+import { ANSWER_SCHEMA, ANSWER_TOOL, answerPrompt, dayIn, MESSAGE_SCHEMA, MESSAGE_TOOL, messagePrompt } from "./lib/email/draft";
 import { capHistory, draftKindOf, sourceOf, sourcesOf, type DraftKind, type DraftSource, type HistoryEntry } from "./lib/email/history";
 import { answerSubject, threadSubject } from "./lib/email/replies";
 import { claudeProblem, planName, requireClickLlm } from "./lib/llmResolver";
@@ -33,14 +33,6 @@ const args = {
   /** The caller's time zone (IANA), for the days the draft names; UTC without it. */
   timeZone: v.optional(v.string()),
 };
-
-/** A date as the caller's calendar has it: "Thursday, 2026-12-24". */
-function dayIn(timeZone: string | undefined): (at: number) => string {
-  const format = (zone: string) => new Intl.DateTimeFormat("en-CA", { timeZone: zone, weekday: "long", year: "numeric", month: "2-digit", day: "2-digit" });
-  let days: Intl.DateTimeFormat;
-  try { days = format(timeZone ?? "UTC"); } catch { days = format("UTC"); }
-  return (at) => { const part = Object.fromEntries(days.formatToParts(at).map((p) => [p.type, p.value])); return `${part.weekday}, ${part.year}-${part.month}-${part.day}`; };
-}
 
 /** Who writes to whom, and the caller's plan to write it on. */
 async function draftFor(ctx: ActionCtx, { contactId, useClaude }: { contactId: string; useClaude?: true }, channel: "email" | "linkedin" = "email") {
@@ -72,7 +64,7 @@ async function draftFor(ctx: ActionCtx, { contactId, useClaude }: { contactId: s
   };
 }
 
-const home = (domain: string | null | undefined, signal: AbortSignal) => (domain ? fetchPage(`https://${normalizeDomain(domain)}/`, signal).catch(() => null) : null);
+export const home = (domain: string | null | undefined, signal: AbortSignal) => (domain ? fetchPage(`https://${normalizeDomain(domain)}/`, signal).catch(() => null) : null);
 
 type Drafted = { subject: string; body: string; kind: DraftKind; sources: DraftSource[] };
 
