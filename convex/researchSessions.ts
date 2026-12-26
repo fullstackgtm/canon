@@ -436,7 +436,7 @@ export const joinWaitlist = mutation({
     // Whether Canon emails the link to a new signup. It never depends on the address, so it can't say which are known.
     const emailed = !existing && waitlistEmailOn() && await consume(ctx, "waitlist:email", WAITLIST_EMAILS_PER_DAY, now);
     if (emailed && await consume(ctx, `waitlist:emailed:${inboxOf(parsed.data.email)}`, { limit: 1, windowMs: Infinity }, now)) {
-      await ctx.scheduler.runAfter(0, internal.waitlistEmail.send, { to: parsed.data.email, token: session.token, attempt: 1 });
+      await ctx.scheduler.runAfter(0, internal.waitlistEmail.send, { to: parsed.data.email, token: session.token });
     }
     if (existing) await ctx.db.patch(existing._id, entry);
     else {

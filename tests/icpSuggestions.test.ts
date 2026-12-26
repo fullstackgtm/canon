@@ -95,7 +95,7 @@ test("research copied from the waitlist page reads back as what a claim would sa
   for (const broken of ["null", "[]", '{"market":3}', '{"market":{"industries":[1]}}', "size:11-50"]) assert.ok("problem" in readFindings(`Ideal customer: ${broken}`), broken);
 });
 
-test("pasted research saves once, and replaces no website the workspace has except one guessed from an email", async () => {
+test("pasted research saves once and says so the second time, and replaces no website the workspace has except one guessed from an email", async () => {
   const text = 'Company: Beta\nWebsite: beta.com\nIdeal customer: {"market":{"employeeBands":["11-50"]},"persona":{"titles":["Head of Care (Ops)"]}}';
   for (const [org, domain] of [[{}, "beta.com"], [{ domain: "gamma.com", domainSource: "email" }, "beta.com"], [{ domain: "acme.com", domainSource: "research" }, "acme.com"], [{ domain: "acme.com" }, "acme.com"]] as const) {
     const db = memoryDb({ organizations: [{ _id: "org", name: "Acme", ...org }], users: [admin] });
@@ -105,8 +105,8 @@ test("pasted research saves once, and replaces no website the workspace has exce
       "offerings.ts": (real) => ({ ...real, createFromResearch: async () => null }),
     })["icps.ts"];
     const ctx = { db, scheduler: { runAfter: async () => null } };
-    const id = await mod.createFromFindings.handler(ctx, { text });
-    assert.equal(await mod.createFromFindings.handler(ctx, { text }), id);
+    await mod.createFromFindings.handler(ctx, { text });
+    await assert.rejects(mod.createFromFindings.handler(ctx, { text }), /already has the ideal customer from research on beta\.com/);
     assert.equal(db.rows("icps").map((icp) => (icp.spec as typeof spec).persona.titles.join()).join(), "Head of Care (Ops)");
     assert.equal((await db.get("org"))?.domain, domain);
   }

@@ -47,7 +47,7 @@ export function AfterWaitlist({ session, emailed }: { session: ResearchSession; 
         </div>
         <p className="research-meta">
           Keep it: it opens your research on any device, for anyone who has it.
-          {emailed && " We also email you a link, once to each address."}
+          {emailed && " We email each address at most one link, so copy this one."}
         </p>
       </section>
       <section>
