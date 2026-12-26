@@ -10,7 +10,7 @@ import { action, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { asListError, readStore } from "./objects";
-import { companiesSeen, contactHistory, inBatches, latestOf, peopleOnDeals, whoToCall } from "./contactHistory";
+import { companiesSeen, contactedOutside, contactHistory, inBatches, latestOf, peopleOnDeals, whoToCall } from "./contactHistory";
 import { companyRef } from "./buyerReplies";
 import { callerClient, requireCaller } from "./records";
 import { asksForCall, HANDLED_MS, overdueFrom, rankCalls, type CallFacts, type CallReason, type RankedCall } from "./lib/callList";
@@ -62,7 +62,8 @@ export type CallRow = {
   write?: WriteBy;
   amount: number | null; currency: string | null; stage: string | null; closeDate: string | null;
   task: CallFacts["task"];
-  lastContact: Whom & { channel: Touch["channel"] } | null;
+  /** `channel` null: only the day is known, from a spreadsheet or a person. */
+  lastContact: Whom & { channel: Touch["channel"] | null } | null;
   /** The latest call that reached nobody, when nobody was in touch since. */
   tried: Whom | null;
   /** The next meeting planned with them. */
@@ -218,12 +219,14 @@ export const forHome = action({
 
       const byId = new Map(found.rows.map((r) => [r.id, r]));
       const note = (row: ListRow, f: (typeof NOTE_FIELDS)[number]) => (people ? null : text(row.values[f]));
+      /** Before a row is read in full, when its notes were written is not known: one that asks is taken as newer than the sheet's day, so reading can only move the row back. */
+      const asks = (row: ListRow) => NOTE_FIELDS.some((f) => asksForCall(note(row, f) ?? "") !== null);
       const factsOf = (row: ListRow, at: Partial<Record<(typeof NOTE_FIELDS)[number], number>> = {}): CallFacts => ({
         id: row.id, ...(people ? { amount: null, currency: null, probability: null } : {
           // An amount with no currency to say it in is no reason to show.
           amount: text(row.values.currency) ? num(row.values.amount) : null, currency: text(row.values.currency)?.toUpperCase() ?? null, probability: num(row.values.probability) }),
         notes: NOTE_FIELDS.flatMap((f) => { const words = note(row, f); return words ? [{ text: words, at: at[f] ?? null }] : []; }),
-        task: null, lastContactAt: null, meetingAt: null, triedAt: null, noNumber: false, doNotCall: false,
+        task: null, lastContactAt: asks(row) ? null : contactedOutside(row.values, now), lastContactDay: true, meetingAt: null, triedAt: null, noNumber: false, doNotCall: false,
       });
       // Tasks are read for every row, so one with a follow-up due is never cut for its size.
       const link = people ? "contactId" : "dealId";
@@ -246,7 +249,7 @@ export const forHome = action({
           : found.people ? { ...found.people, of: first.map((d) => found.people!.of.get(d.id) ?? []) }
           : await peopleOnDeals(ctx, caller, client, first.map((d) => ({ id: d.id, companyId: companyOf(d.id) })));
         const companyFor = (id: string) => { const c = companyOf(id); return c ? companies.get(c) : undefined; };
-        const asking = people ? [] : first.map((d) => d.id).filter((id) => NOTE_FIELDS.some((f) => asksForCall(note(byId.get(id)!, f) ?? "")));
+        const asking = people ? [] : first.map((d) => d.id).filter((id) => asks(byId.get(id)!));
         const phoneOf = (id: string) => text(contacts.get(id)?.values.phone);
         const officeOf = (id: string) => text(companyFor(id)?.values.phone);
         /** Whom to call for each, and how to write to them. */
@@ -258,7 +261,7 @@ export const forHome = action({
         }
         const [history, noteTimes, { rules, whom: toCall, ways }] = await Promise.all([
           // A person's own row counts only contact with them, not with their colleagues.
-          contactHistory(ctx, caller, client, { dealIds: people ? [] : first.map((d) => d.id), contactIds: [...new Set(peopleOf.flat())], companyIds: people ? [] : [...companies.keys()] }, now),
+          contactHistory(ctx, caller, client, { dealIds: people ? [] : first.map((d) => d.id), contactIds: [...new Set(peopleOf.flat())], companyIds: people ? [] : [...companies.keys()], rows: [...contacts.values(), ...(people ? [] : first.map((d) => byId.get(d.id)!))] }, now),
           asking.length ? ctx.runQuery(internal.callList.noteTimes, { orgId, streamIds: asking }) : {} as Awaited<ReturnType<typeof ctx.runQuery<typeof internal.callList.noteTimes>>>,
           reach(),
         ]);
@@ -289,8 +292,9 @@ export const forHome = action({
           const { personId, phone, personMayCall, doNotCall } = toCall[i]!;
           const person = personId ? contacts.get(personId)! : null;
           const facts = factsOf(row, noteTimes[d.id]);
+          const lastContactAt = Math.max(last?.at ?? 0, ...theirs.map((id) => dealt.at.get(id) ?? 0)) || null;
           return [{
-            ...facts, task: d.task, lastContactAt: Math.max(last?.at ?? 0, ...theirs.map((id) => dealt.at.get(id) ?? 0)) || null, meetingAt: next?.at ?? null, triedAt: tried?.at ?? null, noNumber: !phone,
+            ...facts, task: d.task, lastContactAt, lastContactDay: last?.channel === null && last.at === lastContactAt, meetingAt: next?.at ?? null, triedAt: tried?.at ?? null, noNumber: !phone,
             doNotCall,
             row: {
               id: d.id, object: people ? "contact" as const : "deal" as const, title: row.title, amount: facts.amount, currency: facts.currency,
@@ -342,7 +346,7 @@ export const forHome = action({
         const ways = await waysToWrite(ctx, orgId, batch, true);
         const open = batch.flatMap((r, i) => (ways[i]!.write ? [{ id: r.id, name: r.title || r.id, by: ways[i]!.write!, accountId: text(r.accountId) }] : []));
         if (!open.length) continue;
-        const history = await contactHistory(ctx, caller, client, { dealIds: [], contactIds: open.map((p) => p.id), companyIds: [] }, now);
+        const history = await contactHistory(ctx, caller, client, { dealIds: [], contactIds: open.map((p) => p.id), companyIds: [], rows: batch }, now);
         const fresh = open.filter((p) => !history.last.has(p.id) && !history.ahead.get(p.id)?.length);
         const lostAt = fresh.length ? await ctx.runQuery(internal.dealCommittee.lostAtOf, {
           orgId, access: caller.access, people: fresh.map((p) => { const company = companyFor(p.accountId); return { contactId: p.id, ...(company ? { company: companyRef(company) } : {}) }; }),

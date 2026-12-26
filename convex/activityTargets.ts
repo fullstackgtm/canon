@@ -19,7 +19,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { requireUser } from "./lib";
 import { asListError, requireWritable, saveAsCaller } from "./objects";
 import { callerClient, requireCaller } from "./records";
-import { edgeStore } from "./associations";
+import { edgeStore, rowsById } from "./associations";
 import { applyEdgeCommand } from "./lib/objects/associations";
 import { ACTIVITY_OBJECTS, ACTIVITY_TARGET_OBJECTS, activityReads, linkedActivityPages, targetNames, targetObjectOf, type Activity, type ActivityObject, type LedgerActivity, type ModuleActivityRow, type TargetObject } from "./lib/activities";
 import type { ListResponse, ProjectedThrough } from "./lib/objects/listSpec";
@@ -170,6 +170,8 @@ const RELATED_MAX = 25;
 /** Activities one timeline reads from edges, and in all. */
 const EDGE_ACTIVITIES_MAX = 100;
 const ACTIVITIES_MAX = 150;
+/** What an activity's id can look like. `entry` comes from the page's address: any other text names no activity, and reading it would fail the whole timeline. */
+const ENTRY_ID = /^[a-z0-9][\w:.-]{0,511}$/i;
 
 /** Activity ids with an edge to any of `toIds`, newest edge first, at most `limit`. */
 export const aboutRecords = internalQuery({
@@ -292,6 +294,14 @@ export async function activitiesForRecord(
   // Read beside the ledger's. A failure there says nothing about the ledger, so it leaves null, to be read again alone.
   const modulesBeside = (on: Record<TargetObject, string[]>) => moduleRows(on).catch(() => null);
 
+  /** The people an edge links to the company. Edges know nothing of roles: only people the caller sees, and none when a person's company is hidden from them, as listContacts answers. */
+  const linkedPeople = async () => {
+    if (hiddenFields(caller.access, "contact").includes("accountId")) return [];
+    const { active } = await ctx.runQuery(internal.associations.edges, { orgId, association: "contact_account", side: "to", id });
+    const people = await rowsById(client, caller.orgId, "contact", active.map((e) => e.fromId));
+    return active.flatMap((e) => (people.has(e.fromId) ? [e.fromId] : []));
+  };
+
   /** The record's own activities, and for a company its people's and deals'. Null when the caller does not see the record. */
   const linked = async () => {
     const on: Record<TargetObject, string[]> = { account: [], contact: [], deal: [], lead: [] };
@@ -302,17 +312,18 @@ export async function activitiesForRecord(
       const [pages, edgeIds, modules] = await Promise.all([client.listBatch(caller.orgId, [...target, ...reads.queries]), aboutAny([id]), modulesBeside(on)]);
       return seen(pages) ? { on, byLookup: reads.pagesOf(pages.slice(target.length)), edgeIds, modules } : null;
     }
-    // A company's timeline is also its people's and deals', whose ids have to be read first.
-    const [pages, primary, inbound] = await Promise.all([
-      client.listBatch(caller.orgId, [...target, { kind: "projection", object: "deal", body: { fields: [], skipCount: true, filter: [{ field: "companyId", op: "eq", value: id }], limit: RELATED_MAX } }]),
+    // A company's timeline is also its people's and deals', whose ids have to be read first. A list may not filter by a field hidden from the caller.
+    const dealsHere: ListBatchItem[] = hiddenFields(caller.access, "deal").includes("companyId") ? []
+      : [{ kind: "projection", object: "deal", body: { fields: [], skipCount: true, filter: [{ field: "companyId", op: "eq", value: id }], limit: RELATED_MAX } }];
+    const [pages, primary, others] = await Promise.all([
+      client.listBatch(caller.orgId, [...target, ...dealsHere]),
       // The register's list has no filter by company.
       client.listContacts(caller.orgId, { filter: { accountId: id }, limit: RELATED_MAX }),
-      ctx.runQuery(internal.associations.edges, { orgId, association: "contact_account", side: "to", id }),
+      linkedPeople(),
     ]);
     if (!seen(pages)) return null;
-    const deals = pages[target.length];
-    on.contact.push(...new Set([...primary.rows.map((c) => c.id), ...inbound.active.map((e) => e.fromId)].slice(0, RELATED_MAX)));
-    on.deal.push(...deals.rows.map((r) => r.id));
+    on.contact.push(...new Set([...primary.rows.map((c) => c.id), ...others].slice(0, RELATED_MAX)));
+    on.deal.push(...pages.slice(target.length).flatMap((p) => p.rows.map((r) => r.id)));
     const reads = lookupReads(on);
     const [found, edgeIds, modules] = await Promise.all([client.listBatch(caller.orgId, reads.queries), aboutAny(Object.values(on).flat()), modulesBeside(on)]);
     return { on, byLookup: reads.pagesOf(found), edgeIds, modules };
@@ -326,7 +337,7 @@ export async function activitiesForRecord(
     const known = new Set(own.byLookup.flatMap((l) => l.activities.map((a) => a.id)));
     const edgeOnly = own.edgeIds.filter((id) => !known.has(id));
     // Read by itself even when an edge names it: the edges' page holds only the newest of each kind.
-    const asked = entry !== undefined && !known.has(entry) ? [entry] : [];
+    const asked = entry !== undefined && ENTRY_ID.test(entry) && !known.has(entry) ? [entry] : [];
     const [byEdge, edges] = await Promise.all([
       linkedActivityPages(client, caller.orgId, [{ field: "id", id: edgeOnly }, { field: "id", id: asked }]),
       ctx.runQuery(internal.activityTargets.targetsOf, { orgId, activityIds: [...newest(own.byLookup).map((a) => a.id), ...edgeOnly, ...asked] }),

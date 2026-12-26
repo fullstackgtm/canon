@@ -238,6 +238,8 @@ export const MIGRATIONS: Array<Array<string | (() => string)>> = [
   [`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS customerStatus VARCHAR`],
   // 22: when what a customer bought comes up again, as YYYY-MM-DD.
   [`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS renewalDate VARCHAR`],
+  // 23: when a person was last contacted outside Canon, as YYYY-MM-DD.
+  [`ALTER TABLE contacts ADD COLUMN IF NOT EXISTS lastContactedOn VARCHAR`],
 ];
 
 /**

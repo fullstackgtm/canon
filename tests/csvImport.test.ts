@@ -323,6 +323,31 @@ test("a sheet with a row per contact and no website is one company, one person e
   assert.deepEqual(joined.map((o) => (o.kind === "create" ? [o.members?.length ?? 0, o.warnings?.length ?? 0] : o.kind)), [[0, 1], [0, 1], [1, 0]]);
 });
 
+test("a Last Contacted column fills the person and the deal, blank for never, asked about in words, and the latest of a deal's rows", () => {
+  const records = parseCsv([
+    "Company,Contact Name,Email,Value,Last Contacted",
+    "Initech,Ana Duarte,ana@initech.test,60000,11/20/2026", "Initech,Bo Lin,bo@initech.test,,12/24/2026", "Globex,Cy Roe,cy@globex.test,100,Never", "Acme,Di Fox,di@acme.test,100,two weeks ago",
+  ].join("\n"));
+  for (const [object, def] of [["contact", contact], ["deal", deal]] as const) {
+    const rows = readRows(object, def, autoMap(object, def, records[0]), records);
+    assert.deepEqual(rows.map((r) => (r.kind === "read" ? r.values.lastContactedOn ?? null : r.kind === "error" && r.errors.map((e) => e.unmapped))), ["2026-11-20", "2026-12-24", null, ["two weeks ago"]], object);
+    const blank = readRows(object, def, autoMap(object, def, records[0]), records, [], [{ field: "lastContactedOn", from: "two weeks ago", to: "" }])[3];
+    assert.equal(blank.kind === "read" && (blank.values.lastContactedOn ?? null), null);
+  }
+  const stage = deal.byApiName.get("stage")!;
+  const rows = readRows("deal", deal, autoMap("deal", deal, records[0]), records.slice(0, 3));
+  const [first, second] = classifyDeals(rows, new Map(), matchCompanies(["Initech"], [], true), resolvePipelines("options" in stage ? stage.options : [], []), true, deal, {}, { defaults: { closeDate: "2027-01-31", stage: "proposal" } });
+  assert.equal(first.kind === "create" && first.values.lastContactedOn, "2026-12-24");
+  assert.doesNotMatch(second.kind === "skip" ? second.reason : "", /Last contacted/);
+  // A person's repeated rows keep their latest day, and a row that says only when someone was contacted makes no deal of its own.
+  const again = parseCsv("Company,Contact Name,Email,Value,Last Contacted\nInitech,Ana Duarte,ana@initech.test,,\nInitech,Ana Duarte,ana@initech.test,60000,12/24/2026\nInitech,Ana Duarte,ana@initech.test,,11/20/2026\nGlobex,Cy Roe,cy@globex.test,,11/25/2026");
+  const companies = matchCompanies(["Initech", "Globex"], [], true);
+  const people = classify("contact", contact, readRows("contact", contact, autoMap("contact", contact, again[0]), again), new Map(), companies);
+  assert.deepEqual(people.map((o) => (o.kind === "create" ? o.values.lastContactedOn : o.kind)), ["2026-12-24", "skip", "skip", "2026-11-25"]);
+  const deals = classifyDeals(readRows("deal", deal, autoMap("deal", deal, again[0]), again), new Map(), companies, resolvePipelines("options" in stage ? stage.options : [], []), true, deal, {}, { defaults: { closeDate: "2027-01-31", stage: "proposal" } });
+  assert.deepEqual(deals.map((o) => o.kind), ["skip", "create", "skip", "skip"]);
+});
+
 test("a column Canon has no field for is proposed as the type every value reads as, and a code stays text", () => {
   const typed = (header: string, ...cells: string[]) => typeOf(header, new Map(cells.map((c) => [c, 1]))).type;
   assert.equal(typed("Zip", "02139", "94105"), "text");

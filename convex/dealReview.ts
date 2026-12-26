@@ -103,7 +103,7 @@ export function dealFacts(ctx: ActionCtx, caller: ActionCaller, client: RecordCl
     && may(access, "task", "read") && ![...LINKS, "status", "dueDate"].some((f) => taskHidden.has(f)) && !hidden.has("companyId");
 
   async function read(batch: readonly ListRow[]): Promise<ReviewRow[]> {
-    const { companies, of: people } = await peopleOnDeals(ctx, caller, client, batch.map((d) => ({ id: d.id, companyId: text(d.values.companyId) })));
+    const { companies, contacts, of: people } = await peopleOnDeals(ctx, caller, client, batch.map((d) => ({ id: d.id, companyId: text(d.values.companyId) })));
     const ids = { dealId: batch.map((d) => d.id), contactId: [...new Set(people.flat())], accountId: [...companies.keys()] };
     const open = { field: "status", op: "neq", value: "completed" } as const;
     const reads: ListBatchItem[] = !readable ? [] : LINKS.flatMap((field) => (!ids[field].length ? [] : [{
@@ -111,7 +111,7 @@ export function dealFacts(ctx: ActionCtx, caller: ActionCaller, client: RecordCl
         filter: [{ field, op: "in" as const, value: ids[field] }, open, { field: "dueDate", op: "gte" as const, value: today }], sort: { field: "dueDate", dir: "asc" as const }, limit: LIST_LIMIT_MAX, skipCount: true },
     }])).concat({ kind: "projection", object: "task", body: { filter: [{ field: "dealId", op: "in", value: ids.dealId }, open], sort: { field: "dueDate", dir: "asc" }, limit: LIST_LIMIT_MAX, skipCount: true } });
     const [history, pages] = readable ? await Promise.all([
-      contactHistory(ctx, caller, client, { dealIds: ids.dealId, contactIds: ids.contactId, companyIds: ids.accountId }, now),
+      contactHistory(ctx, caller, client, { dealIds: ids.dealId, contactIds: ids.contactId, companyIds: ids.accountId, rows: [...contacts.values(), ...batch] }, now),
       asListError(() => client.listBatch(orgId, reads)),
     ]) : [null, []];
     through.push(...history?.through ?? [], ...pages.map((p) => p.projectedThrough));
@@ -123,9 +123,11 @@ export function dealFacts(ctx: ActionCtx, caller: ActionCaller, client: RecordCl
       const here = (dealId: string | null) => dealId === null || dealId === d.id;
       const planned = tasks.some((t) => (text(t.values.dueDate) ?? "") >= today && here(text(t.values.dealId)) && LINKS.some((f) => about.has(text(t.values[f]) ?? "")))
         || [...about].some((id) => history?.ahead.get(id)?.some((m) => here(m.dealId)));
-      const lastContactAt = history ? latestOf(history.last, [...about])?.at ?? null : null;
+      const last = history && latestOf(history.last, [...about]), lastContactAt = last?.at ?? null;
+      // A deal just brought in with an old last contact gets the same few days as any new one.
+      const quietSince = last && last.channel === null ? Math.max(last.at, d.createdAt) : lastContactAt;
       const closeDate = text(d.values.closeDate);
-      const reasons = reviewReasons({ closeDate, activity: history && { lastContactAt, planned }, addedAt: d.createdAt }, policy, model.disabledRules);
+      const reasons = reviewReasons({ closeDate, activity: history && { lastContactAt: quietSince, planned }, addedAt: d.createdAt }, policy, model.disabledRules);
       const left = tasks.filter((t) => text(t.values.dealId) === d.id && (text(t.values.dueDate) ?? "") < today).sort((a, b) => (text(b.values.dueDate) ?? "").localeCompare(text(a.values.dueDate) ?? ""))[0];
       const currency = text(d.values.currency)?.toUpperCase() ?? null;
       return {

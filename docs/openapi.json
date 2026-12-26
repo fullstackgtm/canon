@@ -12000,6 +12000,14 @@
             ],
             "title": "Lead status"
           },
+          "lastContactedOn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "title": "Last contacted outside Canon"
+          },
           "accountFit": {
             "type": [
               "number",
@@ -12242,6 +12250,14 @@
               null
             ],
             "title": "Lead status"
+          },
+          "lastContactedOn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "title": "Last contacted outside Canon"
           }
         },
         "additionalProperties": false
@@ -12516,6 +12532,14 @@
               "null"
             ],
             "title": "Description"
+          },
+          "lastContactedOn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "title": "Last contacted outside Canon"
           },
           "createdAt": {
             "type": [
@@ -12805,6 +12829,14 @@
               "null"
             ],
             "title": "Description"
+          },
+          "lastContactedOn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "title": "Last contacted outside Canon"
           }
         },
         "additionalProperties": false

@@ -626,7 +626,7 @@ function FanOut({ data, busy, run, section, page }: PlaySection<"fanOut">) {
                       },
                     })}
                   </span>
-                  <span className="text-xs text-muted-foreground">{p.reached ?? "Never"}</span>
+                  <span className="text-xs text-muted-foreground">{p.reached ?? "Not from Canon"}</span>
                   <span>{p.contactId && <RowDraft data={data} contactId={p.contactId} name={p.name} busy={busy} run={run} page={page} actions={slot(actions, "fanOut", { ...ctx, ...rowContext(data, p) }, {
                     "kernel.firstTouch": (o) => (
                       <button type="button" disabled={busy || o.disabled} className={linkBtn} onClick={() => void run(async (client) => {

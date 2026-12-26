@@ -446,11 +446,13 @@ describe("one register of accounts and contacts", () => {
     assert.deepEqual([after.title, after.emailStatus ?? null, after.status], ["COO", null, "working"], "an upsert leaves a linked row's emailStatus alone");
 
     // The projector writes the stream's emailStatus back, cleared included, dated when the winning value became true.
-    for (const [at, values] of [[1200, { emailStatus: "invalid", title: "CTO" }], [1300, { emailStatus: null, title: "CFO" }]] as const) {
+    for (const [at, values] of [[1200, { emailStatus: "invalid", title: "CTO", lastContactedOn: "2026-11-20" }], [1300, { emailStatus: null, title: "CFO", lastContactedOn: null }]] as const) {
       ledger.set(w, "contact", "s-cara", values, at);
       assert.equal((await nudge(w)).status, 200);
       const kept = (await ws(w).post("contacts/get", { id: con })).json.contact;
-      assert.deepEqual([kept.title, kept.emailStatus ?? null, kept.fieldUpdatedAt.emailStatus], [values.title, values.emailStatus, at]);
+      assert.deepEqual([kept.title, kept.emailStatus ?? null, kept.fieldUpdatedAt.emailStatus, kept.lastContactedOn ?? null], [values.title, values.emailStatus, at, values.lastContactedOn]);
+      const listed = (await ws(w).post("register/contact/list", { filter: [{ field: "lastContactedOn", op: "lte", value: "2026-12-01" }], sort: { field: "lastContactedOn", dir: "asc" } })).json.rows.map((r: { values: Record<string, unknown> }) => r.values.lastContactedOn);
+      assert.deepEqual(listed, values.lastContactedOn ? [values.lastContactedOn] : []);
     }
 
     // A lookup's verdict outranks a copy of the field whatever their times (CHECK_VERDICT_POLICY, the service's fold).

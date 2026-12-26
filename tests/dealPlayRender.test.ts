@@ -438,7 +438,7 @@ test("the people list shows each person's goal, systems, remit and new capabilit
   page.change("ICP buyer filter", []);
   const html = page.render();
   assert.match(html, /Primary goal[\s\S]*Responsible systems[\s\S]*New capability/);
-  assert.match(html, /Priya Raman[\s\S]*Rebuild forecasting after the Salesforce move[\s\S]*Innovation center[\s\S]*Salesforce, HubSpot[\s\S]*Trust the forecast without a Friday rebuild\.[\s\S]*Yes[\s\S]*Never/);
+  assert.match(html, /Priya Raman[\s\S]*Rebuild forecasting after the Salesforce move[\s\S]*Innovation center[\s\S]*Salesforce, HubSpot[\s\S]*Trust the forecast without a Friday rebuild\.[\s\S]*Yes[\s\S]*Not from Canon/);
   assert.match(html, /Researched<\/span><span>Contacted/);
   assert.match(html, /Priya Raman[\s\S]*Still at Example[\s\S]*Leo Park/);
   assert.match(html, /Leo Park[\s\S]*title="Joined Acme as CTO in May\.[\s\S]*Source: https:\/\/example\.com\/leo"[^>]*>Left Example</, "a departure shows first, with its evidence");

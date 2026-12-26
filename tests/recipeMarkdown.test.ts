@@ -131,7 +131,7 @@ test("a deal's fields group into the page's sections, and a custom field lands i
     ["Overview", ["name", "companyId", "amount", "currency", "closeDate", "ownerId"]],
     ["Pipeline", ["stage", "lossReason", "probability", "forecastCategory", "nextStep", "isClosed", "isWon"]],
     ["Notes", ["description"]],
-    ["More", ["splitAllocations", "renewalDate"]],
+    ["More", ["splitAllocations", "lastContactedOn", "renewalDate"]],
     ["System", ["crmOwnerId", "createdAt", "updatedAt"]],
   ]);
 });

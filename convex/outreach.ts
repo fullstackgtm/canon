@@ -292,7 +292,7 @@ const byKey = <T,>(all: readonly T[], keys: (x: T) => readonly string[]) => {
 async function alike(ctx: ActionCtx, caller: ActionCaller, client: RecordClient, titles: readonly string[], owners: ReadonlySet<string> | null, reached: ReadonlySet<string>, now: number): Promise<{ people: RegisterListRow[]; through: ProjectedThrough[] }> {
   const orgId = caller.orgId as Id<"organizations">;
   if (!titles.length || ["title", "email"].some((f) => hiddenFields(caller.access, "contact").includes(f))) return { people: [], through: [] };
-  const shown = ["ownerId", "lifecycleStage"].filter((f) => !hiddenFields(caller.access, "contact").includes(f));
+  const shown = ["ownerId", "lifecycleStage", "lastContactedOn"].filter((f) => !hiddenFields(caller.access, "contact").includes(f));
   const filter: ListFilter[] = [{ field: "title", op: "in", value: titles.slice(0, TITLES) }, { field: "email", op: "notEmpty" }];
   const found = await asListError(() => client.listRegister(orgId, "contact", { fields: ["title", "email", ...shown], skipCount: true, filter, limit: LIST_LIMIT_MAX }));
   const theirs = found.rows.filter((r) => !reached.has(r.id) && (!owners || !text(r.values.ownerId) || owners.has(text(r.values.ownerId)!)));
@@ -300,7 +300,7 @@ async function alike(ctx: ActionCtx, caller: ActionCaller, client: RecordClient,
   const fresh = theirs.filter((r) => !companies || !atCustomer(r.values, companies.get(r.accountId ?? "")?.values)).slice(0, ALIKE_READ);
   if (!fresh.length) return { people: [], through: [found.projectedThrough] };
   const [history, ways] = await Promise.all([
-    contactHistory(ctx, caller, client, { dealIds: [], companyIds: [], contactIds: fresh.map((r) => r.id) }, now),
+    contactHistory(ctx, caller, client, { dealIds: [], companyIds: [], contactIds: fresh.map((r) => r.id), rows: fresh }, now),
     waysToWrite(ctx, orgId, fresh, true),
   ]);
   return {

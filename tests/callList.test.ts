@@ -65,8 +65,8 @@ const byDay = (day: unknown, f: { op: string; value?: unknown }) => (f.op === "e
   : day !== null && { gte: day! >= f.value!, lte: day! <= f.value!, lt: day! < f.value!, gt: day! > f.value! }[f.op]!);
 const equals = (value: unknown, f: { value?: unknown }) => value === f.value;
 const DEAL_FILTERS: Record<string, (value: unknown, f: { op: string; value?: unknown }) => boolean> = { closeDate: byDay, isWon: equals, isClosed: equals };
-async function load({ rules = [], doNotCall = [], alone = [], unsubscribed = [], agent = false, calls = [], meetings = [], tasks = [], putOff = [], plans = [], org = {}, role = "rep", deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, onLost = [], contacted = [], profiles = {}, dealt = {}, office = "+1 415 555 0100", customers = [], renews }: {
-  rules?: ObjectRule[]; doNotCall?: string[]; /** Who is not to be contacted at all. */ alone?: string[]; unsubscribed?: string[]; agent?: boolean; calls?: Values[]; meetings?: Values[]; tasks?: Values[]; putOff?: Values[]; plans?: Values[]; org?: Values; role?: "rep" | "manager"; deals?: Array<Values & { id: string }>; phone?: string; people?: number; onLost?: string[]; contacted?: string[]; /** What some people have besides a name. */ profiles?: Record<string, Values>; /** What members did in Home's other rows. */ dealt?: Record<string, Values[]>; office?: string; customers?: string[]; /** The day birch renews. */ renews?: string;
+async function load({ notedAt = 0, rules = [], doNotCall = [], alone = [], unsubscribed = [], agent = false, calls = [], meetings = [], tasks = [], putOff = [], plans = [], org = {}, role = "rep", deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, onLost = [], contacted = [], profiles = {}, dealt = {}, office = "+1 415 555 0100", customers = [], renews }: {
+  notedAt?: number; rules?: ObjectRule[]; doNotCall?: string[]; /** Who is not to be contacted at all. */ alone?: string[]; unsubscribed?: string[]; agent?: boolean; calls?: Values[]; meetings?: Values[]; tasks?: Values[]; putOff?: Values[]; plans?: Values[]; org?: Values; role?: "rep" | "manager"; deals?: Array<Values & { id: string }>; phone?: string; people?: number; onLost?: string[]; contacted?: string[]; /** What some people have besides a name. */ profiles?: Record<string, Values>; /** What members did in Home's other rows. */ dealt?: Record<string, Values[]>; office?: string; customers?: string[]; /** The day birch renews. */ renews?: string;
 } = {}) {
   const store = createMemoryRecordStore();
   await store.putAccounts("org", [["birch", "u"], ["talewood", "peer"]].map(([id, ownerId]) =>
@@ -124,7 +124,7 @@ async function load({ rules = [], doNotCall = [], alone = [], unsubscribed = [],
     if (name.endsWith("workspacePlan")) return M["dealQuarter.ts"].workspacePlan.handler({ db }, args);
     if (name.endsWith("modelFor")) return { policy: {}, disabledRules: [] };
     if (name.endsWith("forPeople")) return contacted.map((contactId) => ({ contactId, at: Date.now() - DAY, body: { type: "linkedin", event: { kind: "sent" } } }));
-    return name.endsWith("noteTimes") ? {} : null;
+    return name.endsWith("noteTimes") ? Object.fromEntries((args as { streamIds: string[] }).streamIds.map((id) => [id, notedAt ? { nextStep: notedAt } : {}])) : null;
   };
   return { M, runQuery, db };
 }
@@ -210,6 +210,32 @@ test("a buyer the caller dealt with in another row is off the calls, and one a c
 test("a call nobody answered is not a contact", async () => {
   const reason = async (outcome: string) => (await home({ calls: [{ dealId: "big", callAt: Date.now(), outcome }] })).rows.find((r) => r.id === "big")!.reason;
   assert.deepEqual([await reason("no_answer"), await reason("left_voicemail"), await reason("scheduled"), await reason("connected")], ["value", "value", "value", "handled"]);
+});
+
+test("the day a sheet says someone was last contacted counts as contact, on the deal and on the person", async () => {
+  const day = (ago: number) => new Date(Date.now() - ago * DAY).toISOString().slice(0, 10);
+  const deals = ["yesterday", "month", "never", "typo"].map((id) => ({ id, companyId: "talewood", amount: 100, lastContactedOn: { yesterday: day(1), month: day(30), never: undefined, typo: day(-40) }[id] }));
+  const onDeals = await home({ deals });
+  assert.deepEqual(onDeals.rows.map((r) => [r.id, r.reason, r.lastContact !== null]), [["never", "value", false], ["typo", "value", false], ["month", "value", true], ["yesterday", "handled", true]]);
+  const phone = "+1 415 555 0177";
+  const people = { deals: [], people: 3, profiles: { p27: { phone, lastContactedOn: day(1) }, p28: { phone, lastContactedOn: day(30) }, p29: { lastContactedOn: day(3) } } };
+  assert.deepEqual((await home(people)).rows.map((r) => [r.id, r.reason]), [["p28", "value"], ["p29", "value"], ["p27", "handled"]]);
+  // A later call says more than the sheet, and a deal is as recent as its person.
+  const called = await home({ ...people, calls: [{ contactId: "p28", callAt: Date.now() - 1000, outcome: "connected" }] });
+  assert.deepEqual(called.rows.map((r) => r.id), ["p29", "p27", "p28"]);
+  assert.equal((await home({ profiles: { p29: { lastContactedOn: day(1) } } })).rows.find((r) => r.id === "small")!.reason, "handled");
+  // Of the same day, a call Canon knows the time of says more than the day alone.
+  const both = await home({ deals: [{ id: "small", companyId: "birch", amount: 100, lastContactedOn: day(0) }], calls: [{ dealId: "small", callAt: Date.parse(`${day(0)}T00:00:00Z`), outcome: "connected" }] });
+  assert.equal((both.rows[0]!.lastContact as unknown as { channel: string }).channel, "call");
+  // A small deal whose newer note asks for a call is found behind more deals than one read takes.
+  const many = Array.from({ length: 40 }, (_, i) => ({ id: `d${i}`, companyId: "talewood", amount: 1000 + i }));
+  const asks = await home({ notedAt: Date.now() - 1000, deals: [...many, { id: "asks", companyId: "talewood", amount: 1, nextStep: "Wants a call back", lastContactedOn: day(1) }] });
+  assert.deepEqual([asks.rows[0]!.id, asks.rows[0]!.reason], ["asks", "asked"]);
+  // Someone the sheet says was contacted is no stranger to write to first.
+  assert.equal((await home({ deals: [], people: 1, phone: "", profiles: { p29: { email: "grace@buyer.example", lastContactedOn: day(30) } } })).writeTo, undefined);
+  // A note written that same day still asks.
+  const note = { text: "Wants a call back", at: Date.parse(`${day(0)}T01:00:00Z`) };
+  assert.equal(rankCalls([deal("noted", { notes: [note], lastContactAt: Date.parse(`${day(0)}T10:00:00Z`), lastContactDay: true })], day(0), Date.parse(`${day(0)}T11:00:00Z`))[0]!.reason, "asked");
 });
 
 test("a planned meeting is not contact until someone says it happened, and one ahead takes the buyer off the calls", async () => {
