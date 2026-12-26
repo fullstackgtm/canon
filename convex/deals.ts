@@ -33,7 +33,7 @@ import { currentPeriod } from "./targets";
 import { moneyIn, planDealCreate, withStageOutcome } from "./lib/pipelines";
 import { syncedPipeline, workspaceCurrency } from "./lib/workspaceCurrency";
 import { currencyCode } from "../modules/kernel/text";
-import { closeDeal, type Closing } from "./lib/dealClosing";
+import { closeDeal, heldOf, type Closing } from "./lib/dealClosing";
 import { localTime, zoneOf } from "./lib/timeZone";
 import type { AutomationMark } from "./lib/automations";
 import type { DealValues } from "./lib/canon/dealLedger";
@@ -703,7 +703,7 @@ async function stampDealEdit(ctx: MutationCtx, deal: Doc<"deals">, out: Awaited<
   // closedAt follows the closed state the ledger resolved, which a lower-ranked source (an import) may not have changed.
   const after = await ctx.db.get(deal._id);
   const now = Date.now(), closedAt = after?.isClosed ? (deal.isClosed ? undefined : closedOn) ?? after.closedAt ?? now : undefined;
-  const asked = closing && { ...closing, at: now, ...(out.result.status === "applied" ? { version: out.result.version } : {}) };
+  const asked = closing && { ...closing, ...(after ? { to: heldOf(after) } : {}), at: now, ...(out.result.status === "applied" ? { version: out.result.version } : {}) };
   await ctx.db.patch(deal._id, { updatedAt: now, closedAt, ...(closing !== undefined ? { closing: asked ?? undefined } : {}) });
 }
 

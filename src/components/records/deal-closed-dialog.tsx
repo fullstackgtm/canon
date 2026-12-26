@@ -10,24 +10,23 @@ import { contractEnd, later, saidFrom } from "../../../convex/lib/renewals";
 import { COME_BACK, saveCompany } from "@/components/crm/renewals";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
-import { TASKS_CHANGED } from "@/components/tasks/due-count";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { SelectField } from "@/components/ui/select";
 import { formatExactDealAmount } from "@/lib/deal-money";
 import { isDone } from "@/lib/my-tasks";
 import { viewerToast } from "@/lib/viewer-toast";
-import type { ViewerClient, ViewerSession } from "@/lib/viewer-session";
+import type { ViewerClient } from "@/lib/viewer-session";
 import { getErrorMessage } from "@/lib/utils";
-import type { Save } from "./board-move";
+import { announceClosing, changedSince, undoClosing } from "./deal-closed";
 import { FieldInput, type CellValue, type FieldDescription } from "./fields";
 import { readRegisterRow } from "./list-operations";
-import { announceRecordsSaved, dispatchSaveEvent } from "./record-context";
+import { announceRecordsSaved } from "./record-context";
 
 export type ClosedDeal = NonNullable<FunctionReturnType<typeof api.dealClosing.asked>>;
 type Item = FunctionArgs<typeof api.dealClosing.finish>["items"][number];
 type OpenItem = Item & { name: string; when: string | null; ownerId: string | null };
-type Done = FunctionArgs<typeof api.dealClosing.undo>["done"];
+type Done = NonNullable<FunctionReturnType<typeof api.dealClosing.finish>>["done"];
 
 const OWN_WORDS = "own";
 const input = "h-9 w-full border border-border bg-background px-2 text-sm";
@@ -41,29 +40,10 @@ async function openItems(client: ViewerClient, streamId: string): Promise<OpenIt
   return activities.flatMap((a): OpenItem[] => {
     if ((a.kind !== "task" && a.kind !== "meeting") || a.version === undefined) return [];
     const common = { id: a.id as Id<"canonEntities">, version: a.version, ownerId: a.ownerId };
-    if (a.kind === "task") return isDone(a.status) ? [] : [{ ...common, object: "task", was: a.status, name: a.subject, when: a.dueDate && `due ${showDay(a.dueDate)}` }];
+    if (a.kind === "task") return isDone(a.status) ? [] : [{ ...common, object: "task", name: a.subject, when: a.dueDate && `due ${showDay(a.dueDate)}` }];
     return a.startAt > now && (a.outcome ?? "scheduled") === "scheduled"
-      ? [{ ...common, object: "meeting", was: a.outcome ?? null, name: a.title, when: new Date(a.startAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) }] : [];
+      ? [{ ...common, object: "meeting", name: a.title, when: new Date(a.startAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) }] : [];
   });
-}
-
-function announce(session: ViewerSession, saves: Save[]) {
-  if (!saves.length) return;
-  announceRecordsSaved(session, saves, ["deal", "task", "meeting"]);
-  dispatchSaveEvent(session, new CustomEvent(TASKS_CHANGED, { detail: saves.at(-1) }));
-}
-
-const changedSince = (deal: ClosedDeal) => `${deal.name} has changed since. Open it to see how it stands.`;
-const mayUndo = ({ may, from }: ClosedDeal) => Boolean((may.stage && from.stage) || (may.forecastCategory && from.forecastCategory));
-
-/** Put the deal back as it was before it closed, and what the step did with it. `nameOf`: a task or meeting it left as it is. */
-function undo(session: ViewerSession, streamId: Id<"canonEntities">, deal: ClosedDeal, done: Done, nameOf: (id: string) => string) {
-  void session.run((client) => client.mutation(api.dealClosing.undo, { streamId, closing: deal.closing, done }), (out) => {
-    announce(session, out?.saves ?? []);
-    if (!out) void viewerToast(session).error(changedSince(deal));
-    else if (out.left.length) void viewerToast(session).error(`${deal.name} is back as it was, but not ${out.left.map(nameOf).join(", ")}: changed since.`);
-    else void viewerToast(session).success(`${deal.name} is back as it was`);
-  }, (cause) => { void viewerToast(session).error(getErrorMessage(cause)); });
 }
 
 function Row({ label, hint, children }: { label: string; hint?: string | null; children: ReactNode }) {
@@ -164,13 +144,12 @@ export function DealClosedDialog({ streamId, deal, onClose }: { streamId: Id<"ca
     void viewerToast(session).success(`${deal.name} is ${deal.won ? "won" : "lost"}${money ? `: ${money}` : ""}`, {
       ...(done.task || comesUpOn ? { description: [done.task && `${nextStep} is on your tasks for ${showDay(nextOn)}.`, comesUpOn && `${company!.name} comes up again ${showDay(comesUpOn)}.`].filter(Boolean).join(" ") } : {}),
       duration: 12_000,
-      ...(mayUndo(deal) ? { action: { label: "Undo", onClick: () => undo(session, streamId, deal, done, nameOf) } } : {}),
+      ...(deal.mayUndo ? { action: { label: "Undo", onClick: undo } } : {}),
     });
   }
-  const nameOf = (id: string) => items.find((i) => i.id === id)?.name ?? "the follow-up task";
-  const nothing: Done = { version: deal.version, amount: false, items: [], task: null };
+  const undo = () => undoClosing(session, { streamId, name: deal.name, closing: deal.closing });
   // Once told the deal has moved on, leaving says nothing more about how it closed.
-  const skip = () => (problem === changedSince(deal) ? onClose() : close(nothing));
+  const skip = () => (problem === changedSince(deal.name) ? onClose() : close({ amount: false, task: false }));
 
   async function save() {
     if (saving) return;
@@ -184,7 +163,7 @@ export function DealClosedDialog({ streamId, deal, onClose }: { streamId: Id<"ca
         ...(deal.won && may.amount && amount !== deal.amount ? { amount: amount as number | null } : {}),
         ...(!deal.won && may.lossReason && lossReason !== deal.lossReason ? { lossReason } : {}),
       },
-      items: items.filter((i) => finish.has(i.id)).map(({ object, id, version, was }) => ({ object, id, version, was })),
+      items: items.filter((i) => finish.has(i.id)).map(({ object, id, version }) => ({ object, id, version })),
       ...(nextOn ? { next: { subject: nextStep, dueDate: nextOn } } : {}),
       ...(comesUpOn ? { comesUpOn } : {}),
     };
@@ -192,8 +171,8 @@ export function DealClosedDialog({ streamId, deal, onClose }: { streamId: Id<"ca
     if (sent.current.body !== body) sent.current = { body, key: crypto.randomUUID() };
     await session.run((client) => client.mutation(api.dealClosing.finish, { ...args, key: sent.current.key }), (out) => {
       setSaving(false);
-      if (!out) { setProblem(changedSince(deal)); return; }
-      announce(session, out.saves);
+      if (!out) { setProblem(changedSince(deal.name)); return; }
+      announceClosing(session, out.saves);
       close(out.done);
     }, (cause) => {
       setSaving(false);
@@ -275,7 +254,7 @@ export function DealClosedDialog({ streamId, deal, onClose }: { streamId: Id<"ca
           )}
           {problem && <p role="alert" className="text-sm text-destructive">{problem}</p>}
           <DialogFooter className="flex-row items-center justify-end">
-            {mayUndo(deal) && <Button type="button" variant="ghost" className="mr-auto" disabled={saving} onClick={() => { onClose(); undo(session, streamId, deal, nothing, nameOf); }}>Undo</Button>}
+            {deal.mayUndo && <Button type="button" variant="ghost" className="mr-auto" disabled={saving} onClick={() => { onClose(); undo(); }}>Undo</Button>}
             <Button type="button" variant="outline" disabled={saving} onClick={skip}>Skip</Button>
             <Button type="submit" disabled={saving}>{saving ? "Saving…" : "Save"}</Button>
           </DialogFooter>

@@ -102,8 +102,8 @@ export const IMPORT_TABLES: Readonly<Record<string, ImportSpec>> = {
   dealPipelines: { kind: "rows", replace: true },
   dataModelChanges: { kind: "rows", dependsOn: ["users"] },
   objectDefs: { kind: "rows", replace: true },
-  // A deal's company can be a register id derived from its stream (acc_s_), which exists once the streams are in.
-  deals: { kind: "rows", dependsOn: ["users", "pipelineStageConfigs", "dealPipelines"], defer: { fields: ["companyId"], after: "canonEntities" } },
+  // A deal's company can be a register id derived from its stream (acc_s_), which exists once the streams are in. What closing it did names tasks and meetings by theirs.
+  deals: { kind: "rows", dependsOn: ["users", "pipelineStageConfigs", "dealPipelines"], defer: { fields: ["companyId", "closing"], after: "canonEntities" } },
   // A deal's stream names its deals row in projectionId.
   canonEntities: { kind: "rows", dependsOn: ["deals", "objectDefs"] },
   // A register account names the ICPs it passes (icpIds).

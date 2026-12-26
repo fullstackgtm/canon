@@ -259,7 +259,7 @@ test("what a person says of a closed deal is saved whole, never over a newer cha
   const deal = db.rows("deals")[0]!;
   const streamId = db.rows("canonEntities")[0]!._id;
   const task = await write!.handler(ctx, { object: "task", values: { subject: "Chase them", status: "not_started" } });
-  const item = () => ({ object: "task", id: task.streamId, version: row(task.streamId).version, was: "not_started" });
+  const item = () => ({ object: "task", id: task.streamId, version: row(task.streamId).version });
   const lose = async () => {
     await write!.handler(ctx, { object: "deal", streamId, values: { stage: "closed_lost" } });
     const { closing, closeDate, amount, lossReason } = await asked!.handler(ctx, { streamId });
@@ -276,10 +276,10 @@ test("what a person says of a closed deal is saved whole, never over a newer cha
 
   // A teammate reopens the task: the undo puts the deal back and leaves theirs alone.
   await write!.handler(ctx, { object: "task", streamId: task.streamId, values: { status: "in_progress" } });
-  const undone = await undo!.handler(ctx, { streamId, closing: seen.closing, done: saved.done });
-  assert.deepEqual([...undone.left], [task.streamId]);
+  const undone = await undo!.handler(ctx, { streamId, closing: seen.closing });
+  assert.deepEqual(structuredClone(undone.left), [{ object: "task", why: "changed", id: task.streamId, name: "Chase them" }]);
   assert.deepEqual([deal.stage, deal.closeDate, deal.lossReason ?? null], ["proposal", "2099-05-20", null]);
-  assert.equal(await undo!.handler(ctx, { streamId, closing: seen.closing, done: saved.done }), null, "once");
+  assert.equal(await undo!.handler(ctx, { streamId, closing: seen.closing }), null, "once");
 
   // A task changed while the step was open refuses the save.
   const again = await lose(), stale = item();
@@ -292,10 +292,50 @@ test("what a person says of a closed deal is saved whole, never over a newer cha
   const won = await asked!.handler(ctx, { streamId });
   const back = { streamId, key: "k4", seen: { closing: won.closing, closeDate: won.closeDate, amount: won.amount, lossReason: won.lossReason }, values: {}, items: [], comesUpOn: "2099-06-01" };
   user.role = "viewer";
-  await assert.rejects(finish!.handler(ctx, back));
+  // What it keeps on the deal is what anyone's undo goes by.
+  await assert.rejects(finish!.handler(ctx, { ...back, comesUpOn: undefined }), /can't edit this deal/);
   user.role = "admin";
-  const kept = await finish!.handler(ctx, back);
+  await finish!.handler(ctx, back);
   assert.equal(deal.comesUpOn, "2099-06-01");
-  await undo!.handler(ctx, { streamId, closing: won.closing, done: kept.done });
+  await undo!.handler(ctx, { streamId, closing: won.closing });
   assert.deepEqual([deal.isWon, deal.comesUpOn], [false, undefined]);
+
+  // Any later Undo needs only the deal and its close. A role that can't delete tasks leaves the one the step added; an edit of something else is no reason to refuse.
+  const last = await lose();
+  await finish!.handler(ctx, { streamId, key: "k5", seen: last, values: {}, items: [item()], next: { subject: "Once more", dueDate: "2099-01-01" } });
+  await write!.handler(ctx, { object: "deal", streamId, values: { nextStep: "Ask for the logo back" } });
+  const rules = await db.insert("rolePermissions", { orgId: "org", role: "manager", rules: [{ object: "task", delete: false }] });
+  user.role = "manager";
+  const partly = await undo!.handler(ctx, { streamId, closing: last.closing });
+  assert.deepEqual(structuredClone(partly.left).map((l: { why: string; name: string }) => `${l.why}: ${l.name}`), ["role: Once more"]);
+  assert.deepEqual([deal.stage, deal.nextStep, (row(task.streamId).values as { status: string }).status], ["proposal", "Ask for the logo back", "in_progress"]);
+  await db.delete(rules);
+  user.role = "admin";
+
+  // Someone changed the forecast since: theirs stands, and nothing is undone.
+  const moved = await lose();
+  await write!.handler(ctx, { object: "deal", streamId, values: { probability: 0.2 } });
+  assert.equal(await undo!.handler(ctx, { streamId, closing: moved.closing }), null);
+  // Nor when the step only repeats what someone else had set.
+  await write!.handler(ctx, { object: "deal", streamId, values: { stage: "proposal" } });
+  const echoed = await lose();
+  await write!.handler(ctx, { object: "deal", streamId, values: { closeDate: "2026-12-01" } });
+  await finish!.handler(ctx, { streamId, key: "k6", seen: { ...echoed, closeDate: "2026-12-01" }, values: { closeDate: "2026-12-01", amount: 100 }, items: [] });
+  assert.equal(await undo!.handler(ctx, { streamId, closing: echoed.closing }), null);
+  assert.equal(deal.stage, "closed_lost");
+
+  // One closed before the deal kept what its close left, and edited elsewhere before its step was saved.
+  await write!.handler(ctx, { object: "deal", streamId, values: { stage: "proposal" } });
+  const early = await lose();
+  delete (deal.closing as { to?: unknown }).to;
+  await write!.handler(ctx, { object: "deal", streamId, values: { nextStep: "Call back" } });
+  await finish!.handler(ctx, { streamId, key: "k7", seen: early, values: { lossReason: "Price" }, items: [] });
+  await undo!.handler(ctx, { streamId, closing: early.closing });
+  assert.deepEqual([deal.stage, deal.nextStep], ["proposal", "Call back"]);
+
+  // A deal that had no stage has none again.
+  await write!.handler(ctx, { object: "deal", streamId, values: { stage: null, forecastCategory: "commit", probability: null } });
+  const blank = await lose();
+  await undo!.handler(ctx, { streamId, closing: blank.closing });
+  assert.deepEqual([deal.stage ?? null, deal.forecastCategory, deal.probability ?? null, deal.isClosed], [null, "commit", null, false]);
 });

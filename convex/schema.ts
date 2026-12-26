@@ -66,6 +66,12 @@ const moduleSlots = v.record(v.string(), v.record(v.string(), v.number()));
 
 const emailPosition = { cursor: v.optional(v.string()), after: v.optional(v.object({ fit: v.number(), id: v.string() })) };
 
+/** What closing a deal changes on it (lib/dealClosing.ts CLOSING_FIELDS). */
+const dealClosingFields = v.object({
+  stage: v.optional(v.string()), forecastCategory: v.optional(v.string()), probability: v.optional(v.number()),
+  amount: v.optional(v.number()), closeDate: v.optional(v.string()), lossReason: v.optional(v.string()),
+});
+
 export default defineSchema({
   // ── Identity & Multi-Tenancy ─────────────────────────────────
 
@@ -2153,10 +2159,15 @@ export default defineSchema({
     // What the last edit in Canon that closed the deal changed (lib/dealClosing.ts), to ask about it once and to undo it.
     closing: v.optional(v.object({
       at: v.optional(v.number()), version: v.optional(v.number()), openCloseDate: v.optional(v.string()),
-      from: v.object({
-        stage: v.optional(v.string()), forecastCategory: v.optional(v.string()), probability: v.optional(v.number()),
-        amount: v.optional(v.number()), closeDate: v.optional(v.string()), lossReason: v.optional(v.string()),
-      }),
+      from: dealClosingFields,
+      // The deal as that save and the step after it left it. Absent on a deal closed before this field.
+      to: v.optional(dealClosingFields),
+      // What the step did (dealClosing.finish), with each record's version after it: tasks and meetings finished, tasks added, and whether it set the amount.
+      done: v.optional(v.object({
+        amount: v.boolean(),
+        items: v.array(v.object({ object: v.union(v.literal("task"), v.literal("meeting")), id: v.id("canonEntities"), version: v.number(), was: v.union(v.string(), v.null()) })),
+        tasks: v.array(v.object({ id: v.id("canonEntities"), version: v.number() })),
+      })),
     })),
     // When its company comes up again, as said in the step after this win, and when that was said. It counts only while the deal is won (lib/renewals.ts).
     comesUpOn: v.optional(v.string()),

@@ -5,13 +5,19 @@
  */
 import type { FactValue } from "./canon/policy";
 
-/** What an undo puts back: the fields a closing edit changes, itself or through its stage. */
+/** What an undo puts back: the fields a closing edit changes, itself or through its stage (`amount` only once the step after it set one). */
 export const CLOSING_FIELDS = ["stage", "forecastCategory", "probability", "amount", "closeDate", "lossReason"] as const;
 type Held = { stage?: string; forecastCategory?: string; probability?: number; amount?: number; closeDate?: string; lossReason?: string };
-/** `from`: the deal as the edit found it. `openCloseDate`: the day it was expected to close while it was open. `at` and `version`: the save that closed it. */
-export type Closing = { at?: number; version?: number; openCloseDate?: string; from: Held };
+/**
+ * `from`: the deal as the edit found it. `openCloseDate`: the day it was expected to close while it was open. `at` and
+ * `version`: the save that closed it. `to`: the deal as that save, and the step after it, left it.
+ */
+export type Closing = { at?: number; version?: number; openCloseDate?: string; from: Held; to?: Held };
 type ClosableDeal = Held & { closeDate: string; isClosed: boolean; isWon: boolean; closing?: Closing };
 type Values = Record<string, FactValue>;
+
+/** A deal's closing fields, without those it has no value for. */
+export const heldOf = (deal: Held): Held => Object.fromEntries(CLOSING_FIELDS.flatMap((f) => (deal[f] === undefined ? [] : [[f, deal[f]]])));
 
 const outcomeOf = (d: { isClosed: unknown; isWon: unknown }) => (d.isClosed ? (d.isWon ? "won" : "lost") : "open");
 const categoryOutcome = (category: string | undefined) => (category === "closed_won" ? "won" : category === "closed_lost" ? "lost" : "open");
@@ -32,7 +38,7 @@ export function closeDeal(deal: ClosableDeal, edit: Values, outcome: Values, tod
   if (now === was) return { values: outcome };
   const values = { ...outcome };
   const before = deal.closing?.from;
-  if (before && (edit.stage ?? deal.stage) === before.stage && categoryOutcome(before.forecastCategory) === now) {
+  if (before && ("stage" in edit ? edit.stage ?? undefined : deal.stage) === before.stage && categoryOutcome(before.forecastCategory) === now) {
     for (const f of ["forecastCategory", "probability", "lossReason"] as const) if (before[f] !== undefined && !(f in edit)) values[f] = before[f];
   }
   if (now !== "lost" && (deal.lossReason || values.lossReason)) values.lossReason = null;
@@ -46,7 +52,7 @@ export function closeDeal(deal: ClosableDeal, edit: Values, outcome: Values, tod
     values,
     closing: {
       ...(openCloseDate ? { openCloseDate } : {}),
-      from: Object.fromEntries(CLOSING_FIELDS.flatMap((f) => (deal[f] === undefined ? [] : [[f, deal[f]]]))),
+      from: heldOf(deal),
     },
   };
 }

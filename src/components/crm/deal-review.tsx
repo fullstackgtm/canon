@@ -11,6 +11,7 @@ import { stageUndo, type ReviewReason } from "../../../convex/lib/dealReview";
 import { stageOf, stageOutcome } from "../../../convex/lib/pipelines";
 import { LoadingRows } from "@/components/dashboard";
 import { useObjectLabels } from "@/components/records/object-labels";
+import { undoClosing } from "@/components/records/deal-closed";
 import { announceDealStage, announceRecordsSaved, RecordLink } from "@/components/records/record-context";
 import { useProjectedRead, useReadAgain } from "@/components/records/use-projected-read";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
@@ -130,11 +131,12 @@ export function DealReviewList() {
   }
   const versionOf = (row: ReviewRow) => Math.max(row.version, versions.get(row.id) ?? 0);
   const change = (row: ReviewRow, values: Edit, before: Edit | null, settles: readonly ReviewReason[], what: string, closed = false) => edit(row, versionOf(row), values, (version) =>
-    settle(row, settles, what, before ? { undo: () => (closed ? reopen(row, version, before) : edit(row, version, before, () => forget(row.id))) } : {}));
-  /** A deal closed here was asked about (deal-closed.tsx), which may have saved it again: only another close or a reopening stands in the way. */
-  const reopen = (row: ReviewRow, version: number, before: Edit) => void run((client) => client.query(api.dealClosing.asked, { streamId: row.id }), (now) => {
-    edit(row, now?.closing === version ? now.version : version, before, () => forget(row.id));
-  });
+    settle(row, settles, what, before ? { undo: () => (closed ? reopen(row, version) : edit(row, version, before, () => forget(row.id))) } : {}));
+  /** `closing`: the version that closed it here. */
+  const reopen = (row: ReviewRow, closing: number) => undoClosing(session, { streamId: row.id, name: row.name, closing }, { run, onUndone: (version) => {
+    setVersions((was) => new Map(was).set(row.id, version));
+    forget(row.id);
+  } });
   const forget = (id: string) => { setSettled((was) => was.filter((s) => s.id !== id)); setSaid("Undone."); focus.current = id; };
   const stillFine = (row: ReviewRow) => void run((client) => client.mutation(api.dealReview.putOff, { id: row.id, today }), ({ until }) => {
     settle(row, reasonsOf(row), `Still fine until ${dayOf(until)}`, {
