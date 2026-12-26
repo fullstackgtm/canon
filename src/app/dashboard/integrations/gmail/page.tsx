@@ -18,14 +18,14 @@ export default function GmailIntegrationPage() {
     <IntegrationPage integration="gmail">
       {linked && mine && !reading && (
         <p role="status" className="mb-4 flex items-center gap-2 border border-border bg-muted/30 px-4 py-3 text-sm">
-          {mine.accounts.length ? "Mailbox linked. Turn on Read my messages below to get companies, people and deals out of it."
+          {mine.accounts.length ? "Mailbox linked. Turn on Read my messages below to see who you write back and forth with, and pick who you sell to."
             : <><Loader2 className="size-4 shrink-0 animate-spin" /> Waiting for Google or Microsoft to confirm your mailbox. It shows here by itself.</>}
         </p>
       )}
       <Panel title="Linked accounts">
         <GmailControls why={why} />
       </Panel>
-      {mine && mine.accounts.length > 0 && <ReadingResults />}
+      {mine && mine.accounts.length > 0 && <ReadingResults channel="email" />}
       {mine?.accounts.map((account) => (
         <ReadMyMessages key={account._id} accountId={account._id} intake={account.intake} channel="email" subject={account.address} />
       ))}

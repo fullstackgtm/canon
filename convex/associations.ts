@@ -331,6 +331,19 @@ export async function peopleByEmail(client: RecordClient, orgId: string, emails:
   return out;
 }
 
+/** Addresses or domains one read of `knownTo` asks about. */
+const ASKED_AT_ONCE = 50;
+/** Which of these addresses and company domains the client sees in Canon, in lower case: what is known is not suggested. */
+export async function knownTo(client: RecordClient, orgId: string, emails: readonly string[], domains: readonly string[]): Promise<{ emails: Set<string>; domains: Set<string> }> {
+  const known = { emails: new Set<string>(), domains: new Set<string>() };
+  for (const asked of chunk([...new Set(emails)], ASKED_AT_ONCE)) for (const email of (await peopleByEmail(client, orgId, asked)).keys()) known.emails.add(email);
+  for (const asked of chunk([...new Set(domains)], ASKED_AT_ONCE)) {
+    const { rows } = await client.listRegister(orgId, "account", { filter: [{ field: "domain", op: "in", value: asked }], limit: asked.length * 2 });
+    for (const { values: { domain } } of rows) if (typeof domain === "string") known.domains.add(domain.trim().toLowerCase());
+  }
+  return known;
+}
+
 /** A company and its family's live rows, in one list. The family is capped as rowsById caps it, apart from the company itself. */
 async function companyAndFamily(client: RecordClient, orgId: string, id: string, family: readonly string[]): Promise<Map<string, RegisterListRow>> {
   const ids = [...new Set([id, ...[...new Set(family)].slice(0, EDGES_PER_RECORD_MAX)])];

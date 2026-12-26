@@ -10,7 +10,7 @@
 import { FREE_EMAIL_DOMAINS } from "../../../engine/src/freeEmailDomains.ts";
 import { domainOfEmail } from "../calls/granola.ts";
 import { isOurSide, type Team } from "../calls/suggestions.ts";
-import { autoReplyOf, isAutomated, stripQuoted } from "../email/replies.ts";
+import { autoReplyOf, isAutomated, sentByMachine, stripQuoted } from "../email/replies.ts";
 import { bareMessageId, headerIds } from "../email/messageIds.ts";
 import { mailHeadersOf, mailPersonOf as personOf, plainOf, type MailPerson } from "../linkedin/inbound.ts";
 import { timeOf } from "../linkedin/unipile.ts";
@@ -99,7 +99,8 @@ export function intakeMailOf(raw: unknown, inbox: string): IntakeMail | null {
     subject: (str(r.subject) ?? "").slice(0, 300),
     text: stripQuoted(mailTextOf(r)),
     viaCanon: str(r.origin) === "unipile",
-    automated: isAutomated(headers, from.email),
+    // The owner's own mail may carry a list header, as a sequence's does; an out-of-office answer is nobody writing.
+    automated: out ? sentByMachine(headers) : isAutomated(headers, from.email),
   };
 }
 
@@ -116,7 +117,7 @@ export function mailVerdict(mail: IntakeMail, inbox: string, team: Team): MailVe
   const outside = (p: MailPerson) => p.email !== me && !isOurSide(team, p.email);
   const people = [mail.from, ...mail.recipients].filter(outside);
   if (!people.length) return { keep: false, reason: "team" };
-  if (mail.direction === "in" && mail.automated) return { keep: false, reason: "automated" };
+  if (mail.automated) return { keep: false, reason: "automated" };
   if (people.length > BULK_RECIPIENTS) return { keep: false, reason: "bulk" };
   const first = people[0];
   const domain = domainOfEmail(first.email);

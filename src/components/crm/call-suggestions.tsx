@@ -57,6 +57,10 @@ function changeOf({ values }: Group["suggestions"][number]): { field: string; va
   return { field: "Job title", value: values.title ?? "" };
 }
 
+/** When a listed person and the team last spoke, and whose turn that leaves. */
+const lastSpoke = ({ at, by }: NonNullable<Group["suggestions"][number]["spoke"]>) =>
+  `Last spoke ${new Date(at).toLocaleDateString(undefined, { dateStyle: "medium" })}. ${{ them: "They wrote last", you: "You wrote last", team: "Your team wrote last" }[by]}.`;
+
 type DealEdit = { name: string; amount: string; close: string };
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
@@ -315,7 +319,7 @@ export function CallSuggestions({ kind: initialKind, className, defaultOpen = fa
             </button>
           </div>
           {page.length ? page.map(({ group: g, displayed }) => (
-            <MeetingSuggestions key={g.key} group={g} displayed={displayed} canCreateDeals={canCreateDeals} busy={Boolean(busy)} picked={picked} toggle={toggle}
+            <MeetingSuggestions key={g.key} group={g} displayed={displayed} canCreateDeals={canCreateDeals} canResearch={data.canResearch} busy={Boolean(busy)} picked={picked} toggle={toggle}
               toggleGroup={() => toggleGroup(displayed)}
               websites={websites} setWebsite={(id, d) => setWebsites((w) => ({ ...w, [id]: d }))}
               deal={dealEdit(g)} setDeal={(d) => setDeals((all) => ({ ...all, [g.key]: d }))}
@@ -334,8 +338,8 @@ export function CallSuggestions({ kind: initialKind, className, defaultOpen = fa
 
 const SOURCE_LABEL: Record<Source, string> = { email: "Email", linkedin: "LinkedIn", call: "Call", calendar: "Calendar", deal: "Deal" };
 
-function MeetingSuggestions({ group, displayed, canCreateDeals, busy, picked, toggle, toggleGroup, websites, setWebsite, deal, setDeal, onFound }: {
-  group: Group; displayed: Group["suggestions"]; canCreateDeals: boolean; busy: boolean; picked: Set<string>;
+function MeetingSuggestions({ group, displayed, canCreateDeals, canResearch, busy, picked, toggle, toggleGroup, websites, setWebsite, deal, setDeal, onFound }: {
+  group: Group; displayed: Group["suggestions"]; canCreateDeals: boolean; canResearch: boolean; busy: boolean; picked: Set<string>;
   toggle: (id: string) => void; toggleGroup: () => void;
   websites: Record<string, string>; setWebsite: (id: string, domain: string) => void;
   deal: DealEdit; setDeal: (d: DealEdit) => void; onFound: (id: string) => void;
@@ -346,6 +350,7 @@ function MeetingSuggestions({ group, displayed, canCreateDeals, busy, picked, to
   // Only rows on screen: "select all" never picks recommendations hidden behind "Show more".
   const groupSize = displayed.length;
   const pickedCount = displayed.filter((s) => picked.has(s.id)).length;
+  const within = group.dealStreamId ? "within deal" : "here";
   const thread = group.dealStreamId
     ? <Link href={recordHref("deal", group.dealStreamId)} className="text-xs text-primary hover:underline">Open deal</Link>
     : group.conversationId
@@ -360,12 +365,12 @@ function MeetingSuggestions({ group, displayed, canCreateDeals, busy, picked, to
         </p>
         <span className="flex shrink-0 items-baseline gap-2 text-xs text-muted-foreground">{thread}{day(group.at)}</span>
       </div>
-      {group.dealStreamId && groupSize > 1 && (
+      {(group.dealStreamId || displayed.some((s) => s.spoke)) && groupSize > 1 && (
         <label className="mt-2 flex items-center gap-2 text-sm">
-          <input type="checkbox" aria-label={`Select all within deal (${groupSize}): ${group.title}`}
+          <input type="checkbox" aria-label={`Select all ${within} (${groupSize}): ${group.title}`}
             checked={pickedCount === groupSize} disabled={busy} onChange={toggleGroup}
             ref={(input) => { if (input) input.indeterminate = pickedCount > 0 && pickedCount < groupSize; }} />
-          Select all within deal ({groupSize})
+          Select all {within} ({groupSize})
         </label>
       )}
       <ul className="mt-2 space-y-2 text-sm">
@@ -410,10 +415,11 @@ function MeetingSuggestions({ group, displayed, canCreateDeals, busy, picked, to
                     {" "}<span className="text-muted-foreground">· {s.values.email ?? (group.source === "linkedin" ? "on LinkedIn" : "named in the conversation")}</span>
                     {safeHttpUrl(s.values.linkedinUrl) && <> · <SafeExternalLink href={s.values.linkedinUrl} className="underline underline-offset-2">LinkedIn</SafeExternalLink></>}
                   </p>
+                  {s.spoke && <p className="mt-0.5 text-xs text-muted-foreground">{lastSpoke(s.spoke)}</p>}
                   {!s.values.email && s.research?.status === "not_found" && (
                     <p className="mt-1 text-xs text-muted-foreground">Only the name the conversation used: public sources didn&apos;t confirm their full name. Check before adding.</p>
                   )}
-                  {!s.values.domain && !s.values.email && !group.hasCompany && !(group.callId && s.values.companyName && group.suggestions.some((x) => x.kind === "account" && picked.has(x.id))) && (
+                  {!s.values.domain && (!s.values.email || s.spoke) && !group.hasCompany && !(group.callId && s.values.companyName && group.suggestions.some((x) => x.kind === "account" && picked.has(x.id))) && (
                     <label className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                       No company yet. Their company&apos;s website:
                       <input aria-label={`${s.values.name} company website`} placeholder="acme.com" value={websites[s.id] ?? ""} disabled={busy}
@@ -421,8 +427,8 @@ function MeetingSuggestions({ group, displayed, canCreateDeals, busy, picked, to
                         className="w-40 rounded border border-input bg-background px-2 py-1 text-sm text-foreground" />
                     </label>
                   )}
-                  {!s.values.domain && s.values.email && !group.dealStreamId && (
-                    <IntegrationGate feature="chatgpt"><PersonResearch id={s.id} notFound={s.research?.status === "not_found"} onFound={() => onFound(s.id)} /></IntegrationGate>
+                  {!s.values.domain && s.values.email && !group.dealStreamId && (canResearch || !s.spoke) && (
+                    <IntegrationGate feature="chatgpt"><PersonResearch id={s.id} brief={Boolean(s.spoke)} notFound={s.research?.status === "not_found"} onFound={() => onFound(s.id)} /></IntegrationGate>
                   )}
                   {s.research?.status === "found" && s.research.sourceUrl && (
                     <p className="mt-1 text-xs text-muted-foreground">
@@ -467,13 +473,13 @@ const hostOf = (url: string) => {
 };
 
 /** A person on personal email with no company yet: research who they are, on the caller's ChatGPT plan. */
-function PersonResearch({ id, notFound, onFound, linkedin = false }: { id: string; notFound: boolean; onFound: () => void; linkedin?: boolean }) {
+function PersonResearch({ id, notFound, onFound, linkedin = false, brief = false }: { id: string; /** The row says already that they have no company. */ brief?: boolean; notFound: boolean; onFound: () => void; linkedin?: boolean }) {
   const session = useViewerSession();
   const toast = viewerToast(session);
   const [busy, setBusy] = useState(false);
   return (
     <p className="mt-1 text-xs text-muted-foreground">
-      {notFound ? (linkedin ? "Couldn't place their company from public sources. " : "Couldn't tell who this is from public sources. ") : linkedin ? "" : "Personal email, no company yet. "}
+      {notFound ? (linkedin ? "Couldn't place their company from public sources. " : "Couldn't tell who this is from public sources. ") : linkedin || brief ? "" : "Personal email, no company yet. "}
       <button type="button" disabled={busy} className="underline underline-offset-2 disabled:opacity-50"
         onClick={() => {
           if (!session.isActive()) return;

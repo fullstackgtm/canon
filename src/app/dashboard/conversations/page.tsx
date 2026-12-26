@@ -11,7 +11,6 @@ import { MAILBOX_FEATURES } from "../../../../convex/lib/integrationsAvailable";
 import { countsOf, FindingsText, useFindings } from "@/components/crm/conversation-findings";
 import { EmptyState, LoadingRows, ViewFrame } from "@/components/dashboard";
 import { useIntegrationAvailable } from "@/components/integration-gate";
-import { ChatgptConnect } from "../integrations/chatgpt-card";
 
 const NONE = { companies: 0, people: 0, deals: 0 };
 
@@ -19,14 +18,12 @@ const NONE = { companies: 0, people: 0, deals: 0 };
 export default function ConversationsPage() {
   const findings = useFindings();
   const suggestions = useQuery(api.callSuggestions.mine);
-  const linkable = useIntegrationAvailable(MAILBOX_FEATURES);
-  const chatgpt = useIntegrationAvailable("chatgpt");
-  const mailboxes = linkable && chatgpt;
+  const mailboxes = useIntegrationAvailable(MAILBOX_FEATURES);
   const [added, setAdded] = useState(NONE);
   const done = countsOf(added);
   const next = [
     ...(added.deals ? [{ href: "/dashboard/deals", label: "Work your open deals" }] : []),
-    ...(added.people ? [{ href: "/dashboard/home", label: "See who to call first" }] : []),
+    ...(added.people ? [{ href: "/dashboard/home", label: "See who to write to first" }] : []),
     { href: "/dashboard/accounts", label: "See your companies" },
   ];
   return (
@@ -41,10 +38,10 @@ export default function ConversationsPage() {
           </section>
         )}
         {findings === undefined || suggestions === undefined ? <LoadingRows count={3} /> : <>
-          {findings && <FindingsText findings={findings} review={false}>{!findings.connected && <ChatgptConnect />}</FindingsText>}
+          {findings && <FindingsText findings={findings} review={false} />}
           {!findings && !suggestions.groups.length && !done && (
             <EmptyState icon={MessagesSquare} title="Canon isn't reading your messages"
-              description={mailboxes ? "Let it read your mailbox, and it suggests the companies, people and deals in it. Or add the transcript of a call you just had." : "Add the transcript or notes of a call, and what it suggests shows here."}
+              description={mailboxes ? "Let it read your mailbox, and it lists the people you write back and forth with, for you to pick from. Or add the transcript of a call you just had." : "Add the transcript or notes of a call, and what it suggests shows here."}
               action={mailboxes ? { label: "Choose a mailbox", href: "/dashboard/integrations/gmail" } : undefined} />
           )}
         </>}

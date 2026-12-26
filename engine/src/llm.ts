@@ -605,11 +605,14 @@ async function claudeCodeToolCall(
     }
     let value: unknown;
     try {
-      value = dropNulls(JSON.parse(stripJsonFence(result.text)));
+      value = JSON.parse(stripJsonFence(result.text));
     } catch {
       hint = "it was not valid JSON.";
       continue;
     }
+    // A schema that requires a field as null accepts the answer as it is; one with optional fields, without its nulls.
+    const trimmed = validate.safeParse(dropNulls(value));
+    if (trimmed.success) return trimmed.data;
     const checked = validate.safeParse(value);
     if (checked.success) return checked.data;
     hint = `it did not match the schema (${checked.error.issues.slice(0, 3).map((issue) => issue.path.join(".") || "root").join(", ")}).`;
@@ -623,7 +626,7 @@ export function stripJsonFence(text: string): string {
   return match ? match[1] : text;
 }
 
-/** Optional fields come back as null; callers' schemas treat them as absent. */
+/** Optional fields come back as null; schemas that don't allow null there treat them as absent. */
 function dropNulls(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(dropNulls);
   if (value && typeof value === "object") {

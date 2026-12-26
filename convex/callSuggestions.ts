@@ -7,8 +7,8 @@
  * and managers create the deal part, as for every deal.
  */
 import { can } from "./lib/capabilities";
-import { ConvexError, v } from "convex/values";
-import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type QueryCtx } from "./_generated/server";
+import { ConvexError, v, type Infer } from "convex/values";
+import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { currentMemberInOrg, getCurrentUser, requireUser } from "./lib";
@@ -23,11 +23,13 @@ import { applyEdgeCommand } from "./lib/objects/associations";
 import { dealOfStream, mayEdit, setDealRoles } from "./dealCommittee";
 import { evidenceLink, linkToDeal } from "./dealGaps";
 import { candidateDeals } from "./granola";
+import { chatgptConnected } from "./chatgptAuth";
 import { conversationClosed } from "./conversations";
 import { calendarReadV, openRead, readSoon } from "./lib/calendar/feeds";
 import { pickDeal } from "./lib/calls/granola";
 import { callNotes, isBroughtIn } from "./lib/calls/broughtIn";
-import { nameFromDomain } from "./lib/calls/suggestions";
+import { nameFromDomain, type PlannedSuggestion, type SuggestionReason } from "./lib/calls/suggestions";
+import type { Spoke } from "./lib/conversations/extract";
 import { companyDomainOf } from "./lib/calls/whoIs";
 import { modelSettings } from "./lib/recipes";
 import { defaultModel } from "../recipes/index.ts";
@@ -36,6 +38,8 @@ type SuggestionLink = { href: string | null; external: boolean };
 type ListedSuggestion = {
   id: Id<"callSuggestions">; kind: Doc<"callSuggestions">["kind"]; values: Doc<"callSuggestions">["values"]; evidence: string | null;
   research: Doc<"callSuggestions">["research"] | null; via: Doc<"callSuggestions">["via"] | null; existing: boolean; link: SuggestionLink | null;
+  /** Listed from a mailbox because both sides wrote: when they last spoke, and who wrote last. */
+  spoke?: Spoke;
 };
 type ListedGroup = {
   /** A call someone brought in: whether the company it was with is known, which the people it names join. */
@@ -80,7 +84,8 @@ const identity = v.object({
  * suggestion per company or person, and a dismissal sticks. One that waits for a teammate is suggested to this member
  * too when their own thread has a deal, which needs its company and people; whoever accepts first settles both. A meeting also keeps why it suggested what it
  * did; a conversation keeps that on its own row. Several threads with one company are one deal at most: the latest
- * thread's replaces the one still waiting.
+ * thread's replaces the one still waiting. What a mailbox's list (convex/conversationPeople.ts) and a plan's read say of
+ * one company or person is one suggestion: whichever comes second adds to it.
  */
 export const record = internalMutation({
   args: {
@@ -94,46 +99,73 @@ export const record = internalMutation({
     fromInbox: v.optional(v.literal(true)),
     reason: v.union(v.literal("suggested"), v.literal("not_our_meeting"), v.literal("no_one_else"), v.literal("all_known")),
   },
-  handler: async (ctx, args): Promise<number> => {
-    if (args.calendarRead && !await openRead(ctx, args.calendarRead)) return 0;
-    if ([args.callId, args.conversationId, args.meetingStreamId, args.calendarEvent].filter(Boolean).length !== 1) throw new ConvexError("Suggestions come from one meeting or one conversation");
-    const from = args.callId ? { callId: args.callId } : args.meetingStreamId ? { meetingStreamId: args.meetingStreamId } : args.calendarEvent ? { calendarEvent: args.calendarEvent } : { conversationId: args.conversationId! };
-    if (args.callId) {
-      const call = await ctx.db.get(args.callId);
-      // The meeting was deleted (Granola disconnected) while it was being read: suggest nothing from it.
-      if (!call || call.orgId !== args.orgId) return 0;
-      const metadata = (call.sourceMetadata ?? {}) as Record<string, unknown>;
-      await ctx.db.patch(call._id, { sourceMetadata: { ...metadata, suggestionCheck: { reason: args.reason, count: args.suggestions.length, at: Date.now() } } });
-      // Read again (they connected a plan since, or asked): what still waits from it is replaced by this read.
-      if (isBroughtIn(call)) {
-        for (const s of await ctx.db.query("callSuggestions").withIndex("by_callId", (q) => q.eq("callId", call._id)).take(200)) {
-          if (s.status === "pending" && !s.dealId) await ctx.db.delete(s._id);
-        }
-      }
-    }
-    const conversation = args.conversationId ? await ctx.db.get(args.conversationId) : null;
-    // Erased ("Delete what was read"), or reading was turned off, while it was being read: suggest nothing from it.
-    if (args.conversationId && (!conversation || (args.fromInbox && await conversationClosed(ctx, args.conversationId)))) return 0;
-    const withDeal = conversation !== null && args.suggestions.some((s) => s.kind === "deal");
-    const counterpart = conversation ? conversation.counterpart.domain ?? args.suggestions.find((s) => s.values.domain)?.values.domain ?? conversation.counterpart.email : undefined;
-    let added = 0;
-    for (const s of args.suggestions) {
-      const seen = await ctx.db.query("callSuggestions").withIndex("by_orgId_and_kind_and_key", (q) => q.eq("orgId", args.orgId).eq("kind", s.kind).eq("key", s.key)).take(SAME_KEY_MAX);
-      if (seen.some((x) => !withDeal || x.userId === args.userId || x.status !== "pending")) continue;
-      if (s.kind === "deal" && conversation && counterpart) {
-        const waiting = await ctx.db.query("callSuggestions")
-          .withIndex("by_orgId_and_userId_and_status", (q) => q.eq("orgId", args.orgId).eq("userId", args.userId).eq("status", "pending")).take(PENDING_MAX);
-        const other = waiting.find((w) => w.kind === "deal" && w.counterpart === counterpart);
-        const others = other?.conversationId ? await ctx.db.get(other.conversationId) : null;
-        if (other && others && others.lastMessageAt > conversation.lastMessageAt) continue;
-        if (other) await ctx.db.patch(other._id, { status: "dismissed", decidedAt: Date.now() });
-      }
-      await ctx.db.insert("callSuggestions", { orgId: args.orgId, ...from, ...(counterpart ? { counterpart } : {}), userId: args.userId, ...s, status: "pending", createdAt: Date.now() });
-      added++;
-    }
-    return added;
-  },
+  handler: (ctx, args): Promise<number> => recordSuggestions(ctx, args),
 });
+
+type Recorded = {
+  orgId: Id<"organizations">; userId: Id<"users">;
+  callId?: Id<"callRecordings">; conversationId?: Id<"conversations">; meetingStreamId?: string; calendarEvent?: { icalUid: string; title: string; startAt: number };
+  calendarRead?: Infer<typeof calendarReadV>;
+  suggestions: Array<PlannedSuggestion & { /** From a mailbox's list, not a plan's read. */ spoke?: Spoke }>;
+  fromInbox?: true; reason: SuggestionReason;
+};
+
+/** What a later look at the same person or company adds to the member's own waiting suggestion. */
+function addedTo(held: Doc<"callSuggestions">, s: Recorded["suggestions"][number], conversationId: Id<"conversations">): Partial<Doc<"callSuggestions">> | null {
+  if (held.status !== "pending" || !held.conversationId || held.dealId) return null;
+  if (s.spoke) return held.spoke && held.spoke.at < s.spoke.at ? { spoke: s.spoke, ...(held.evidence ? {} : { conversationId }) } : null;
+  if (!held.spoke) return null;
+  // A name the list had to make up, from an address or a domain, gives way to one that was read.
+  const made = held.kind === "account" || !held.values.name || held.values.name === held.values.email;
+  return {
+    values: { ...held.values, ...(made && s.values.name ? { name: s.values.name } : {}), ...(s.values.title ? { title: s.values.title } : {}) },
+    ...(s.evidence ? { evidence: s.evidence, conversationId } : {}),
+  };
+}
+
+/** `record`, for a mutation that keeps suggestions with other changes. */
+export async function recordSuggestions(ctx: MutationCtx, args: Recorded): Promise<number> {
+  if (args.calendarRead && !await openRead(ctx, args.calendarRead)) return 0;
+  if ([args.callId, args.conversationId, args.meetingStreamId, args.calendarEvent].filter(Boolean).length !== 1) throw new ConvexError("Suggestions come from one meeting or one conversation");
+  const from = args.callId ? { callId: args.callId } : args.meetingStreamId ? { meetingStreamId: args.meetingStreamId } : args.calendarEvent ? { calendarEvent: args.calendarEvent } : { conversationId: args.conversationId! };
+  if (args.callId) {
+    const call = await ctx.db.get(args.callId);
+    // The meeting was deleted (Granola disconnected) while it was being read: suggest nothing from it.
+    if (!call || call.orgId !== args.orgId) return 0;
+    const metadata = (call.sourceMetadata ?? {}) as Record<string, unknown>;
+    await ctx.db.patch(call._id, { sourceMetadata: { ...metadata, suggestionCheck: { reason: args.reason, count: args.suggestions.length, at: Date.now() } } });
+    // Read again (they connected a plan since, or asked): what still waits from it is replaced by this read.
+    if (isBroughtIn(call)) {
+      for (const s of await ctx.db.query("callSuggestions").withIndex("by_callId", (q) => q.eq("callId", call._id)).take(200)) {
+        if (s.status === "pending" && !s.dealId) await ctx.db.delete(s._id);
+      }
+    }
+  }
+  const conversation = args.conversationId ? await ctx.db.get(args.conversationId) : null;
+  // Erased ("Delete what was read"), or reading was turned off, while it was being read: suggest nothing from it.
+  if (args.conversationId && (!conversation || (args.fromInbox && await conversationClosed(ctx, args.conversationId)))) return 0;
+  const withDeal = conversation !== null && args.suggestions.some((s) => s.kind === "deal");
+  const counterpart = conversation ? conversation.counterpart.domain ?? args.suggestions.find((s) => s.values.domain)?.values.domain ?? conversation.counterpart.email : undefined;
+  let added = 0;
+  for (const s of args.suggestions) {
+    const seen = await ctx.db.query("callSuggestions").withIndex("by_orgId_and_kind_and_key", (q) => q.eq("orgId", args.orgId).eq("kind", s.kind).eq("key", s.key)).take(SAME_KEY_MAX);
+    const own = args.conversationId && seen.find((x) => x.userId === args.userId && x.status === "pending");
+    const more = own && addedTo(own, s, args.conversationId!);
+    if (more) await ctx.db.patch(own._id, more);
+    if (seen.some((x) => !withDeal || x.userId === args.userId || x.status !== "pending")) continue;
+    if (s.kind === "deal" && conversation && counterpart) {
+      const waiting = await ctx.db.query("callSuggestions")
+        .withIndex("by_orgId_and_userId_and_status", (q) => q.eq("orgId", args.orgId).eq("userId", args.userId).eq("status", "pending")).take(PENDING_MAX);
+      const other = waiting.find((w) => w.kind === "deal" && w.counterpart === counterpart);
+      const others = other?.conversationId ? await ctx.db.get(other.conversationId) : null;
+      if (other && others && others.lastMessageAt > conversation.lastMessageAt) continue;
+      if (other) await ctx.db.patch(other._id, { status: "dismissed", decidedAt: Date.now() });
+    }
+    await ctx.db.insert("callSuggestions", { orgId: args.orgId, ...from, ...(s.spoke ? { counterpart: s.values.domain ?? s.key } : counterpart ? { counterpart } : {}), userId: args.userId, ...s, status: "pending", createdAt: Date.now() });
+    added++;
+  }
+  return added;
+}
 
 export async function canDecide(ctx: QueryCtx, user: Doc<"users">, access: Access, suggestion: Doc<"callSuggestions">) {
   if (suggestion.orgId !== user.orgId || suggestion.status !== "pending") return false;
@@ -147,11 +179,12 @@ export const mine = query({
   args: {},
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
-    if (!user) return { canCreateDeals: false, groups: [] };
+    if (!user) return { canCreateDeals: false, canResearch: false, groups: [] };
     const access = await accessFor(ctx, user);
     const rows = await ctx.db.query("callSuggestions")
       .withIndex("by_orgId_and_userId_and_status", (q) => q.eq("orgId", user.orgId).eq("userId", user._id).eq("status", "pending"))
-      .take(PENDING_MAX);
+      .order("desc").take(PENDING_MAX);
+    rows.reverse();
     const bySource = new Map<string, Doc<"callSuggestions">[]>();
     for (const r of rows) bySource.set(sourceOf(r), [...(bySource.get(sourceOf(r)) ?? []), r]);
     const groups = (await Promise.all([...bySource].map(async ([key, items]): Promise<ListedGroup | null> => {
@@ -175,6 +208,9 @@ export const mine = query({
       // The latest of the threads. One erased since ("Delete what was read") leaves its suggestions without a source.
       const threads = await Promise.all([...new Set(items.flatMap((s) => (s.conversationId ? [s.conversationId] : [])))].map((id) => ctx.db.get(id)));
       const conversation = threads.reduce((latest, c) => (c && (!latest || c.lastMessageAt > latest.lastMessageAt) ? c : latest), null);
+      // From a mailbox's list: a company's people come from several threads, so it goes by the company.
+      const listed = items.filter((s) => s.spoke);
+      const company = listed.length ? items.find((s) => s.kind === "account")?.values.name ?? listed.flatMap((s) => (s.values.domain ? [s.values.companyName ?? nameFromDomain(s.values.domain)] : []))[0] ?? listed[0]!.values.name : undefined;
       const order = { update: 0, account: 1, contact: 2, deal: 3, stage: 4 } as const;
       return {
         key, callId: callId ?? null, conversationId: conversation ? conversation._id : null, dealStreamId: null,
@@ -182,14 +218,14 @@ export const mine = query({
         meetingUrl: call?.recordingUrl && /^https:\/\//.test(call.recordingUrl) ? call.recordingUrl : null,
         source: callId ? "call" as const : items[0]!.meetingStreamId || items[0]!.calendarEvent ? "calendar" as const : conversation?.channel ?? null,
         ...(call && isBroughtIn(call) ? { hasCompany: ((call.sourceMetadata as { accountIds?: unknown[] }).accountIds ?? []).length === 1 } : {}),
-        title: call?.title ?? items[0]!.calendarEvent?.title ?? conversation?.counterpart.name ?? conversation?.counterpart.email ?? (callId || items[0]!.meetingStreamId ? "Meeting" : "Conversation"),
-        at: call?.callDate ? Date.parse(call.callDate) : (call?.createdAt ?? items[0]!.calendarEvent?.startAt ?? conversation?.lastMessageAt ?? Math.min(...items.map((s) => s.createdAt))),
-        suggestions: items.sort((a, b) => order[a.kind] - order[b.kind]).map((s) => ({ id: s._id, kind: s.kind, values: s.values, evidence: s.evidence ?? null, research: s.research ?? null, via: null, existing: false,
+        title: call?.title ?? items[0]!.calendarEvent?.title ?? company ?? conversation?.counterpart.name ?? conversation?.counterpart.email ?? (callId || items[0]!.meetingStreamId ? "Meeting" : "Conversation"),
+        at: listed.length ? Math.max(...listed.map((s) => s.spoke!.at)) : call?.callDate ? Date.parse(call.callDate) : (call?.createdAt ?? items[0]!.calendarEvent?.startAt ?? conversation?.lastMessageAt ?? Math.min(...items.map((s) => s.createdAt))),
+        suggestions: items.sort((a, b) => order[a.kind] - order[b.kind] || (b.spoke?.at ?? 0) - (a.spoke?.at ?? 0)).map((s) => ({ id: s._id, kind: s.kind, values: s.values, evidence: s.evidence ?? null, research: s.research ?? null, via: null, existing: false, ...(s.spoke ? { spoke: s.spoke } : {}),
           // Said in another of the threads than the one the group opens.
           link: s.conversationId && s.conversationId !== conversation?._id && threads.some((c) => c?._id === s.conversationId) ? { href: `/dashboard/conversations/${s.conversationId}`, external: false } : null })),
       };
     }))).filter((g): g is ListedGroup => g !== null);
-    return { canCreateDeals: can(user, "deals.write") && may(access, "deal", "create"), groups: groups.sort((a, b) => b.at - a.at) };
+    return { canCreateDeals: can(user, "deals.write") && may(access, "deal", "create"), /** Something here can look up who someone is (callSuggestionActions.identify). */ canResearch: await chatgptConnected(ctx, user._id), groups: groups.sort((a, b) => b.at - a.at) };
   },
 });
 
@@ -315,7 +351,10 @@ export const pendingOf = internalQuery({
         .query("callSuggestions")
         .withIndex("by_orgId_and_userId_and_status", (q) => q.eq("orgId", args.orgId).eq("userId", args.userId).eq("status", "pending"))
         .take(1000);
-      for (const s of pending) if (!s.dealId && s.kind !== "deal" && s.kind !== "update" && !have.has(s._id) && dealSources.has(sourceOf(s)) && out.length < CREATE_MAX) out.push(s);
+      // A mailbox lists everyone at a company its owner wrote with: only those on the deal's own threads come along.
+      const threads = await Promise.all(out.flatMap((s) => (s.kind === "deal" && s.conversationId ? [ctx.db.get(s.conversationId)] : [])));
+      const onDeal = new Set(threads.flatMap((c) => [c?.counterpart.email, ...(c?.participants ?? []).map((p) => p.email)]).flatMap((e) => (e ? [e.toLowerCase()] : [])));
+      for (const s of pending) if (!(s.spoke && s.values.email && !onDeal.has(s.values.email)) && !s.dealId && s.kind !== "deal" && s.kind !== "update" && !have.has(s._id) && dealSources.has(sourceOf(s)) && out.length < CREATE_MAX) out.push(s);
     }
     return out;
   },
@@ -330,6 +369,8 @@ export const finish = internalMutation({
     orgId: v.id("organizations"), userId: v.id("users"),
     created: v.array(v.object({ id: v.id("callSuggestions"), recordId: v.string() })),
     deal: v.optional(v.object({ id: v.id("callSuggestions"), name: v.string(), amount: v.optional(v.number()), closeDate: v.string(), nextStep: v.optional(v.string()), companyId: v.optional(v.string()), companyDomain: v.optional(v.string()), contactIds: v.array(v.string()) })),
+    /** Companies behind the domains of the people added, their own suggestion ticked or not. */
+    companies: v.optional(v.array(v.object({ domain: v.string(), recordId: v.string() }))),
     /** A deal's missing company and people, accepted: linked to it in the same transaction. */
     link: v.optional(v.object({ streamId: v.string(), companyId: v.optional(v.string()), contactIds: v.array(v.string()) })),
   },
@@ -398,7 +439,12 @@ export const finish = internalMutation({
         }
       }
       if (s?.conversationId && s.kind === "contact" && s.values.email) {
-        await ctx.scheduler.runAfter(0, internal.conversations.matchPerson, { ownerUserId: user._id, orgId: args.orgId, email: s.values.email.toLowerCase(), contactId: c.recordId });
+        await ctx.scheduler.runAfter(0, internal.conversations.matchPerson, { ownerUserId: user._id, orgId: args.orgId, email: s.values.email.toLowerCase(), contactId: c.recordId, conversationId: s.conversationId });
+      }
+    }
+    for (const c of args.companies ?? []) {
+      for (const same of await ctx.db.query("callSuggestions").withIndex("by_orgId_and_kind_and_key", (q) => q.eq("orgId", args.orgId).eq("kind", "account").eq("key", c.domain)).take(SAME_KEY_MAX)) {
+        if (same.status === "pending" && same.conversationId && !same.dealId) await ctx.db.patch(same._id, { status: "created", recordId: c.recordId, decidedAt: now });
       }
     }
     return { dealStreamId, joined: Boolean(open) };
@@ -572,7 +618,9 @@ export const create = action({
       if (given && !s.values.domain && !typed) throw new ConvexError(`"${given}" is not a website domain, such as acme.com`);
       const domain = s.values.domain ? corrected.get(s.values.domain) ?? s.values.domain : typed ?? undefined;
       if (!domain && !fallback && dealCompanyDomain) fallback = await companyFor(dealCompanyDomain, nameFromDomain(dealCompanyDomain), `${s._id}:company`);
-      const accountId = domain ? await companyFor(domain, accountNames.get(domain) ?? s.values.companyName ?? nameFromDomain(domain), `${s._id}:company`) : fallback;
+      const accountId = domain ? await companyFor(domain, accountNames.get(domain) ?? s.values.companyName ?? nameFromDomain(domain), `${s._id}:company`)
+        // Whom a mailbox lists at a personal address may work anywhere, also not at the company others on the thread do.
+        : s.spoke ? undefined : fallback;
       if (!accountId) {
         skipped.push(s.values.name ?? email ?? "someone");
         continue;
@@ -630,7 +678,7 @@ export const create = action({
       };
     }
     const link = gap ? { streamId: gap, contactIds, ...(gapDeal?.companyId ? {} : picks.size || companyByDomain.size ? { companyId: [...picks, ...companyByDomain.values()][0]! } : {}) } : undefined;
-    const done = await ctx.runMutation(internal.callSuggestions.finish, { orgId, userId, created, ...(deal ? { deal } : {}), ...(link ? { link } : {}) });
+    const done = await ctx.runMutation(internal.callSuggestions.finish, { orgId, userId, created, ...(deal ? { deal } : {}), ...(link ? { link } : {}), ...(!gap && companyByDomain.size ? { companies: [...companyByDomain].map(([domain, recordId]) => ({ domain, recordId })) } : {}) });
 
     // The meeting is logged on everything it is now about (granola.logMeeting picks the open deal, the new one included).
     const call = callId && updates.length < picked.length ? await ctx.runQuery(internal.callSuggestions.callContext, { orgId, callId }) : null;

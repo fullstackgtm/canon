@@ -33,6 +33,8 @@ export type ReceivedReply = {
   language?: string;
   /** Whom it leads to. When one of them `wrote` it, it answers the member's email to `contactId`, who said nothing themselves. */
   colleagues?: Colleague[];
+  /** It waits on Home without a notice in the bell. */
+  quiet?: true;
 };
 
 /** Whether this mail is a buyer's answer to the member, not mail that answers nothing or a teammate's. */
@@ -53,7 +55,7 @@ export async function tellReply(ctx: MutationCtx, m: ReceivedReply): Promise<voi
   const writer = writerOf(m);
   // A colleague's answer is known by the email it answers.
   if (!writer && !await answersMember(ctx, m)) return;
-  await writeNotice(ctx, m.orgId, m.userId, {
+  const noticeId = await writeNotice(ctx, m.orgId, m.userId, {
     source: { kind: "module", moduleId: "core:buyer-replies" },
     subject: writer ? "Someone else at a buyer's company answered you" : "A buyer replied",
     badge: "Reply",
@@ -64,6 +66,7 @@ export async function tellReply(ctx: MutationCtx, m: ReceivedReply): Promise<voi
       ...(m.class ? { class: m.class } : {}), ...(m.backOn ? { backOn: m.backOn } : {}), ...(m.language ? { language: m.language } : {}), ...(m.colleagues?.length ? { colleagues: m.colleagues } : {}),
     },
   });
+  if (m.quiet) await ctx.db.patch(noticeId, { readAt: Date.now() });
   // What the member wrote to the person emailed since is no answer to their colleague.
   if (writer) return;
   // They may have answered from the mailbox before Canon heard of the reply. An email they were only copied on answers nothing.

@@ -11,7 +11,7 @@ import type { Access } from "../access.ts";
 import { messageIdForms } from "../email/messageIds.ts";
 import { BODY_MAX } from "../email/replies.ts";
 import { MESSAGE_TEXT_MAX } from "../linkedin/inbound.ts";
-import { THREAD_READ_MAX, type StoredMessage } from "./extract.ts";
+import { THREAD_READ_MAX, type MessageHead, type StoredMessage } from "./extract.ts";
 import { mayReadText, messageIdOfKey } from "./intake.ts";
 
 /** A message's text as one reader may see it: the text, or only whose conversation it was. */
@@ -108,6 +108,20 @@ export async function ownerThread(ctx: QueryCtx, conversation: Doc<"conversation
   if (conversation.ownerUserId !== userId) return [];
   const rows = await ctx.db.query("conversationMessages").withIndex("by_conversationId_and_at", (q) => q.eq("conversationId", conversation._id)).order("desc").take(limit);
   return rows.map((m) => ({ at: m.at, from: m.from, direction: m.direction === "out" ? "us" : "them", text: m.text, stored: m._creationTime }));
+}
+
+/** What one pass over a member's threads may still read. */
+export type ReadBudget = { bytes: number };
+/** Who wrote a conversation's latest emails to whom, for its owner, without their text: as many as the budget holds, and always the newest. */
+export async function ownerHeads(ctx: QueryCtx, conversation: Doc<"conversations">, userId: Id<"users">, limit: number, budget: ReadBudget): Promise<MessageHead[]> {
+  const out: MessageHead[] = [];
+  if (conversation.ownerUserId !== userId) return out;
+  for await (const m of ctx.db.query("conversationMessages").withIndex("by_conversationId_and_at", (q) => q.eq("conversationId", conversation._id)).order("desc")) {
+    budget.bytes -= getDocumentSize(m);
+    out.push({ id: m.externalMessageId, at: m.at, direction: m.direction, from: m.from, to: (m.to ?? "").toLowerCase().match(/[^\s<>,"]+@[^\s<>,"]+/g) ?? [], subject: m.subject ?? "" });
+    if (out.length >= limit || budget.bytes <= 0) break;
+  }
+  return out;
 }
 
 /** The latest messages of the conversation a message is in, for the member whose own inbox read it. Nothing when none of theirs did. */

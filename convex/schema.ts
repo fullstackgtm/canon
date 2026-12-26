@@ -3159,6 +3159,8 @@ export default defineSchema({
       stage: v.optional(v.string()),
     }),
     evidence: v.optional(v.string()),
+    /** Listed because both sides wrote, not because a plan read it (convex/conversationPeople.ts): when they last spoke, and who wrote last. */
+    spoke: v.optional(v.object({ at: v.number(), by: v.union(v.literal("them"), v.literal("you"), v.literal("team")) })),
     /** Who a person on personal email is, from public sources (lib/calls/whoIs.ts): found with its quote, or not. */
     research: v.optional(v.object({
       status: v.union(v.literal("found"), v.literal("not_found")),
@@ -6276,7 +6278,7 @@ export default defineSchema({
     extractedAt: v.optional(v.number()),
     /** The proposals the last pass that proposed something made. */
     patchPlanId: v.optional(v.id("patchPlans")),
-    /** Why the last pass read nothing (intake off, no ChatGPT plan, ...); cleared by a pass that read. */
+    /** Why the last pass read nothing (intake off, no ChatGPT plan, ...; lib/conversations/extract.ts SKIP); cleared by a pass that read. */
     extractSkipped: v.optional(v.string()),
     /** Model calls that failed since the thread was last read or got a message; past a few, no more are made on a timer. */
     extractAttempts: v.optional(v.number()),
@@ -6289,7 +6291,7 @@ export default defineSchema({
     .index("by_extractDueAt", ["extractDueAt"])
     // What still has to be read in an account, and what was skipped and why (conversationExtract.ts findings, resume).
     .index("by_accountRef_and_extractDueAt", ["accountRef", "extractDueAt"])
-    .index("by_accountRef_and_extractSkipped", ["accountRef", "extractSkipped"])
+    .index("by_accountRef_and_extractSkipped_and_lastMessageAt", ["accountRef", "extractSkipped", "lastMessageAt"])
     // Everything with one person, to match once they are added (conversations.ts matchPerson).
     .index("by_ownerUserId_and_counterpart_email", ["ownerUserId", "counterpart.email"])
     // A workspace's conversations, for its archive (lib/workspaceArchive/tables.ts).

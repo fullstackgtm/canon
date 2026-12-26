@@ -128,8 +128,9 @@ public page text.
 - **Claude** runs when the [signed-in token owner](../convex/claudeAuth.ts)
   clicks a supported dashboard action: suggesting an ICP, reading company
   websites (without the web search), drafting an email or an answer, Ask Canon
-  and its briefs, Challenge my ICP, and deal drafts. ChatGPT goes first when
-  both are connected. Convex rejects agent credentials for
+  and its briefs, Challenge my ICP, deal drafts, and looking through up to ten
+  of your connected conversations for deals and next steps. ChatGPT goes first
+  when both are connected. Convex rejects agent credentials for
   this flow. It posts the user ID, decrypted setup token, prompt, and model
   to the record service's authenticated `/v1/claude-code/run` endpoint over
   loopback HTTP. The CLI receives the prompt on stdin and the token in
