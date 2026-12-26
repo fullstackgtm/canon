@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runInNewContext } from "node:vm";
+import { compileFunction, createContext } from "node:vm";
 import * as convexAuthServer from "@convex-dev/auth/server";
 import { Password } from "@convex-dev/auth/providers/Password";
 import Google from "@auth/core/providers/google";
@@ -61,6 +61,8 @@ type Module = Record<string, unknown>;
 
 export function loadConvex(files: readonly string[], overrides: Record<string, (real: Module) => Module> = {}, globals: Record<string, unknown> = {}): Record<string, Record<string, Handler>> {
   const cache = new Map<string, Module>();
+  // One sandbox for all the modules of a call, as Convex runs them: a sandbox each was a quarter of these tests' run time.
+  const context = createContext({ process, console, URL, TextEncoder, TextDecoder, crypto, setTimeout, clearTimeout, structuredClone, fetch, AbortController, AbortSignal, Blob, Request, Response, Headers, atob, btoa, ...globals });
   const load = (path: string): Module => {
     const hit = cache.get(path);
     if (hit) return hit;
@@ -81,7 +83,8 @@ export function loadConvex(files: readonly string[], overrides: Record<string, (
       const target = [base, `${base}.ts`, `${base}/index.ts`].find((p) => p.endsWith(".ts") && existsSync(p));
       return target ? load(target) : nodeRequire(base);
     };
-    runInNewContext(compile(readFileSync(path, "utf8")), { exports, module: { exports }, require: req, process, console, URL, TextEncoder, TextDecoder, crypto, setTimeout, clearTimeout, structuredClone, fetch, AbortController, AbortSignal, Blob, Request, Response, Headers, atob, btoa, ...globals }, { filename: path });
+    const run = compileFunction(compile(readFileSync(path, "utf8")), ["exports", "module", "require"], { filename: path, parsingContext: context });
+    run(exports, { exports }, globals.require ?? req);
     const override = overrides[relative(CONVEX, path)];
     if (override) {
       const replaced = override({ ...exports });
