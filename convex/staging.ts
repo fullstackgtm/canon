@@ -10,7 +10,7 @@ import { callState } from "./lib/providers/treg";
 import { MAX_JOB_MS, FILL_GRACE_MS, canProgress, cancelRetry, fillStatus } from "./lib/fillRecovery";
 import { unionSources, type CandidateSource } from "./lib/tam/dedupe";
 import { can } from "./lib/capabilities";
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type Infer } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -573,7 +573,8 @@ export const run = query({
       unfinished: run.companies ? Object.values(job?.fillErrors ?? {})[0]?.message ?? null : null,
       fill: job ? { ...fillStatus(job), detail: run.summary ?? job.detail ?? null, phases: job.phases } : null,
       approval: run.approval
-        ? { jobId: run.approval.jobId, added, refused, planned: { accounts: run.approval.accounts, contacts: run.approval.contacts }, status: approvalJob?.status ?? null, detail, phases: approvalJob?.phases ?? [] }
+        // A page opened before a release reads accounts and contacts here, not in `planned`.
+        ? { jobId: run.approval.jobId, added, refused, accounts: run.approval.accounts, contacts: run.approval.contacts, planned: { accounts: run.approval.accounts, contacts: run.approval.contacts }, status: approvalJob?.status ?? null, detail, phases: approvalJob?.phases ?? [] }
         : null,
       cells,
       truncated,
@@ -588,6 +589,62 @@ export const run = query({
   },
 });
 
+async function listedRows(ctx: QueryCtx, a: { jobId: Id<"backgroundJobs">; kind: StagedKind; selection: Infer<typeof selectionValidator>; show?: "out" | "in"; cursor?: Id<"stagedRecords">; limit?: number }) {
+  const viewer = await viewerRun(ctx, a.jobId);
+  if (!viewer) return null;
+  const { knows } = viewer;
+  const limit = Math.max(1, Math.min(Math.floor(a.limit ?? 50), ROWS_MAX));
+  const selection = blindSelection(selectionOf(viewer.run, a.selection as Selection), knows);
+  const last = a.cursor && await ctx.db.get(a.cursor);
+  if (a.cursor && last?.jobId !== a.jobId) return null;
+  const fromCell = last ? last.cell : undefined;
+  const companies = new Map<string, Row | null>();
+  const companyOf = async (domain: string) => {
+    const known = companies.get(domain);
+    if (known !== undefined) return known;
+    const row = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key", (q) => q.eq("jobId", a.jobId).eq("kind", "account").eq("key", domain)).unique();
+    companies.set(domain, row);
+    return row;
+  };
+  const seen = (r: Row): Dims => ({ ...dimsOf(r), existing: knows && r.existing });
+  const passes = (r: Row, company: Row | null) => selects(r.kind, seen(r), selection) && keywordsPass(r.kind, r, company ?? undefined, selection.keywords);
+  const out: Array<{ r: Row; company: Row | null; kept: boolean }> = [];
+  let scanned = 0;
+  // Read through the cells the selection keeps, so a rare selection still finds its records.
+  const cells = await ctx.db.query("stagedCells").withIndex("by_jobId_and_cell", (q) =>
+    fromCell === undefined ? q.eq("jobId", a.jobId) : q.eq("jobId", a.jobId).gte("cell", fromCell)).take(CELLS_MAX);
+  for (const c of cells) {
+    const cell = cellFromKey(c.cell, c.count, c);
+    if (cell.kind !== a.kind || c.count <= 0 || (a.show && !cell[a.show])) continue;
+    if (!selects(a.kind, { ...cell.dims, existing: knows && cell.dims.existing }, selection)) continue;
+    const start = last && c.cell === fromCell ? last._creationTime : undefined;
+    const inCell = ctx.db.query("stagedRecords").withIndex("by_jobId_and_cell", (q) => {
+      const key = q.eq("jobId", a.jobId).eq("cell", c.cell);
+      return start === undefined ? key : key.gt("_creationTime", start);
+    });
+    for await (const r of inCell) {
+      scanned++;
+      const company = r.kind === "account" ? r : await companyOf(r.accountDomain!);
+      let kept = choiceKeeps(r.choice, selection);
+      let listed = (!a.show || r.choice === a.show) && passes(r, company);
+      if (listed && r.kind === "account" && selection.accountsWithContacts && selection.only !== "picked") {
+        let named = false, keptPerson = false;
+        for await (const p of ctx.db.query("stagedRecords").withIndex("by_jobId_and_accountDomain", (q) => q.eq("jobId", a.jobId).eq("accountDomain", r.domain!))) {
+          scanned++;
+          if (!passes(p, r)) continue;
+          named = true;
+          if ((keptPerson = p.choice !== "out")) break;
+        }
+        listed = named;
+        kept &&= keptPerson;
+      }
+      if (listed) out.push({ r, company, kept });
+      if (out.length >= limit || scanned >= ROWS_SCAN) return { rows: out, next: r._id, knows };
+    }
+  }
+  return { rows: out, next: null, knows };
+}
+
 /**
  * One page of the records a review lists: those its groups and keywords let through, ticked or not, so a person
  * can bring back what they left out. `show: "out"` lists only what they left out, and `"in"` only what they picked.
@@ -601,59 +658,20 @@ export const rows = query({
     limit: v.optional(v.number()),
   },
   handler: async (ctx, a) => {
-    const viewer = await viewerRun(ctx, a.jobId);
-    if (!viewer) return { rows: [], next: null };
-    const { knows } = viewer;
-    const limit = Math.max(1, Math.min(Math.floor(a.limit ?? 50), ROWS_MAX));
-    const selection = blindSelection(selectionOf(viewer.run, a.selection as Selection), knows);
-    const last = a.cursor && await ctx.db.get(a.cursor);
-    if (a.cursor && last?.jobId !== a.jobId) return { rows: [], next: null };
-    const fromCell = last ? last.cell : undefined;
-    const companies = new Map<string, Row | null>();
-    const companyOf = async (domain: string) => {
-      const known = companies.get(domain);
-      if (known !== undefined) return known;
-      const row = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key", (q) => q.eq("jobId", a.jobId).eq("kind", "account").eq("key", domain)).unique();
-      companies.set(domain, row);
-      return row;
-    };
-    const seen = (r: Row): Dims => ({ ...dimsOf(r), existing: knows && r.existing });
-    const passes = (r: Row, company: Row | null) => selects(r.kind, seen(r), selection) && keywordsPass(r.kind, r, company ?? undefined, selection.keywords);
-    const out = [];
-    let scanned = 0;
-    // Read through the cells the selection keeps, so a rare selection still finds its records.
-    const cells = await ctx.db.query("stagedCells").withIndex("by_jobId_and_cell", (q) =>
-      fromCell === undefined ? q.eq("jobId", a.jobId) : q.eq("jobId", a.jobId).gte("cell", fromCell)).take(CELLS_MAX);
-    for (const c of cells) {
-      const cell = cellFromKey(c.cell, c.count, c);
-      if (cell.kind !== a.kind || c.count <= 0 || (a.show && !cell[a.show])) continue;
-      if (!selects(a.kind, { ...cell.dims, existing: knows && cell.dims.existing }, selection)) continue;
-      const start = last && c.cell === fromCell ? last._creationTime : undefined;
-      const inCell = ctx.db.query("stagedRecords").withIndex("by_jobId_and_cell", (q) => {
-        const key = q.eq("jobId", a.jobId).eq("cell", c.cell);
-        return start === undefined ? key : key.gt("_creationTime", start);
-      });
-      for await (const r of inCell) {
-        scanned++;
-        const company = r.kind === "account" ? r : await companyOf(r.accountDomain!);
-        let kept = choiceKeeps(r.choice, selection);
-        let listed = (!a.show || r.choice === a.show) && passes(r, company);
-        if (listed && r.kind === "account" && selection.accountsWithContacts && selection.only !== "picked") {
-          let named = false, keptPerson = false;
-          for await (const p of ctx.db.query("stagedRecords").withIndex("by_jobId_and_accountDomain", (q) => q.eq("jobId", a.jobId).eq("accountDomain", r.domain!))) {
-            scanned++;
-            if (!passes(p, r)) continue;
-            named = true;
-            if ((keptPerson = p.choice !== "out")) break;
-          }
-          listed = named;
-          kept &&= keptPerson;
-        }
-        if (listed) out.push({ ...reviewRow(r, company, knows), kept });
-        if (out.length >= limit || scanned >= ROWS_SCAN) return { rows: out, next: r._id };
-      }
-    }
-    return { rows: out, next: null };
+    const page = await listedRows(ctx, a);
+    return { rows: (page?.rows ?? []).map(({ r, company, kept }) => ({ ...reviewRow(r, company, page!.knows), kept })), next: page?.next ?? null };
+  },
+});
+
+/** The sample an import's review showed until #2214. No page calls it now, but one opened before a release does. */
+export const sample = query({
+  args: { jobId: v.id("backgroundJobs"), kind: v.union(v.literal("account"), v.literal("contact")), selection: selectionValidator, limit: v.optional(v.number()) },
+  handler: async (ctx, a) => {
+    const page = await listedRows(ctx, a);
+    return (page?.rows ?? []).filter((row) => row.kept).map(({ r }) => ({
+      id: r._id, discoverySources: r.discoverySources ?? [], existing: page!.knows && r.existing, region: r.region, industry: r.industry, sizeBand: r.sizeBand, seniority: r.seniority ?? null, department: r.department ?? null,
+      name: r.name ?? null, domain: r.domain ?? null, fullName: r.fullName ?? null, title: r.title ?? null, accountDomain: r.accountDomain ?? null, linkedinUrl: r.linkedinUrl ?? null,
+    }));
   },
 });
 
@@ -723,7 +741,8 @@ type CountRow = { title?: string; name?: string; domain?: string; accountDomain?
  */
 export const countSelection = action({
   args: { jobId: v.id("backgroundJobs"), selection: selectionValidator },
-  handler: async (ctx, a): Promise<{ cells: Cell[] }> => {
+  // `sample` is always empty: a page opened before a release filters it, and would fail without it.
+  handler: async (ctx, a): Promise<{ cells: Cell[]; sample?: never[] }> => {
     const s = a.selection as Selection;
     const k = hasKeywords(s.keywords) ? s.keywords : undefined;
     const counts = new Map<string, { count: number; out: number; in: number }>();
@@ -759,7 +778,7 @@ export const countSelection = action({
       const r = held?.get(domain);
       if (r) add(r);
     }
-    return { cells: [...counts].map(([key, n]) => cellFromKey(key, n.count, n)) };
+    return { cells: [...counts].map(([key, n]) => cellFromKey(key, n.count, n)), sample: [] };
   },
 });
 

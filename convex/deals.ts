@@ -3,6 +3,7 @@ import { can, refusal } from "./lib/capabilities";
 import { internal } from "./_generated/api";
 import { callerClient, requireCaller, type ActionCaller } from "./records";
 import { ConvexError, v } from "convex/values";
+import { paginationOptsValidator } from "convex/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireUser, userRowBelongsToOrg, userBelongsToOrg } from "./lib";
 import { accessFor, dealForCaller, dealVisible, requireWriteAccess, unrestrictedUser, visibleDeals } from "./permissions";
@@ -537,6 +538,38 @@ export const crmAccountDeals = internalQuery({
       if (read >= SEARCH_CRM_DEALS) return { dealIds, partial: allDeals };
     }
     return { dealIds, partial: allAccounts && accounts.length === SEARCH_CRM_ACCOUNTS };
+  },
+});
+
+/**
+ * The list Opportunities read until #1949. No page calls it now, but a tab opened before a release does, and Convex
+ * deploys before the app: without it that tab shows an error until it is reloaded.
+ */
+export const page = query({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { paginationOpts }) => {
+    const user = await getCurrentUser(ctx);
+    const empty = { page: [], isDone: true, continueCursor: "" };
+    if (!user) return empty;
+    const access = await accessFor(ctx, user);
+    const scope = ownerScope(access, "deal", true);
+    if (scope && !scope.owners.length && !scope.unowned) return empty;
+    const owner = scope && !scope.unowned && scope.owners.length === 1
+      ? ctx.db.normalizeId("users", scope.owners[0]) : null;
+    const source = owner
+      ? ctx.db.query("deals").withIndex("by_orgId_and_primaryRepId", (q) => q.eq("orgId", user.orgId).eq("primaryRepId", owner))
+      : ctx.db.query("deals").withIndex("by_orgId_archivedAt", (q) => q.eq("orgId", user.orgId).eq("archivedAt", undefined));
+    const result = await source.order("desc")
+      .paginate({ ...paginationOpts, numItems: Math.min(150, paginationOpts.numItems), maximumRowsRead: 300, maximumBytesRead: 2_000_000 });
+    const rows = await relatedLabels(ctx, access, result.page.filter((deal) => deal.archivedAt === undefined && dealVisible(access, deal)));
+    const page = await Promise.all(rows.map(async (d) => ({
+      _id: d._id, name: d.name ?? "", amount: d.amount, currency: d.currency, stage: d.stage,
+      closeDate: d.closeDate ?? "", isClosed: d.isClosed, isWon: d.isWon, dealType: d.dealType ?? "",
+      primaryRepId: d.primaryRepId, primaryRepName: d.primaryRepName ?? "",
+      company: companyLinkOf(d), accountName: d.accountName, accountDomain: d.accountDomain,
+      crmUrl: d.crmUrl, streamId: await dealStream(ctx, d),
+    })));
+    return { ...result, page };
   },
 });
 
