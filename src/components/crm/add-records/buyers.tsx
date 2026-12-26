@@ -5,12 +5,13 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { FunctionReturnType } from "convex/server";
 import { Loader2 } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
-import { MAX_CHOSEN_ACCOUNTS } from "../../../../convex/lib/addRecords";
+import { MAX_CHOSEN_ACCOUNTS, MAX_PLAN_COMPANIES } from "../../../../convex/lib/addRecords";
 import type { IcpSpec } from "../../../../modules/kernel/icpSpec";
 import { TurnOnSearch } from "@/components/crm/turn-on-search";
 import { RecordLink } from "@/components/records/record-context";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { plural } from "@/lib/plural";
+import { onPlan, PLAN_LIMIT } from "@/lib/fill-prefill";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 import { getErrorMessage } from "@/lib/utils";
 import { Row } from "./companies";
@@ -69,6 +70,7 @@ function SearchThem({ ids, spec: asked, onDone }: { ids: readonly string[]; spec
   const [noWebsite, blocked] = [by("no_website"), by("do_not_contact")];
   const spec = changed ?? ctx.start.spec;
   const icps = ctx.icps.filter((icp) => icp.active);
+  const plan = onPlan(ctx), tooMany = plan && chosen.length > MAX_PLAN_COMPANIES;
 
   function go() {
     setError("");
@@ -112,8 +114,8 @@ function SearchThem({ ids, spec: asked, onDone }: { ids: readonly string[]; spec
         )}
         <SearchSentence spec={spec} onChange={setChanged} lead="buyers" />
       </div>
-      <Foot label={chosen.length ? "Find buyers" : "Nothing to search"} busy={busy} error={error} disabled={!chosen.length} onClick={go}
-        note="Free: no credits are used. You review everyone before they're added." />
+      <Foot label={chosen.length ? "Find buyers" : "Nothing to search"} busy={busy} error={error} disabled={!chosen.length || tooMany} onClick={go}
+        note={tooMany ? `${PLAN_LIMIT} Pick fewer.` : plan ? "Runs on your ChatGPT plan: Canon reads their websites and searches the web. You review everyone before they're added." : "Free: no credits are used. You review everyone before they're added."} />
     </>
   );
 }

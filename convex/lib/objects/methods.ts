@@ -12,7 +12,7 @@ import { REFRESH_FIELDS } from "../offerings.ts";
 import { ACTIVITY_OBJECTS } from "../activities.ts";
 import { DEAL_ROLES } from "./registry.ts";
 import { GROUP_IDS_MAX } from "./duplicates.ts";
-import { DEPARTMENTS, LEVELS, MAX_CHOSEN_ACCOUNTS } from "../addRecords.ts";
+import { DEPARTMENTS, LEVELS, MAX_CHOSEN_ACCOUNTS, MAX_PLAN_COMPANIES } from "../addRecords.ts";
 import { LINE_EDIT_FIELDS, MAX_DEAL_LINES } from "./lineItems.ts";
 import { isCustomObjectName } from "../../../modules/kernel/reportLanguage.ts";
 import { jsonSchema, type FieldSpec, type ObjectValidator, type ValidatorJSON } from "../../../modules/kernel/schema.ts";
@@ -267,7 +267,7 @@ const findBuyers: MethodDecl = {
   ...buyersAtMany, kind: "write", risk: "dangerous",
   label: "Find buyers at companies",
   description: `Search the free sources for the people in the roles you name at 1 to ${MAX_CHOSEN_ACCOUNTS} companies named in ids, and hold them for review; nobody is added until the review is approved. Name levels, departments or titles, or an icpId for that ICP's buyers; with neither, the first active ICP's. Answers value: jobId, how many companies are searched, and the ones skipped with why. Read the job with canon_tam fill_status, the people at each company and why each fits with fill_by_company, keep or leave out single people with choose_fill, and add them with approve_fill, or send the person to /dashboard/imports/<jobId>.`,
-  cost: "Free: searches free sources only and spends no credits.",
+  cost: `Free: spends no credits. Without a data source it runs on the caller's ChatGPT plan, at most ${MAX_PLAN_COMPANIES} companies at a time.`,
   args: { type: "object", value: {
     levels: field({ type: "array", value: choice(LEVELS.map((level) => level.value)) }, "Seniority levels", true), departments: field({ type: "array", value: choice(DEPARTMENTS) }, "Departments", true),
     titles: field({ type: "array", value: { type: "string" } }, "Words in the title", true), icpId: field({ type: "string" }, "ICP whose buyers to find", true),

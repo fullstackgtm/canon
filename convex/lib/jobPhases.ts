@@ -17,7 +17,7 @@ export const PHASE_LABEL = "Find accounts and buyers in your market";
 
 const PROVIDER_LABELS: Record<string, string> = {
   leadsforge: "Leadsforge people search", quickenrich: "QuickEnrich people search", accounts: "Named accounts", names: "Company names",
-  icypeas: "Icypeas (paid)", prospeo: "Prospeo (paid)", crustdata: "Crustdata (paid)",
+  web: "Web search on a ChatGPT plan", icypeas: "Icypeas (paid)", prospeo: "Prospeo (paid)", crustdata: "Crustdata (paid)",
 };
 
 /**
@@ -28,7 +28,7 @@ const PROVIDER_LABELS: Record<string, string> = {
  * every bar when the job ends.
  */
 export function phasesOf(c: Record<string, number>, now: number, final?: "completed" | "failed", total?: number): JobPhase[] {
-  const providers = ["leadsforge", "quickenrich", "accounts", "icypeas", "prospeo", "crustdata"].filter((p) => c[`pending_${p}`] !== undefined || c[`done_${p}`] !== undefined);
+  const providers = ["leadsforge", "quickenrich", "accounts", "web", "icypeas", "prospeo", "crustdata"].filter((p) => c[`pending_${p}`] !== undefined || c[`done_${p}`] !== undefined);
   if (!providers.length) {
     // A job started before per-provider counters still counts all its calls: one bar for them.
     const bar = c.pending !== undefined ? { done: c.tasks ?? 0, total: (c.tasks ?? 0) + Math.max(0, c.pending) } : {};

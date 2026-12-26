@@ -114,7 +114,7 @@ async function availableSteps(ctx: QueryCtx, user: Member, org: Doc<"organizatio
     invite_team: can(user, "members.manage") && invitesEnabled(),
   };
   // Where search is off and this person can turn it on, finding buyers starts with doing that (addRecords.context).
-  return { allowed, manual, csv, connected: onChatgpt || await claudeConnected(ctx, user._id), search: csv && (searchable || maySaveKey(user)), turnOn: !searchable };
+  return { allowed, manual, csv, connected: onChatgpt || await claudeConnected(ctx, user._id), search: csv && (searchable || integrationEnabled("chatgpt") || maySaveKey(user)), turnOn: !searchable && !onChatgpt };
 }
 
 function stepMark(ctx: QueryCtx, orgId: Id<"organizations">, stepId: StepId) {

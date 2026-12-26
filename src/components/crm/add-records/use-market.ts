@@ -16,10 +16,10 @@ const PAUSE_MS = 800;
 
 type Counted = { key: string; preview: Preview };
 
-/** `shown` stays the last count that came back while a new one is fetched or after one fails. */
-export function useMarketPreview(spec: IcpSpec) {
+/** `shown` stays the last count that came back while a new one is fetched or after one fails. `off`: the search has no count to ask for. */
+export function useMarketPreview(spec: IcpSpec, off = false) {
   const session = useViewerSession();
-  const narrow = marketIsNarrow(spec.market);
+  const narrow = !off && marketIsNarrow(spec.market);
   const key = narrow ? JSON.stringify({ market: spec.market, persona: spec.persona, exclude: spec.exclude }) : null;
   const cache = useRef(new Map<string, Preview>());
   const [shown, setShown] = useState<Counted | null>(null);

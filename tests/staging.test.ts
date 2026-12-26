@@ -111,6 +111,26 @@ test("a review adds exactly who was kept one by one, lists just them, and passes
   assert.ok(w.db.rows("reviewedPeople").some((r) => String(r.key).endsWith("/ed")));
 });
 
+test("a web search does not offer again the company or person left out of an earlier one, by name when the address is gone", async () => {
+  const w = review();
+  await w.db.patch("stagedRuns:one", { web: true }); // For an ICP; the next search is for none.
+  await w.call("addBatch", {
+    source: "web", accounts: ["one.test", "two.test"].map((domain) => ({ domain, name: domain, existing: false })),
+    contacts: [{ accountDomain: "one.test", fullName: "Ann Lee", title: "CEO", email: "ann@one.test", existing: false }, { accountDomain: "one.test", fullName: "Bo Roe", title: "CFO", existing: false }],
+  });
+  await w.db.patch("stagedRuns:one", { state: "ready" });
+  const id = (field: string, value: string) => w.db.rows("stagedRecords").find((r) => r[field] === value)!._id;
+  await w.call("choose", { ids: [id("domain", "two.test"), id("fullName", "Ann Lee")], keep: false, selection: {} });
+  await w.call("approve", { selection: {}, choices: (await w.call("run")).choices });
+  await w.drain();
+  const next = "backgroundJobs:next";
+  await w.db.insert("backgroundJobs", { _id: next, orgId: ORG, status: "processing", phases: [] });
+  await w.db.insert("stagedRuns", { jobId: next, orgId: ORG, title: "Again", state: "collecting", web: true, createdAt: 2, expiresAt: Date.now() + 86_400_000 });
+  const screen = async (domain: string) => JSON.parse(JSON.stringify(await w.call("webScreen", { jobId: next, domain, people: [{ fullName: "Ann Lee" }, { fullName: "Cy New" }] })));
+  assert.deepEqual(await screen("one.test"), { company: null, people: [true, false] });
+  assert.equal((await screen("two.test")).company, "left_out");
+});
+
 test("a search at picked accounts lists who is already in the CRM, even without a shared link, and never adds them", async () => {
   const w = review();
   const client = createFakeRecordClient({ store: w.store });

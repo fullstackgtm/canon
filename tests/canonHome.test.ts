@@ -6,7 +6,7 @@ import { getFunctionName } from "convex/server";
 const SITE = "https://canon.example";
 const EMPTY: StartState = {
   readOnly: false, mayRead: true, mayAdd: true, mayEditCompanies: true, mayEditPeople: true, mayLogCalls: true, mayImport: true, companies: 0, people: 0, withEmail: 0, withPhone: 0, ranking: null, icps: 0, mayEditIcps: true, domain: null, suggestion: null, canSuggest: false, research: null,
-  crms: [], crmSyncing: false, connectCrm: "yes", staged: null, finding: false, mailbox: { offered: false, address: null }, chatgpt: { offered: false, connected: false }, marketData: false, mayTurnOnSearch: false, findsEmails: false, contacted: false,
+  crms: [], crmSyncing: false, connectCrm: "yes", staged: null, finding: false, mailbox: { offered: false, address: null }, chatgpt: { offered: false, connected: false }, marketData: false, onPlan: false, mayConnectPlan: false, mayTurnOnSearch: false, findsEmails: false, contacted: false,
 };
 const next = (state: Partial<StartState>, quiet?: boolean) => nextStep({ ...EMPTY, ...state }, SITE, quiet);
 const IN = { companies: 6, people: 5, icps: 1, withEmail: 4, withPhone: 2 };
@@ -55,6 +55,10 @@ test("a step never offers what this install or role can't do", () => {
   // Where search can be turned on they hear how, and still what works without it. An address is looked up only where something can.
   assert.match(text({ mayTurnOnSearch: true }), /settings\/providers.*never ask for it.*search the web/);
   assert.doesNotMatch(text({ ...IN, withEmail: 0, withPhone: 0, marketData: true }), /findEmail/);
+  // Their own ChatGPT plan searches without a sample first, and is spent only after they said yes.
+  assert.match(text({ mayConnectPlan: true, mayTurnOnSearch: true }), /integrations\/chatgpt.*or paste a key from treg/);
+  assert.match(text({ marketData: true, onPlan: true }), /start_market.*on their ChatGPT plan.*ask before/);
+  assert.doesNotMatch(text({ marketData: true, onPlan: true }), /preview_market|free sample/);
   assert.match(text({}), /dashboard\/integrations/);
   assert.match(text({ connectCrm: "role" }), /an admin does that/);
   assert.match(text({ connectCrm: "install" }), /can't connect a CRM until whoever runs it/);

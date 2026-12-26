@@ -122,7 +122,7 @@ test("checklist writes refuse preview and unauthorized members and mark only the
 });
 
 test("where companies can be searched for, or an admin can turn that on, setup asks who they sell to and then opens that search", async (t) => {
-  t.after(() => { delete env.TREG_TOKEN; });
+  t.after(() => { delete env.TREG_TOKEN; env.TOKEN_ENCRYPTION_KEY = "fixture"; });
   for (const key of ["fixture", undefined]) {
     if (key) env.TREG_TOKEN = key; else delete env.TREG_TOKEN;
     const ctx = workspace();
@@ -130,9 +130,12 @@ test("where companies can be searched for, or an admin can turn that on, setup a
     assert.deepEqual([(await next())?.label, (await next())?.href], ["Say who you sell to", "/dashboard/icps"]);
     await ctx.db.insert("icps", { _id: "clinics", orgId: "org", name: "Clinics", active: true, spec: emptySpec() });
     assert.deepEqual([(await next())?.label, (await next())?.href], ["Find your first companies and buyers", "/dashboard/accounts?fill=clinics"]);
-    // A manager can't save the key, so where there is none they start from what they know.
+    // A manager can't save the key but can search on a ChatGPT plan. With neither to be had they start from what they know.
     await ctx.db.patch("owner", { role: "manager" });
+    assert.equal((await next())?.href, "/dashboard/accounts?fill=clinics");
+    delete env.TOKEN_ENCRYPTION_KEY;
     assert.equal((await next())?.href, key ? "/dashboard/accounts?fill=clinics" : "/dashboard/accounts?fill=new");
+    env.TOKEN_ENCRYPTION_KEY = "fixture";
   }
   // Someone leaving a CRM Canon doesn't connect to brings its files in first.
   const moving = workspace();
@@ -142,7 +145,9 @@ test("where companies can be searched for, or an admin can turn that on, setup a
   assert.deepEqual([first?.label, first?.href], ["Bring in your CRM's files", "/dashboard/integrations/move"]);
 });
 
-test("a core workspace offers only usable record entry paths and needs no research provider", async () => {
+test("a core workspace offers only usable record entry paths and needs no research provider", async (t) => {
+  delete env.TOKEN_ENCRYPTION_KEY; // No ChatGPT plan can be connected here.
+  t.after(() => { env.TOKEN_ENCRYPTION_KEY = "fixture"; });
   const ctx = workspace();
   await ctx.db.patch("owner", { role: "manager" });
   const next = (await checklist(ctx)).find((step) => !step.skippable && !step.done);
@@ -199,7 +204,9 @@ test("single account and CSV writes earn durable workspace progress only after a
   }
 });
 
-test("a saved plan still offers the first account until an import actually saves one", async () => {
+test("a saved plan still offers the first account until an import actually saves one", async (t) => {
+  delete env.TOKEN_ENCRYPTION_KEY; // No ChatGPT plan can be connected here.
+  t.after(() => { env.TOKEN_ENCRYPTION_KEY = "fixture"; });
   const ctx = workspace();
   await ctx.db.patch("org", { startingPlan });
   const session = await ctx.db.insert("researchSessions", { claimedByOrgId: "org", importStatus: "failed", importedAccounts: 0 });

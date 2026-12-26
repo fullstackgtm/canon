@@ -11,6 +11,8 @@ import { can } from "../../../convex/lib/capabilities.ts";
 import { companyWords, showsCustomers } from "../../../convex/lib/customers.ts";
 import { homeOrder, meetingsOn, type HomeItem } from "../../../convex/lib/homeOrder.ts";
 import { validTimezone, zoneOf } from "../../../convex/lib/timeZone.ts";
+import { MAX_PLAN_COMPANIES } from "../../../convex/lib/addRecords.ts";
+import { canSearch, onPlan } from "../../lib/fill-prefill.ts";
 import { siteUrl } from "../../lib/siteUrl.ts";
 import type { CanonTool } from "./_canonTools.ts";
 import { groupTool, local, readAction, type ToolClient } from "./_canonJobTools.ts";
@@ -43,8 +45,10 @@ export type StartState = {
   chatgpt: { offered: boolean; connected: boolean };
   /** Canon can look up companies, people and addresses itself here, and their role may start it. */
   marketData: boolean;
-  /** Search is off, and this person may turn it on with a key of their own. */
-  mayTurnOnSearch: boolean;
+  /** That runs on this person's ChatGPT plan: a few companies at a time, with no sample first. */
+  onPlan: boolean;
+  /** Search is off, and this person may turn it on: by connecting their ChatGPT plan, or with a key of their own. */
+  mayConnectPlan: boolean; mayTurnOnSearch: boolean;
   /** Something here can look up a work email. */
   findsEmails: boolean;
   /** An email or a call of this person's is on record. */
@@ -70,9 +74,15 @@ export function nextStep(s: StartState, site: string, quiet = false): Next {
       : s.suggestion === "running" ? "Canon is working out who they sell to from their website. Read canon_icp suggestion until it is ready."
         : s.research ? `Research on ${s.research} at signup already found who they sell to. Ask if you may start from it, save it with canon_icp import_research, read it with canon_icp tree, and tell them in one sentence so they can correct it (canon_icp update).`
         : `${s.canSuggest ? `${s.domain ? `canon_icp suggest ${s.suggestion === "failed" ? "{retry:true} tries again: it " : ""}reads ${s.domain}` : "Ask for their company's website: canon_icp suggest {domain} reads it"} and proposes who they sell to. Or ask` : `Ask${s.domain ? ` (or read ${s.domain} first, so they only have to confirm)` : ""}`} which companies they sell to and who buys there. Say it back in one sentence, and when they agree save it with canon_icp create, as one query line.`;
-  const findCompanies = s.marketData
+  const turnOn = [
+    s.mayConnectPlan && `connect their ChatGPT plan at ${site}/dashboard/integrations/chatgpt, which lets Canon search the web for up to ${MAX_PLAN_COMPANIES} companies at a time`,
+    s.mayTurnOnSearch && `paste a key from treg.to, a separate data service for larger lists, at ${site}/dashboard/settings/providers. What it costs is written there. They paste it themselves: never ask for it`,
+  ].filter(Boolean).join(", or ");
+  const findCompanies = s.marketData && s.onPlan
+    ? `Then canon_tam start_market with that market and buyer (and icpKey once it is saved) searches the web on their ChatGPT plan for up to ${MAX_PLAN_COMPANIES} companies and the buyers there. Tell them it uses their plan, and ask before you start it. It takes a few minutes: follow canon_tam fill_status, then show what it holds for review, each with the page and sentence it was found on.`
+    : s.marketData
     ? "Then canon_tam preview_market with that market and buyer shows a free sample, and start_market finds the companies for their review."
-    : `Canon can't search for companies for them${s.mayTurnOnSearch ? ` until they paste a key from treg.to, a separate data service, at ${site}/dashboard/settings/providers. What it costs is written there. They paste it themselves: never ask for it` : ""}. If you can search the web, find about ten real companies that fit and a buyer at each, show the list with where you found each one, and add the ones they pick with canon_upsert_accounts, then canon_upsert_contacts. Never make up a company, a person or an address. If you can't search, ask them to name a few.`;
+    : `Canon can't search for companies for them${turnOn && ` until they ${turnOn}`}. If you can search the web, find about ten real companies that fit and a buyer at each, show the list with where you found each one, and add the ones they pick with canon_upsert_accounts, then canon_upsert_contacts. Never make up a company, a person or an address. If you can't search, ask them to name a few.`;
 
   if (!s.companies && !s.people && !s.mayAdd) return { step: "ask_admin", do: "They can see no companies or people yet, and their role can't add any. Ask an admin to add some, or to make them the owner of a few. Then call canon_home start again." };
   if (!s.companies && !s.people) return {
@@ -112,7 +122,7 @@ export function nextStep(s: StartState, site: string, quiet = false): Next {
   if (!reachable) return {
     step: "find_a_person", do: `Nobody in the workspace has an email address or a phone number. ${s.people ? "Someone with a LinkedIn profile (canon_list_records on contact, filter linkedinUrl notEmpty) can still be written to: check canon_home may_contact, write a note under 200 characters with your person, have them send it themselves on LinkedIn, and only when they say it's sent save it with canon_email record_sent {contactId, channel:\"linkedin\", body}. Otherwise show" : "Show"} the companies that fit best (${best}) with why, and ask which to start with. ${
       s.people ? "Find the right person there with canon_list_records on contact and ask for their address." : "Ask who the buyer there is and how to reach them."} ${
-      s.marketData ? "Canon can look for buyers: canon_call findBuyers on the companies they pick is free and holds who it finds for review, so call canon_home start again after it. " : "If you can search the web, look for the buyer there and show where you found them. "}${s.findsEmails ? "canon_call findEmail on a person here charges credits when it finds an address: ask before you run it. " : ""}${s.mayAdd ? "Save them with canon_upsert_contacts." : s.mayEditPeople ? "Their role can't add people: save an address on someone already here with canon_records update_rows, and ask an admin to add anyone new." : "Their role can't save people or addresses: ask an admin to add what you find."} Never guess an address.`,
+      s.marketData ? `Canon can look for buyers: canon_call findBuyers on the companies they pick ${s.onPlan ? `(at most ${MAX_PLAN_COMPANIES}) runs on their ChatGPT plan, so ask first, and` : "is free and"} holds who it finds for review, so call canon_home start again after it. ` : "If you can search the web, look for the buyer there and show where you found them. "}${s.findsEmails ? "canon_call findEmail on a person here charges credits when it finds an address: ask before you run it. " : ""}${s.mayAdd ? "Save them with canon_upsert_contacts." : s.mayEditPeople ? "Their role can't add people: save an address on someone already here with canon_records update_rows, and ask an admin to add anyone new." : "Their role can't save people or addresses: ask an admin to add what you find."} Never guess an address.`,
   };
   // Only when none is ranked: with some, the best of those are who to start with.
   const missing = Object.entries(s.ranking?.missing ?? {});
@@ -187,7 +197,9 @@ async function startState(convex: ToolClient): Promise<{ workspace: string | nul
       finding: fills?.some((f) => f.state === "collecting" && (f.status === "pending" || f.status === "processing")) === true,
       mailbox: mailboxes && { offered: mailboxes.configured, address: mailbox?.address ?? null },
       chatgpt,
-      marketData: adding?.configured === true && adding.canChoose,
+      marketData: adding !== null && canSearch(adding) && adding.canChoose,
+      onPlan: adding !== null && onPlan(adding),
+      mayConnectPlan: adding?.plan?.connected === false && adding.canChoose,
       mayTurnOnSearch: adding?.configured === false && adding.mayTurnOn,
       findsEmails: providers?.capabilities?.some((c) => c.capability === "email.find" && c.ready) === true,
       contacted: Boolean(emailed) || Boolean(calls),

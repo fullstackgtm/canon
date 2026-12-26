@@ -7232,6 +7232,8 @@ export default defineSchema({
     asked: v.optional(askedValidator),
     /** The accounts the search was for, when a person picked them: the review goes through them one by one. */
     companies: v.optional(searchedCompanies),
+    /** It searched the public web on a person's plan: the companies left out of its review are passed on too, with or without an ICP. */
+    web: v.optional(v.literal(true)),
     /** The groups and keywords the review was left on (lib/staging.ts Selection). */
     selection: v.optional(selectionValidator),
     /** Counts every change to a single record's tick and every start and end of a search on this run, so an approval can tell that the numbers it was shown are old. */

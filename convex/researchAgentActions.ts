@@ -83,7 +83,7 @@ const direct = (url: string) =>
   }).then((r) => (r.status >= 200 && r.status < 300 ? { text: new TextDecoder().decode(r.body), finalUrl: r.finalUrl } : null)).catch(() => null);
 
 /** Plain fetch of any public page; the homepage also falls back to the fetch Worker (text only, no links). */
-export const fetchPage = async (url: string, signal?: AbortSignal): Promise<FetchedPage | null> => {
+export const fetchPage = async (url: string, signal?: AbortSignal, parse: (html: string, url: string) => FetchedPage = pageFromHtml): Promise<FetchedPage | null> => {
   // The DNS-pinned client has only a per-hop timeout. Stop waiting and prevent further fallbacks on abort.
   const read = async (target: string) => {
     if (!signal) return direct(target);
@@ -101,7 +101,7 @@ export const fetchPage = async (url: string, signal?: AbortSignal): Promise<Fetc
   };
   const res = await read(url);
   if (res) {
-    const page = pageFromHtml(res.text, res.finalUrl || url);
+    const page = parse(res.text, res.finalUrl || url);
     if (page.text.length >= MIN_TEXT || !isHomepage(url)) return page.text ? page : null;
   }
   if (!isHomepage(url)) return null;
@@ -112,7 +112,7 @@ export const fetchPage = async (url: string, signal?: AbortSignal): Promise<Fetc
   }).catch(() => null);
   signal?.throwIfAborted();
   if (!home) return null;
-  const page = home.via === "worker" ? { url: home.finalUrl, text: htmlText(home.text), links: [] } : pageFromHtml(home.text, home.finalUrl);
+  const page = home.via === "worker" ? { url: home.finalUrl, text: htmlText(home.text), links: [] } : parse(home.text, home.finalUrl);
   return page.text ? page : null;
 };
 

@@ -237,13 +237,13 @@ function Review({ jobId, run }: { jobId: Id<"backgroundJobs">; run: Run }) {
       )}
       {run.state === "ready" && run.companies && (
         <div role="status" className={cn(card, "flex flex-wrap items-center justify-between gap-3 space-y-0")}>
-          <p>{run.unfinished ? `This search didn't finish, so people may be missing. ${run.unfinished} Nothing was charged.` : all.contacts ? "Not who you want? Look for other roles at the same companies." : "Nobody was found in these roles. Try others, or open a company to search its website."}</p>
+          <p>{run.unfinished ? `This search didn't finish, so people may be missing. ${run.unfinished} Nothing was charged.` : all.contacts ? "Not who you want? Look for other roles at the same companies." : "Nobody was found in these roles. Try others, or open a company to search its website."}{run.web && !run.unfinished && run.fill?.detail && <span className="mt-1 block text-muted-foreground">{run.fill.detail}</span>}</p>
           {run.canApprove && <OtherRoles run={run} label={run.unfinished ? "Search again" : undefined} />}
         </div>
       )}
       {run.state === "ready" && !run.companies && (empty || run.fill?.detail) && (
         <div role="status" className={card}>
-          <p>{run.fill?.status === "failed" && <strong>The search failed. </strong>}{empty && run.fill?.status !== "failed" ? "No companies or people matched this search. Try a wider one: more industries, sizes, places or job titles." : run.fill?.detail}</p>
+          <p>{run.fill?.status === "failed" && <strong>The search failed. </strong>}{empty && !run.web && run.fill?.status !== "failed" ? "No companies or people matched this search. Try a wider one: more industries, sizes, places or job titles." : run.fill?.detail}</p>
           {!!run.passedOver && <p>{plural(run.passedOver, "person", "people")} left out because you passed on them before.</p>}
           {run.fill?.retryAt && <p>Canon tries again at {new Date(run.fill.retryAt).toLocaleString()}. You don&apos;t need to do anything.</p>}
           {run.fill && <SearchAgain fill={run.fill} icp={run.icp} label={empty ? "Change the search" : undefined} />}
@@ -304,7 +304,7 @@ function Review({ jobId, run }: { jobId: Id<"backgroundJobs">; run: Run }) {
             ))}
             <p className="text-xs text-muted-foreground">
               {run.companies ? "People already in your CRM are listed but never added again." : "Leaving out a company leaves out its people too, and keeping it again brings back those the groups below let through. Keeping a person keeps their company."}
-              {run.icp && ` Once you add your choice, daily imports for ${run.icp.name} skip everyone you left out for 90 days.`}
+              {run.web ? " Once you add your choice, the next search on a ChatGPT plan skips the companies and people you left out for 90 days." : run.icp && ` Once you add your choice, daily imports for ${run.icp.name} skip everyone you left out for 90 days.`}
             </p>
           </fieldset>
 

@@ -359,7 +359,7 @@ function ContactsView() {
         </>,
       })
     )}>
-      {importJob ? <LandedBanner jobId={importJob} object="contact" first={visibleRows[0]} emails={{ missing: noEmail.length, find: () => { setSelected(new Set(noEmail.map((row) => row.id))); setBulkOpen(true); } }} onFinished={() => setAdded((n) => n + 1)} /> : <><JobChanges /><CallSuggestions kind="contact" className="mb-4" /></>}
+      {importJob ? <LandedBanner jobId={importJob} object="contact" people={visibleRows} emails={{ missing: noEmail.length, find: () => { setSelected(new Set(noEmail.map((row) => row.id))); setBulkOpen(true); } }} onFinished={() => setAdded((n) => n + 1)} /> : <><JobChanges /><CallSuggestions kind="contact" className="mb-4" /></>}
       {fieldOpen && <AiFieldDialog open={fieldOpen} onOpenChange={setFieldOpen} defaultEntityType="contact" />}
       {read.kind === "loading" && <p role="status" className="mb-2 text-xs text-muted-foreground">{rows ? "Updating people…" : "Loading people…"}</p>}
       {read.kind === "failed" && <ReadFailure message={read.message} retry={() => void load(true)} retained={rows !== null} />}

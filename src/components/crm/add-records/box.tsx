@@ -16,13 +16,13 @@ import { marketIsNarrow } from "../../../../convex/lib/addRecords";
 import { emptySpec } from "../../../../convex/lib/icps";
 import { industryLabel } from "../../../../modules/kernel/industries";
 import type { IcpSpec } from "../../../../modules/kernel/icpSpec";
-import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
+import { canSearch, mayTurnOnSearch, onPlan, WHO_CAN_SEARCH } from "@/lib/fill-prefill";
 import { SHEET_ACCEPT } from "@/lib/sheet-accept";
 import { refusedByName } from "@/lib/spreadsheet-file";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { DialogClose } from "@/components/ui/dialog";
 import { viewerToast } from "@/lib/viewer-toast";
-import { TurnOnSearch, WithoutKey } from "../turn-on-search";
+import { LargerLists, PlanSearch, TurnOnSearch, WithoutKey } from "../turn-on-search";
 import { CompanyEntry, type Buyers } from "./companies";
 import type { Met } from "./met";
 import { CANT_ADD, PeopleEntry } from "./people";
@@ -92,6 +92,23 @@ function Searches({ object, ctx, onSearch }: Pick<AddProps, "object" | "ctx"> & 
   );
 }
 
+/** Letting Canon look for them: the searches it can run, how to turn that on, or what works without it. */
+function FindMore({ object, ctx, importable, onSearch }: { object: AddProps["object"]; ctx: AddProps["ctx"]; importable: boolean; onSearch: (search: Search) => void }) {
+  if (canSearch(ctx)) return !ctx.canChoose ? <p className={quiet}>{WHO_CAN_SEARCH}</p> : (
+    <>
+      <Searches object={object} ctx={ctx} onSearch={onSearch} />
+      {onPlan(ctx) && <><h3 className={heading}>Runs on your ChatGPT plan</h3><PlanSearch />{ctx.mayTurnOn && <LargerLists />}</>}
+    </>
+  );
+  if (ctx.canChoose && mayTurnOnSearch(ctx)) return <TurnOnSearch />;
+  return (
+    <>
+      <p className={quiet} role="status">Search is off here, so Canon can&apos;t find new records for you. Type or paste them above{importable ? ", or choose an Excel or CSV file" : ""}. An admin can say whether search can be turned on.</p>
+      <WithoutKey />
+    </>
+  );
+}
+
 export function AddBox({ text, onSearch, onDone, ...rest }: Omit<AddProps, "importable"> & { text: string; onSearch: (search: Search) => void }) {
   const { object, ctx, onText, onImport } = rest;
   const session = useViewerSession();
@@ -145,12 +162,7 @@ export function AddBox({ text, onSearch, onDone, ...rest }: Omit<AddProps, "impo
             {importable && <p className={`${quiet} mb-3`}>A file can be Excel or CSV. From Google Sheets, copy the cells and paste them above, or download the sheet as Excel.</p>}
             {ctx.mayConnectCrm && <p className={`${quiet} mb-3`}>Use HubSpot or Salesforce now? <DialogClose asChild><Link href="/dashboard/integrations" className={textLink}>Connect it</Link></DialogClose> and Canon brings in what is there.</p>}
             {importable && <p className={`${quiet} mb-3`}>Leaving another CRM? <DialogClose asChild><Link href="/dashboard/integrations/move" className={textLink}>Bring in the files it exports</Link></DialogClose></p>}
-            {ctx.canChoose && ctx.configured ? <Searches object={object} ctx={ctx} onSearch={onSearch} />
-              : ctx.configured ? <p className={quiet}>{WHO_CAN_SEARCH}</p> : ctx.mayTurnOn ? <TurnOnSearch />
-              : <>
-                <p className={quiet} role="status">Search is off here, so Canon can&apos;t find new records for you. Type or paste them above{importable ? ", or choose an Excel or CSV file" : ""}. An admin can say whether search can be turned on.</p>
-                <WithoutKey />
-              </>}
+            <FindMore object={object} ctx={ctx} importable={importable} onSearch={onSearch} />
           </div>
         )}
         {entry.kind === "companies" && <CompanyEntry {...props} entry={entry} buyers={buyers} setBuyers={setBuyers} />}

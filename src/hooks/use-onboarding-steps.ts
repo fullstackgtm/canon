@@ -40,7 +40,7 @@ const EITHER_PLAN = { label: "Connect your ChatGPT or Claude plan", hint: `${HIN
 const FIND = {
   icp: { label: "Say who you sell to", hint: "Your website or a sentence is enough. Then Canon finds companies and buyers that fit." },
   records: { label: "Find your first companies and buyers", hint: "Canon looks for ones that fit your ideal customer, and you choose who to keep. Or add your own by name, website or spreadsheet." },
-  turnOn: "First turn on search with a key from treg, a separate data service. Then Canon looks for ones that fit, and you choose who to keep. Or add your own by name, website or spreadsheet.",
+  turnOn: "First turn on search: with your ChatGPT plan where this Canon offers it, or a key from treg, a separate data service. Then Canon looks for ones that fit, and you choose who to keep. Or add your own by name, website or spreadsheet.",
 };
 const entryHint = ({ manual, csv }: { manual: boolean; csv: boolean }) => (!manual ? "Choose a spreadsheet file." : csv ? "Type its name or website, or choose a spreadsheet of the companies, people and deals you have." : "Type its name or website.");
 

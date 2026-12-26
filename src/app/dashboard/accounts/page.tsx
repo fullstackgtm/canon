@@ -471,10 +471,10 @@ function AccountsView() {
 
   const selectedRows = (shownRows ?? rows ?? []).filter((row) => selected.has(row.id));
   const selectedCount = selectedRows.length;
-  // New business starts with companies still to win; a customer can still be ticked by hand.
-  const toWin = (shownRows ?? rows ?? []).filter((row) => !isCustomerRow(row)).slice(0, FIRST_PICK);
   const assign = useAssignOwner({ selected: selectedRows, onDone: (left) => { setSelected(new Set(left)); setAdded((n) => n + 1); } });
   const search = useBuyerSearch();
+  // New business starts with companies still to win; a customer can still be ticked by hand.
+  const toWin = (shownRows ?? rows ?? []).filter((row) => !isCustomerRow(row)).slice(0, Math.min(FIRST_PICK, search.most));
   const selectable = canArchive || assign.canAssign || search.mayRun || search.mayAdd;
   // The table scrolls sideways on a narrow screen: a pinned name column's edge once scrolled, a fade while more is right.
   const scroller = useRef<HTMLDivElement>(null);
