@@ -58,7 +58,7 @@ import { cn, getErrorMessage } from "@/lib/utils";
 type Run = FunctionReturnType<typeof api.modules.report>;
 type Of<C extends Node["c"]> = Extract<Node, { c: C }>;
 export type Palette = { fields: ReportField[]; none: boolean; title?: string };
-export type ReportEnv = { module: string; currency?: string; dashboards?: string | null; readOnly?: boolean; members: ReadonlyArray<{ id: string; name: string }>; palette: Readonly<Record<string, Palette>>; query: Readonly<Record<string, string>>; setQuery: (c: Record<string, string | null>) => void; fiscalYearStartMonth?: number };
+export type ReportEnv = { module: string; moduleId: string; currency?: string; dashboards?: string | null; readOnly?: boolean; members: ReadonlyArray<{ id: string; name: string }>; palette: Readonly<Record<string, Palette>>; query: Readonly<Record<string, string>>; setQuery: (c: Record<string, string | null>) => void; fiscalYearStartMonth?: number };
 
 const btn = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
 /** How many times a report still catching up is asked again, and how long before each ask. */
@@ -538,7 +538,7 @@ export function ModuleReport({ n, env }: { n: Of<"report">; env: ReportEnv }) {
           {(!active || copying) && !env.readOnly && <input className="h-7 w-40 rounded border border-border bg-background px-2 text-xs" aria-label="Name to save as" placeholder={copying ? `${active!.name} (copy)` : "Name to save as"} value={name} onChange={(e) => setName(e.target.value)} />}
           <button type="button" className={btn} onClick={() => void saveAs(copying ? false : active?.shared ?? false)} disabled={env.readOnly || saving || (!!active && !copying && !dirty)} title={env.readOnly ? "Saving is off in this preview" : undefined}><Save className="size-3.5" />{copying ? "Save as copy" : "Save"}</button>
           <button type="button" className={cn(btn, "border-primary bg-primary text-primary-foreground hover:bg-primary/90")} onClick={() => void saveAs(true)} disabled={env.readOnly || saving || (!!active && active.shared && !dirty)}><Share2 className="size-3.5" />{active?.shared ? "Save shared" : "Share"}</button>
-          {active && env.module === "@canon/reports" && !env.readOnly && <ShareReport reportId={active._id} />}
+          {active && env.moduleId === "@canon/reports" && !env.readOnly && <ShareReport key={active._id} reportId={active._id} />}
           {active && env.dashboards && <ModulePinControl reportId={active._id} env={env} />}
           {active?.mine && <button type="button" className={btn} aria-label="Delete saved report" disabled={env.readOnly} onClick={() => setDeleting(true)}><Trash2 className="size-3.5" /></button>}
           {deleting && active && <ConfirmDialog title={`Delete ${active.name}?`} description="The report goes for everyone it is shared with." confirmLabel="Delete" destructive onClose={() => setDeleting(false)}

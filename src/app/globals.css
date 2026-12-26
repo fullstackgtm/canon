@@ -178,8 +178,9 @@
     letter-spacing: 0;
   }
 
+  /* A card in a card loses its box. A dialog opened from a card renders inside it and keeps its own. */
   .dashboard-ui :is(.rounded-xl, .rounded-lg).border
-    :is(.rounded-xl, .rounded-lg).border {
+    :is(.rounded-xl, .rounded-lg).border:not([data-slot="dialog-content"]) {
     border-color: transparent !important;
     background-color: transparent !important;
     box-shadow: none !important;

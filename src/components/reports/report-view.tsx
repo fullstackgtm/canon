@@ -8,10 +8,11 @@ const subscribeHash = (notify: () => void) => {
   return () => window.removeEventListener("hashchange", notify);
 };
 export function ReportView() {
-  const token = useSyncExternalStore(subscribeHash, () => window.location.hash.slice(1), () => "");
+  const token = useSyncExternalStore(subscribeHash, () => window.location.hash.slice(1), () => null);
   const [version, setVersion] = useState<number>();
   const result = useQuery(api.reportViews.read, token ? { token, version } : "skip");
-  if (!token || result === undefined) return <p className="p-6 text-sm">Opening shared report…</p>;
+  if (token === "") return <p className="p-6 text-sm">This link is incomplete. Open the full link you were sent again.</p>;
+  if (result === undefined) return <p className="p-6 text-sm">Opening shared report…</p>;
   if (!result) return <p className="p-6 text-sm">This report is unavailable. Workspace links require a signed-in member.</p>;
   return <main className="mx-auto max-w-5xl space-y-4 p-6">
     <h1 className="font-display text-2xl">{result.title}</h1>

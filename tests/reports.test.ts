@@ -200,6 +200,7 @@ test("snapshot token lookup gates latest and historical versions, and revocation
   const token = "ab".repeat(32);
   const db = memoryDb({
     organizations: [{ _id: "a" }],
+    reports: [{ _id: "report", orgId: "a" }],
     reportViews: [{ _id: "view", reportId: "report", orgId: "a", createdBy: "owner", tokenHash: await sha256(token), visibility: "workspace", version: 2 }],
     reportViewVersions: [1, 2].map(version => ({ _id: "v" + version, viewId: "view", version, title: "Snapshot", headers: [], rows: [], total: [] })),
   });
@@ -214,6 +215,11 @@ test("snapshot token lookup gates latest and historical versions, and revocation
   await db.patch("a", { clerkDeletedAt: 123 });
   assert.equal(await handlers.read.handler({ ...ctx, user: null }, { token }), null);
   await db.patch("a", { clerkDeletedAt: undefined });
+  // Deleting the report ends its links.
+  const report = (await db.get("report"))!;
+  await db.delete("report");
+  assert.equal(await handlers.read.handler({ ...ctx, user: null }, { token }), null);
+  await db.insert("reports", report);
   await assert.rejects(handlers.revoke.handler({ ...ctx, user: { ...ctx.user, orgId: "b", role: "admin" } }, { reportId: "report", viewId: "view" }));
   await handlers.revoke.handler(ctx, { reportId: "report", viewId: "view" });
   for (const version of [undefined, 1]) assert.equal(await handlers.read.handler({ ...ctx, user: null }, { token, version }), null);

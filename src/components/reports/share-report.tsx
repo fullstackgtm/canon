@@ -5,12 +5,18 @@ import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { SelectField } from "@/components/ui/select";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { OnlyThisComputer } from "@/components/only-this-computer";
 import { getErrorMessage } from "@/lib/utils";
+
+const AUDIENCE = { workspace: "Workspace members", public: "Anyone with the link" } as const;
 
 export function ShareReport({ reportId }: { reportId: Id<"reports"> }) {
   const [open, setOpen] = useState(false);
-  const [visibility, setVisibility] = useState<"workspace" | "public">("workspace");
-  const [url, setUrl] = useState("");
+  const [visibility, setVisibility] = useState<keyof typeof AUDIENCE>("workspace");
+  const [made, setMade] = useState<{ viewId: Id<"reportViews">; url: string } | null>(null);
+  const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
   const { run, busy } = useViewerTask();
   const views = useQuery(api.reportViews.list, open ? { reportId } : "skip");
@@ -22,29 +28,56 @@ export function ShareReport({ reportId }: { reportId: Id<"reports"> }) {
       (client) => client.action(api.reportViews.create, view
         ? { reportId, viewId: view._id, visibility: view.visibility }
         : { reportId, visibility }),
-      (result) => { if (!view) setUrl(window.location.origin + result.path); },
+      (result) => { if (!view) { setMade({ viewId: result.viewId, url: window.location.origin + result.path }); setCopied(false); } },
       fail,
     );
   }
 
-  function revoke(viewId: NonNullable<typeof views>[number]["_id"]) {
+  function revoke(viewId: Id<"reportViews">) {
     setError("");
-    void run((client) => client.mutation(api.reportViews.revoke, { reportId, viewId }), undefined, fail);
+    void run((client) => client.mutation(api.reportViews.revoke, { reportId, viewId }), () => { setMade((m) => (m?.viewId === viewId ? null : m)); }, fail);
   }
-  return <div className="relative">
-    <button type="button" className="border border-border px-2 py-1 text-xs" onClick={() => setOpen(!open)}>Share snapshot</button>
-    {open && <section className="absolute right-0 top-full z-30 mt-1 w-80 space-y-3 border border-border bg-popover p-4 text-xs shadow-lg">
-      <h2 className="font-semibold">Shared views</h2><p>Publish the saved report as a snapshot. Copy the link now; it is shown once.</p>
-      <SelectField aria-label="View visibility" value={visibility} onValueChange={v => setVisibility(v as typeof visibility)} options={[
-        { value: "workspace", label: "Workspace members" },
-        ...(settings?.admin || settings?.publicSharing === "members" ? [{ value: "public", label: "Anyone with the link" }] : []),
-      ]} />
-      <button disabled={busy} className="border px-2 py-1" onClick={() => publish()}>Publish view</button>
-      {url && <input aria-label="Shared view link" className="w-full border bg-background p-2" readOnly value={url} onFocus={e => e.target.select()} />}
-      {views?.map(v => <div key={v._id} className="flex flex-wrap items-center gap-2 border-t pt-2"><span>{v.visibility} · v{v.version}{v.revokedAt !== undefined ? " · Revoked" : ""}</span>{v.revokedAt === undefined && <><button disabled={busy} className="underline" onClick={() => publish(v)}>Refresh</button><button disabled={busy} className="underline" onClick={() => revoke(v._id)}>Revoke</button></>}</div>)}
-      {error && <p role="alert" className="text-destructive">{error}</p>}
-    </section>}
-  </div>;
+  function copy(url: string) {
+    setError("");
+    setCopied(false);
+    void run((client) => client.step(() => navigator.clipboard.writeText(url)), () => { setCopied(true); }, () => { setError("Couldn't copy. Select the link and copy it by hand."); });
+  }
+  // Closing while a view is being published would lose its link, which is shown once.
+  function change(next: boolean) {
+    if (!next && busy) return;
+    setOpen(next);
+    if (!next) { setMade(null); setError(""); }
+  }
+  return <Dialog open={open} onOpenChange={change}>
+    <DialogTrigger asChild><button type="button" className="border border-border px-2 py-1 text-xs font-medium hover:bg-muted">Share snapshot</button></DialogTrigger>
+    <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md [&>*]:min-w-0">
+      <DialogHeader><DialogTitle>Share snapshot</DialogTitle><DialogDescription>Publish this report as it was last saved, with the numbers you can see now. Copy the link when it appears: it is shown once.</DialogDescription></DialogHeader>
+      <div className="flex flex-wrap items-center gap-2">
+        <SelectField aria-label="Who can open the link" className="min-w-0 flex-1" value={visibility} onValueChange={(v) => setVisibility(v as typeof visibility)} options={[
+          { value: "workspace", label: AUDIENCE.workspace },
+          ...(settings?.admin || settings?.publicSharing === "members" ? [{ value: "public", label: AUDIENCE.public }] : []),
+        ]} />
+        <Button size="sm" disabled={busy} onClick={() => publish()}>Publish view</Button>
+      </div>
+      {made && <div className="space-y-2">
+        <OnlyThisComputer />
+        <div className="flex gap-2">
+          <input aria-label="Shared view link" className="min-w-0 flex-1 border border-input bg-background px-2 text-sm" readOnly value={made.url} onFocus={(e) => e.target.select()} />
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => copy(made.url)}>{copied ? "Copied" : "Copy link"}</Button>
+        </div>
+      </div>}
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {!!views?.length && <ul aria-label="Shared views" className="divide-y divide-border border-y border-border text-sm">
+        {views.map((v) => <li key={v._id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
+          <span className="min-w-0 flex-1">{AUDIENCE[v.visibility]}<span className="block text-xs text-muted-foreground">Created {new Date(v._creationTime).toLocaleString()} · version {v.version}</span></span>
+          {v.revokedAt !== undefined ? <span className="text-xs text-muted-foreground">Revoked</span> : <>
+            <button type="button" disabled={busy} className="underline disabled:opacity-50" onClick={() => publish(v)}>Refresh</button>
+            <button type="button" disabled={busy} className="underline disabled:opacity-50" onClick={() => revoke(v._id)}>Revoke</button>
+          </>}
+        </li>)}
+      </ul>}
+    </DialogContent>
+  </Dialog>;
 }
 
 export function ReportSharingSettings() {

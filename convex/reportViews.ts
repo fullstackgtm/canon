@@ -87,6 +87,8 @@ export const read = query({ args: { token: v.string(), version: v.optional(v.num
   const org = view ? await ctx.db.get(view.orgId) : null;
   const user = await getCurrentUser(ctx);
   if (!viewAccessible(view, user?.orgId, org?.clerkDeletedAt !== undefined) || !view) return null;
+  // Deleting a report ends its links: nobody could revoke them after that.
+  if (!await ctx.db.get(view.reportId)) return null;
   const result = await ctx.db.query("reportViewVersions").withIndex("by_viewId_version", q => q.eq("viewId", view._id).eq("version", a.version ?? view.version)).unique();
   if (!result) return null;
   const { version, publishedAt, title, headers, rows, total, truncated, note } = result;
