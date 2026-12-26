@@ -32,6 +32,7 @@ const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "dealCommittee:forDeal",
   "dealEmails:forDealScoped",
   "dealEmails:openFile",
+  "dealEmails:unconfirmedScoped",
   "dealPlays:get",
   "dealPlays:list",
   "deals:forCompanyScoped",

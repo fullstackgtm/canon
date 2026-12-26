@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { useQuery } from "convex/react";
-import { FileText, Loader2, Paperclip, X } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { DealPeople } from "../../../convex/dealCommittee";
 import type { AttachedFile } from "../../../convex/dealEmails";
-import { CC_MAX, FILE_BYTES_MAX, FILES_MAX, pdfProblem, proposalStages, readCc } from "../../../convex/lib/email/deal";
+import { CC_MAX, proposalStages, readCc } from "../../../convex/lib/email/deal";
 import type { Pipeline } from "../../../convex/lib/pipelines";
 import { RecordLink } from "@/components/records/record-context";
 import { btn } from "@/components/records/record-parts";
@@ -14,9 +14,10 @@ import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { SelectField } from "@/components/ui/select";
 import { localDay } from "@/lib/my-tasks";
-import { getErrorMessage } from "@/lib/utils";
+import { useReplies } from "./buyer-replies";
 import { ComposeEmail } from "./compose-email";
-import { announceDealEmail, fileSize } from "./email-extras";
+import { announceDealEmail } from "./email-extras";
+import { useEmailFiles } from "./email-files";
 import { CopyList } from "./email-parts";
 import { LogActivity } from "./log-activity";
 import type { Asked } from "./write-to";
@@ -49,8 +50,7 @@ export function DealEmail({ dealId, companyId, stages, restored, asked, onWritin
   const [picked, setTo] = useState(asked?.contactId ?? restored?.contactId ?? "");
   const [cc, setCc] = useState<string[]>(restored?.cc ?? []);
   const [typing, setTyping] = useState("");
-  const [files, setFiles] = useState<AttachedFile[]>(restored?.files ?? []);
-  const [attaching, setAttaching] = useState(0);
+  const files = useEmailFiles({ dealId }, restored?.files);
   const [sent, setSent] = useState<{ subject: string; to: Person } | null>(null);
   const [round, setRound] = useState(0);
   useEffect(() => {
@@ -73,8 +73,7 @@ export function DealEmail({ dealId, companyId, stages, restored, asked, onWritin
 
   // An address typed and not added yet goes too: it is never dropped without a word.
   const copied = readCc([...cc, typing], to.email);
-  const held = attaching ? "Wait until the file is attached." : copied.problem ?? null;
-  const clear = () => { setCc([]); setTyping(""); setFiles([]); };
+  const clear = () => { setCc([]); setTyping(""); files.clear(); };
   return (
     <div className="grid gap-2" data-testid="deal-email">
       {people.length > 1 && (
@@ -84,11 +83,10 @@ export function DealEmail({ dealId, companyId, stages, restored, asked, onWritin
             options={people.map((p) => ({ value: p.id, label: [p.name, p.title, !p.email && "no email address"].filter(Boolean).join(" · ") }))} />
         </div>
       )}
-      <ComposeEmail contactId={to.id} name={to.name} accountId={null} email={to.email} mayFillEmail={false} onFound={() => undefined} actions={ACTIONS} ctx={{ "contact.email": Boolean(to.email) }} title={`Email ${to.name}`} start={restored} about={asked?.contactId === to.id ? asked.about : undefined}
+      <AnswerOrWrite contactId={to.id} name={to.name} accountId={null} email={to.email} mayFillEmail={false} onFound={() => undefined} actions={ACTIONS} ctx={{ "contact.email": Boolean(to.email) }} title={`Email ${to.name}`} start={restored} restored={restored?.contactId === to.id ? restored : undefined} about={asked?.contactId === to.id ? asked.about : undefined}
         deal={{
-          id: dealId, cc: copied.cc ?? [], fileIds: files.map((f) => f.id), held,
-          copy: <Copied cc={cc} typing={typing} people={people.filter((p) => p.id !== to.id)} onCc={setCc} onTyping={setTyping} />,
-          files: (own) => <Files dealId={dealId} files={files} own={own} onFiles={setFiles} onAttaching={(by) => setAttaching((n) => n + by)} />,
+          id: dealId, cc: copied.cc ?? [], files, held: copied.problem ?? null,
+          copy: (label) => <Copied label={label} cc={cc} typing={typing} people={people.filter((p) => p.id !== to.id)} onCc={setCc} onTyping={setTyping} />,
           onSent: (subject) => { clear(); setSent({ subject, to }); setRound((n) => n + 1); announceDealEmail(session); },
           onDrafted: clear,
         }} />
@@ -97,8 +95,14 @@ export function DealEmail({ dealId, companyId, stages, restored, asked, onWritin
   );
 }
 
+/** The message box, with the reply of theirs that waits, if one does: from a deal too, what is written then answers it. */
+function AnswerOrWrite(props: ComponentProps<typeof ComposeEmail>) {
+  const { rows } = useReplies(props.contactId);
+  return <ComposeEmail {...props} reply={rows.find((r) => r.wrote)} />;
+}
+
 /** Who is in copy: the deal's and company's people and teammates as suggestions, or any address. */
-function Copied({ cc, typing, people, onCc, onTyping }: { cc: string[]; typing: string; people: readonly Person[]; onCc: (cc: string[]) => void; onTyping: (text: string) => void }) {
+function Copied({ label, cc, typing, people, onCc, onTyping }: { label: string; cc: string[]; typing: string; people: readonly Person[]; onCc: (cc: string[]) => void; onTyping: (text: string) => void }) {
   const team = useQuery(api.users.list, {});
   const known = new Map([
     ...(team ?? []).flatMap((u) => (u.email && u.isActive !== false ? [[u.email.toLowerCase(), `${u.name}, your team`] as const] : [])),
@@ -111,7 +115,7 @@ function Copied({ cc, typing, people, onCc, onTyping }: { cc: string[]; typing: 
     onTyping("");
   };
   return <>
-    <label htmlFor="deal-email-cc" className="self-start pt-1.5 text-muted-foreground">Cc</label>
+    <label htmlFor="deal-email-cc" className="self-start pt-1.5 text-muted-foreground">{label}</label>
     <div className="min-w-0 space-y-1">
       <CopyList cc={cc} nameOf={(address) => known.get(address)} onOut={(address) => onCc(cc.filter((a) => a !== address))} />
       {cc.length < CC_MAX && <div className="flex gap-2">
@@ -124,57 +128,6 @@ function Copied({ cc, typing, people, onCc, onTyping }: { cc: string[]; typing: 
       </div>}
     </div>
   </>;
-}
-
-/** The PDFs on the email. For their own mail program Canon can't put them on it, and says so. */
-function Files({ dealId, files, own, onFiles, onAttaching }: { dealId: string; files: AttachedFile[]; own: boolean; onFiles: (next: (files: AttachedFile[]) => AttachedFile[]) => void; onAttaching: (by: number) => void }) {
-  const { busy, run, session } = useViewerTask();
-  const [problem, setProblem] = useState<string | null>(null);
-  const picker = useRef<HTMLInputElement>(null);
-  function attach(file: File) {
-    setProblem(null);
-    if (files.reduce((sum, f) => sum + f.bytes, file.size) > FILE_BYTES_MAX) { setProblem(`Files on an email can be ${FILE_BYTES_MAX / 1048576} MB together, and ${file.name} takes it over. Send it as a link instead.`); return; }
-    onAttaching(1);
-    void run(async (client) => {
-      const bytes = await client.step(() => file.arrayBuffer());
-      const refused = pdfProblem(new Uint8Array(bytes), file.name);
-      return refused ? { refused } : { kept: await client.action(api.dealEmails.attach, { dealId, name: file.name, bytes }) };
-    }, (out) => {
-      onAttaching(-1);
-      if ("kept" in out && out.kept) { const { kept } = out; onFiles((was) => [...was, kept]); }
-      else setProblem(out.refused ?? null);
-    }, (cause) => {
-      onAttaching(-1);
-      setProblem(getErrorMessage(cause));
-    });
-  }
-  const detach = (file: AttachedFile) => {
-    onFiles((was) => was.filter((f) => f.id !== file.id));
-    // An unsent file is deleted within a day anyway, so a failure here changes nothing for them.
-    void session.run((client) => client.mutation(api.dealEmails.detach, { fileId: file.id }), () => undefined, () => undefined);
-  };
-  return (
-    <div className="space-y-2" data-testid="deal-email-files">
-      {files.length > 0 && <ul className="space-y-1" aria-label="Attached files">
-        {files.map((file) => (
-          <li key={file.id} className="flex items-center gap-2 border border-border px-2 py-1 text-sm">
-            <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden /> <span className="min-w-0 break-all">{file.name}</span>
-            <span className="shrink-0 text-xs text-muted-foreground">{fileSize(file.bytes)}</span>
-            <button type="button" aria-label={`Remove ${file.name}`} onClick={() => detach(file)} className="ml-auto p-1 text-muted-foreground hover:text-foreground"><X className="h-3.5 w-3.5" /></button>
-          </li>
-        ))}
-      </ul>}
-      {own && <p className="text-xs text-muted-foreground">{files.length ? <><span className="font-medium text-foreground">Attach {files.length > 1 ? "these files" : files[0].name} in your mail program too.</span> Canon can’t put {files.length > 1 ? "them" : "it"} on the email from here; it keeps {files.length > 1 ? "copies" : "a copy"} on the deal once you say you sent it.</>
-        : "Sending a file? You have to attach it in your mail program. Add it here as well to keep a copy on the deal."} Your mail program adds its own signature.</p>}
-      <div className="flex flex-wrap items-center gap-2">
-        {files.length < FILES_MAX && <button type="button" className={btn} disabled={busy} onClick={() => picker.current?.click()} data-testid="deal-email-attach">
-          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Paperclip className="h-3.5 w-3.5" />} {busy ? "Attaching…" : own ? "Keep a copy of the PDF" : "Attach a PDF"}
-        </button>}
-        <input ref={picker} type="file" accept="application/pdf,.pdf" className="hidden" aria-label="PDF to attach" onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) attach(file); }} />
-        {problem && <p role="alert" className="min-w-0 break-words text-xs text-destructive">{problem}</p>}
-      </div>
-    </div>
-  );
 }
 
 /** The email is out: where the deal stands now and when to come back to it, each an offer. */

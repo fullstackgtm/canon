@@ -36,7 +36,9 @@ type StoredEmail = {
   date: string;
   folders: string[];
   message_id: string;
-  in_reply_to?: string;
+  in_reply_to?: { message_id: string };
+  /** The email whose thread it is in started it. */
+  thread_id: string;
   headers: Array<{ name: string; value: string }>;
   /** What each file on a sent email holds, as text; on a received one, what Unipile lists of it. */
   attachments?: Array<string | { name: string; mime: string }>;
@@ -49,8 +51,14 @@ type StoredDraft = {
   to: Array<{ identifier: string; display_name?: string }>;
   subject: string;
   body: string;
+  in_reply_to?: { message_id: string };
+  thread_id?: string;
+  attachments?: string[];
   created_at: string;
 };
+
+/** The subject without what a mail program puts before an answer's. */
+const bareSubject = (subject: string) => subject.replace(/^(\s*(re|aw|sv|fwd?)\s*:)+/i, "").trim();
 
 type StoredInvite = {
   id: string;
@@ -138,7 +146,8 @@ export class UnipileTwin {
         date: e.date ?? this.clock.nowIso(),
         folders: [e.folder ?? "INBOX"],
         message_id: e.messageId ?? `<${id}@twin.example>`,
-        ...(e.inReplyTo ? { in_reply_to: e.inReplyTo } : {}),
+        thread_id: this.threadOf(e.inReplyTo) ?? id,
+        ...(e.inReplyTo ? { in_reply_to: { message_id: e.inReplyTo } } : {}),
         headers: e.inReplyTo ? [{ name: "In-Reply-To", value: e.inReplyTo }] : [],
       });
     }
@@ -147,6 +156,19 @@ export class UnipileTwin {
   private nextId(prefix: string) {
     this.seq += 1;
     return `${prefix}_twin_${this.seq}`;
+  }
+
+  private threadOf(messageId?: string) {
+    return messageId === undefined ? undefined : this.emails.find((e) => e.message_id === messageId)?.thread_id;
+  }
+
+  /** What `reply_to` continues, as Unipile takes it: its own or the provider's id of an email in that account, never a Message-ID, and under the same subject. */
+  private parentOf(accountId: string, body: Record<string, unknown>): { refused: string } | { in_reply_to?: { message_id: string }; thread_id?: string } {
+    if (typeof body.reply_to !== "string" || !body.reply_to) return {};
+    const parent = this.emails.find((e) => e.account_id === accountId && (e.id === body.reply_to || e.provider_id === body.reply_to));
+    if (!parent) return { refused: "errors/parent_mail_not_found" };
+    if (bareSubject(parent.subject) !== bareSubject(String(body.subject ?? ""))) return { refused: "errors/invalid_reply_subject" };
+    return { in_reply_to: { message_id: parent.message_id }, thread_id: parent.thread_id };
   }
 
   private serializeAccount(acc: UnipileAccountSeed & { status: string }) {
@@ -257,7 +279,8 @@ export class UnipileTwin {
       date: nowIso,
       folders: ["INBOX"],
       message_id: messageId,
-      ...(opts.inReplyTo ? { in_reply_to: opts.inReplyTo } : {}),
+      ...(opts.inReplyTo ? { in_reply_to: { message_id: opts.inReplyTo } } : {}),
+      thread_id: this.threadOf(opts.inReplyTo) ?? id,
       headers: opts.inReplyTo ? [{ name: "In-Reply-To", value: opts.inReplyTo }] : [],
     };
     this.emails.push(rec);
@@ -278,7 +301,7 @@ export class UnipileTwin {
         from_attendee: rec.from_attendee,
         to_attendees: rec.to_attendees,
         cc_attendees: rec.cc_attendees,
-        ...(opts.inReplyTo ? { in_reply_to: opts.inReplyTo } : {}),
+        ...(opts.inReplyTo ? { in_reply_to: { message_id: opts.inReplyTo } } : {}),
       }),
     });
     return { email: rec, webhookStatus: response.status, webhookBody: await response.text() };
@@ -383,6 +406,8 @@ export class UnipileTwin {
       const accountId = String(body.account_id ?? "");
       const acc = this.accounts.get(accountId);
       if (!acc) return sendJson(res, 422, { type: "errors/invalid_account" });
+      const parent = this.parentOf(accountId, body);
+      if ("refused" in parent) return sendJson(res, 422, { type: parent.refused, status: 422 });
       const people = (given: unknown): Array<{ identifier: string; display_name?: string }> => {
         if (Array.isArray(given)) return given as Array<{ identifier: string; display_name?: string }>;
         if (typeof given !== "string") return [];
@@ -415,6 +440,8 @@ export class UnipileTwin {
         date: this.clock.nowIso(),
         folders: ["SENT"],
         message_id: `<${id}@twin.example>`,
+        thread_id: id,
+        ...parent,
         headers: customHeaders,
         ...(body.attachments ? { attachments: [body.attachments].flat().map(String) } : {}),
         ...(idemKey ? { idempotencyKey: idemKey } : {}),
@@ -442,6 +469,8 @@ export class UnipileTwin {
     if (path === "/api/v1/drafts" && method === "POST") {
       const accountId = String(body.account_id ?? "");
       if (!this.accounts.has(accountId)) return sendJson(res, 422, { type: "errors/invalid_account" });
+      const parent = this.parentOf(accountId, body);
+      if ("refused" in parent) return sendJson(res, 422, { type: parent.refused, status: 422 });
       let toList: Array<{ identifier: string; display_name?: string }> = [];
       if (typeof body.to === "string") {
         try {
@@ -456,6 +485,8 @@ export class UnipileTwin {
         to: toList,
         subject: String(body.subject ?? ""),
         body: String(body.body ?? ""),
+        ...parent,
+        ...(body.attachments ? { attachments: [body.attachments].flat().map(String) } : {}),
         created_at: this.clock.nowIso(),
       };
       this.drafts.push(draft);

@@ -29,6 +29,7 @@ test("every contact reference has an automatic merge check or an explicit exclus
     "nightlyEmailAttempts", // Automated lookup, not a sent email.
     "companyPeopleRuns", // Automated fill output.
     "enquiries", // Read under its person's survivor (lib/enquiries.ts, enquiries.ts).
+    "emailFiles", // The email they went on is checked (emailSends), and they open under its person's survivor (dealEmails.ts fileFor). One on no email is deleted after a day.
     "unansweredEmails", // Read under its person's survivor (lib/unanswered.ts sentEmail).
     "meetingOffers", // Read under its person's survivor (meetingOffers.ts).
     "notifications", // A waiting reply is read under its person's survivor (lib/buyerReplies.ts).

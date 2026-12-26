@@ -57,7 +57,9 @@ const idsOf = (row: HomeReply) => row.ids;
  */
 export function useReplies(contactId?: string): Replies {
   const read = useCallback((client: ViewerClient) => client.action(api.buyerReplies.forHome, contactId ? { contactId } : {}), [contactId]);
-  return useWaitingRows(useOptionalQuery(api.buyerReplies.waiting, {}), read, idsOf);
+  const waiting = useWaitingRows(useOptionalQuery(api.buyerReplies.waiting, {}), read, idsOf);
+  // Another person was picked and theirs aren't here yet: never the ones of the person before.
+  return contactId ? { ...waiting, rows: waiting.rows.filter((r) => r.contactId === contactId) } : waiting;
 }
 
 /** The replies on their own, on a person's page. */

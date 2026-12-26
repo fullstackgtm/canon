@@ -177,7 +177,7 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.modules.uninstall": "uninstalling a module removes it from the workspace; an admin's call",
   "api.modules.cancelUpgrade": "cancelling a module's upgrade decides which version serves; an admin's call",
   "api.modules.uploadUrl": "a module's file field takes a file its person picks on their own machine; an agent downloads files (canon_module file) but doesn't attach them",
-  "api.dealEmails.attach": "a proposal is a file its person picks on their own machine; an agent opens the files sent on a deal (canon_email open_file) but doesn't attach them",
+  "api.dealEmails.attach": "a proposal is a file its person picks on their own machine; an agent opens the files that were sent (canon_email open_file) but doesn't attach them",
   "api.dealEmails.detach": "taking a file off an email that isn't sent yet belongs to the message box it was picked in",
   // docs/recipes.md "Customizing in the app": agents read a workspace recipe's markdown and revisions (canon_customization get_markdown, list_revisions); a person edits it.
   "api.workspaceRecipes.resetPersonal": "a person resets their own page in the pencil",

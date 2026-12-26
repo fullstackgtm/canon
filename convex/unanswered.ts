@@ -325,7 +325,7 @@ export const saveAnswered = internalMutation({
  */
 export const recordSent = action({
   /** `deal`: the deal it was written on, who was in copy, and the files the caller says they attached there. */
-  args: { contactId: v.string(), /** `linkedin`: a message, or an invitation's note, to the profile on their record. `text`: one to their number, out of `app`. Neither has an address, a subject or a deal. */ channel: v.optional(v.union(v.literal("email"), v.literal("linkedin"), v.literal("text"))), app: v.optional(textAppValidator), /** The address it was written to, should the person's have changed since. */ to: v.optional(v.string()), subject: v.optional(v.string()), body: v.string(), deal: v.optional(v.object({ id: v.string(), cc: v.optional(v.array(v.string())), files: v.optional(v.array(v.id("emailFiles"))) })), /** Who was in copy on one not written on a deal. */ cc: v.optional(v.array(v.string())), offer: v.optional(offerV) },
+  args: { contactId: v.string(), /** `linkedin`: a message, or an invitation's note, to the profile on their record. `text`: one to their number, out of `app`. Neither has an address, a subject or a deal. */ channel: v.optional(v.union(v.literal("email"), v.literal("linkedin"), v.literal("text"))), app: v.optional(textAppValidator), /** The address it was written to, should the person's have changed since. */ to: v.optional(v.string()), subject: v.optional(v.string()), body: v.string(), deal: v.optional(v.object({ id: v.string(), cc: v.optional(v.array(v.string())), files: v.optional(v.array(v.id("emailFiles"))) })), /** Who was in copy on one not written on a deal, and its files. */ cc: v.optional(v.array(v.string())), files: v.optional(v.array(v.id("emailFiles"))), offer: v.optional(offerV) },
   handler: async (ctx, args): Promise<{ ok: true }> => {
     const caller = await requireCaller(ctx);
     const contact = await callerClient(ctx, caller).getContact(caller.orgId, args.contactId);
@@ -336,7 +336,7 @@ export const recordSent = action({
     if (args.app && args.channel !== "text") throw new ConvexError("Only a text has an app. Set channel to text.");
     if (args.channel === "linkedin" || args.channel === "text") {
       const linkedin = args.channel === "linkedin";
-      if (subject || args.to || args.deal || args.cc) throw new ConvexError(`A ${linkedin ? "LinkedIn message" : "text"} has no address, subject or deal.`);
+      if (subject || args.to || args.deal || args.cc || args.files?.length) throw new ConvexError(`A ${linkedin ? "LinkedIn message" : "text"} has no address, subject, files or deal.`);
       if (linkedin && !publicIdentifierOf(contact.linkedinUrl)) throw new ConvexError("They have no LinkedIn profile on their record. Add it first.");
       if (!linkedin && !dialable(contact.phone ?? null)) throw new ConvexError("They have no phone number on their record. Add it first.");
       await ctx.runMutation(internal.unanswered.saveSentByHand, { contactId: args.contactId, body: wordsOf(body), ...(linkedin ? {} : { app: args.app ?? "sms" }) });
@@ -349,7 +349,7 @@ export const recordSent = action({
     const { cc = [], problem } = readCc((args.deal ? args.deal.cc : args.cc) ?? [], to);
     if (problem) throw new ConvexError(problem);
     await ctx.runMutation(internal.unanswered.saveSent, {
-      contactId: args.contactId, to, subject, body, ...(cc.length ? { cc } : {}), ...(args.deal ? { onDeal: { dealId: args.deal.id, cc, files: args.deal.files ?? [] }, access: caller.access } : {}),
+      contactId: args.contactId, to, subject, body, ...(cc.length ? { cc } : {}), ...(args.deal ? { onDeal: { dealId: args.deal.id, cc, files: args.deal.files ?? [] }, access: caller.access } : args.files?.length ? { onDeal: { cc, files: args.files } } : {}),
     });
     if (args.offer) await ctx.runMutation(internal.meetingOffers.keep, { contactId: args.contactId, body, ...(args.deal ? { dealId: args.deal.id } : {}), offer: args.offer });
     return { ok: true };
@@ -409,13 +409,13 @@ export const saveReceived = internalMutation({
 });
 
 export const saveSent = internalMutation({
-  args: { contactId: v.string(), to: v.string(), subject: v.string(), body: v.string(), cc: v.optional(v.array(v.string())), onDeal: v.optional(v.object({ dealId: v.string(), cc: v.array(v.string()), files: v.array(v.id("emailFiles")) })), access: v.optional(v.any()) },
+  args: { contactId: v.string(), to: v.string(), subject: v.string(), body: v.string(), cc: v.optional(v.array(v.string())), onDeal: v.optional(v.object({ dealId: v.optional(v.string()), cc: v.array(v.string()), files: v.array(v.id("emailFiles")) })), access: v.optional(v.any()) },
   handler: async (ctx, { contactId, onDeal, access, ...email }): Promise<void> => {
     const user = await requireUser(ctx);
     if (onDeal) {
       const who = { orgId: user.orgId, userId: user._id };
-      await writableDeal(ctx, who, onDeal.dealId, access);
-      await takeFiles(ctx, who, onDeal);
+      if (onDeal.dealId) await writableDeal(ctx, who, onDeal.dealId, access);
+      await takeFiles(ctx, who, { ...onDeal, contactId });
     }
     const agent = await agentAttribution(ctx);
     const at = Date.now();

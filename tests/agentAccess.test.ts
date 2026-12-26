@@ -51,7 +51,7 @@ test("hosted mutations and actions refuse read-only pairings unless accounted fo
       "automations.preview", "buyerReplies.forHome", "enquiries.forHome", "buyerReplies.named", "callImportActions.look", "unanswered.forHome", "unanswered.last", "suppressions.mayContact", "suppressions.forPerson", "callList.forHome", "followUps.forHome", "canonEntities.findScoped", "canonGate.entityReceiptsScoped",
       "canonGate.myBatchStatusScoped", "canonGate.reviewQueueScoped", "companyPeople.read",
       "companySystems.cachedForAccount", "companyWebFacts.cachedForAccount", "conversationsApi.list",
-      "conversationsApi.thread", "csvImports.preview", "dataHealth.read", "dealCommittee.forCompany", "dealCommittee.forDeal", "dealEmails.forDealScoped", "dealEmails.openFile",
+      "conversationsApi.thread", "csvImports.preview", "dataHealth.read", "dealCommittee.forCompany", "dealCommittee.forDeal", "dealEmails.forDealScoped", "dealEmails.openFile", "dealEmails.unconfirmedScoped",
       "dealPlays.get", "dealPlays.list", "dealQuarter.outlook", "outreach.answers", "dealReview.list", "dealTwins.list", "duplicates.list", "emailHistory.language", "emailHistory.lastNote", "employmentChecks.forPerson", "employmentChecks.suggestions", "failedEmails.instead", "githubRecipes.repositories", "hygiene.auditWorkspace", "icpTree.counts",
       "icpWinners.read", "icps.rankingGaps", "icps.stats", "importUndo.preview", "linkedinCadences.previewEnroll", "linkedinCadences.segments", "lostBuyers.forHome",
       "marketSources.read", "calendarFeedActions.free", "meetingBrief.forMeeting", "meetingInvitations.look", "meetings.about", "meetings.forHome", "modules.pacing", "modules.previewInstall", "modules.readiness", "modules.records",

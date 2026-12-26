@@ -274,3 +274,100 @@ test("times offered stay the ones the buyer has until newer ones are known to ha
   await take(tuesday);
   await assert.rejects(take(wednesday), /already taken/);
 });
+
+/** Ada's mailbox with Sam's reply waiting in it: what each email or draft she writes was posted as, by the id it continues. */
+async function answering(o: { mails?: unknown[] | Error; refuse?: string; subject?: string; accountId?: string; action?: "sendToContact" | "draftToContact"; from?: string | null; /** A colleague of theirs answered later, under the same subject. */ colleague?: boolean; /** The reply the message box shows. */ reply?: string | null; /** They wrote again since, to the second mailbox. */ again?: boolean; /** An own mailbox, not one linked through Unipile. */ own?: boolean } = {}) {
+  const posts: Array<string | null> = [], asked: string[] = [];
+  const post = async (_account: string, { replyTo = null }: { replyTo?: string | null }) => {
+    posts.push(replyTo);
+    if (replyTo && o.refuse) throw new (M["lib/linkedin/unipile.ts"] as unknown as { UnipileError: new (status: number, type: string) => Error }).UnipileError(422, o.refuse);
+    return { providerId: "sent", draftId: "draft" };
+  };
+  const client = { sendEmail: post, createDraft: post, emailsById: async (_account: string, id: string) => { asked.push(id); if (o.mails instanceof Error) throw o.mails; return o.mails ?? [mailOf("theirs", "sam@buyer.example")]; } };
+  const ada = { _id: "ada", orgId: "o", email: "ada@acme.example", name: "Ada", role: "rep", isActive: true };
+  const M = loadConvex(["emailActions.ts", "emailAccounts.ts", "lib/linkedin/unipile.ts"], {
+    "lib.ts": (real) => ({ ...real, requireUser: async () => ada, getCurrentUser: async () => ada }),
+    "records.ts": (real) => ({ ...real, requireCaller: async () => ({ orgId: "o", userId: "ada", access: undefined }), callerClient: () => ({ getContact: async () => ({ id: "sam", fullName: "Sam", email: "sam@buyer.example" }), listRegister: async () => ({ rows: [{ id: "sam", values: { email: "sam@buyer.example", additionalEmails: ["sam@home.example"] } }] }) }) }),
+    "linkedinActions.ts": (real) => ({ ...real, convexSiteUrl: () => "https://canon.example" }),
+    "lib/email/transport.ts": () => ({ mailTransport: () => client }),
+  });
+  const box = (id: string, address: string) => ({ _id: id, userId: "ada", orgId: "o", status: "ok", address, unipileAccountId: `${o.own ? "own" : "uni"}-${id}` });
+  const db = memoryDb({
+    organizations: [{ _id: "o" }], users: [ada], emailAccounts: [box("mail", "ada@acme.example"), box("second", "ada@second.example")],
+    notifications: [{ _id: "n", userId: "ada", orgId: "o", kind: "reply", at: 1, reply: { state: "waiting", contactId: "sam", messageId: "r1@buyer.example", subject: "Re: Pilot", inbox: "ada@acme.example", receivedAt: 1, ...(o.from === null ? {} : { from: o.from ?? "sam@buyer.example" }) } },
+      ...(o.colleague ? [{ _id: "later", userId: "ada", orgId: "o", kind: "reply", at: 2, reply: { state: "waiting", contactId: "sam", messageId: "r2@buyer.example", subject: "Re: Pilot", inbox: "ada@acme.example", receivedAt: 2, from: "kim@buyer.example", colleagues: [{ how: "wrote", address: "kim@buyer.example" }] } }] : []),
+      ...(o.again ? [{ _id: "again", userId: "ada", orgId: "o", kind: "reply", at: 3, reply: { state: "waiting", contactId: "sam", messageId: "r3@buyer.example", subject: "Re: Pilot", inbox: "ada@second.example", receivedAt: 3, from: "sam@buyer.example" } }] : [])],
+  });
+  const ctx = { db, auth: { getUserIdentity: async () => null }, scheduler: { runAfter: async () => undefined } };
+  const run = (ref: unknown, args: unknown) => M["emailAccounts.ts"][String(ref).split(".").pop()!].handler(ctx, args);
+  const { threaded } = await M["emailActions.ts"][o.action ?? "sendToContact"].handler({ runQuery: run, runMutation: run, storage: {} }, { accountId: o.accountId ?? "mail", contactId: "sam", subject: o.subject ?? "Re: Pilot", body: "Here it is.", ...("reply" in o ? { reply: o.reply } : {}) });
+  return [threaded, posts, asked.length];
+}
+const mailOf = (id: string, from: string) => ({ id: `u-${id}`, provider_id: id, message_id: "<r1@buyer.example>", date: "2026-12-01T10:00:00Z", role: "inbox", folders: ["INBOX"], subject: "Re: Pilot", from_attendee: { identifier: from }, to_attendees: [{ identifier: "ada@acme.example" }], body_plain: "Send me something." });
+
+test("an answer goes on in the thread of the buyer's email as the mailbox has it now, and once as a new email when it can't", async () => {
+  // Anyone who was on an email can send another under its Message-ID: only the one its writer sent is continued.
+  const spoof = mailOf("spoof", "kim@buyer.example");
+  assert.deepEqual(await answering({ mails: [spoof, mailOf("theirs", "sam@buyer.example")] }), [true, ["theirs"], 1]);
+  assert.deepEqual(await answering({ action: "draftToContact" }), [true, ["theirs"], 1]);
+  // A colleague who wrote in their place, or another address of theirs.
+  assert.deepEqual(await answering({ mails: [mailOf("theirs", "sam@home.example")], from: "sam@home.example" }), [true, ["theirs"], 1]);
+  // An old notice doesn't say which address of theirs it was.
+  assert.deepEqual(await answering({ mails: [spoof, mailOf("theirs", "sam@home.example")], from: null }), [true, ["theirs"], 1]);
+  // What they wrote is what the box shows, so a colleague's later email doesn't take its place.
+  assert.deepEqual(await answering({ own: true, colleague: true }), [true, ["r1@buyer.example"], 0]);
+  // The box says which reply it shows: that one and no other is answered, and only a reply of this person's.
+  assert.deepEqual([await answering({ again: true, reply: "n" }), await answering({ again: true, reply: "again" })], [[true, ["theirs"], 1], [false, [null], 0]]);
+  assert.deepEqual([await answering({ reply: null }), await answering({ colleague: true, reply: "later" })], [[false, [null], 0], [false, [null], 0]]);
+  // An agent shows none: it answers the latest.
+  assert.deepEqual([await answering({ again: true }), await answering({ again: true, accountId: "second" })], [[false, [null], 0], [true, ["theirs"], 1]]);
+  for (const mails of [[], [spoof], new Error("no answer")]) assert.deepEqual(await answering({ mails }), [false, [null], 1]);
+  assert.deepEqual(await answering({ refuse: "errors/parent_mail_not_found" }), [false, ["theirs", null], 1]);
+  await assert.rejects(answering({ refuse: "errors/invalid_recipient" }), /rejected/);
+  // An own mailbox continues by the Message-ID itself, with nothing to look up.
+  assert.deepEqual([await answering({ own: true }), await answering({ own: true, action: "draftToContact" })], [[true, ["r1@buyer.example"], 0], [true, ["r1@buyer.example"], 0]]);
+  assert.deepEqual([await answering({ subject: "Prices" }), await answering({ accountId: "second" })], [[false, [null], 0], [false, [null], 0]]);
+});
+
+test("a file goes to a person without a deal, from whoever attached it for them, and nobody who can't see them opens it", async () => {
+  const w = dealMail(), accounts = w.M["emailAccounts.ts"], emails = w.M["dealEmails.ts"];
+  await w.db.insert("emailFiles", { _id: "guide", orgId: "o", userId: "ada", contactId: "buyer", storageId: "bytes-guide", name: "guide.pdf", bytes: 10, at: 1 });
+  w.stored.add("bytes-guide");
+  const send = (contactId: string, files: string[]) => accounts.claimSend.handler(w.ctx(), { userId: "ada", orgId: "o", accountId: "mail", contactId, to: "sam@buyer.example", subject: "Re: Pilot", body: "Here it is.", cc: [], onDeal: { cc: [], files, body: "Here it is." } });
+  const refused = async (sending: Promise<unknown>, why: RegExp) => { const before = w.db.checkpoint(); await assert.rejects(sending, why); w.db.rollback(before); };
+  // Attached for one person, or on a deal, it goes nowhere else.
+  await refused(send("someone", ["guide"]), /no longer here/);
+  await refused(send("buyer", ["proposal"]), /no longer here/);
+  await refused(w.claim({ files: ["guide"] }), /no longer here/);
+
+  const first = await send("buyer", ["guide"]);
+  await accounts.finishSend.handler(w.ctx(), { sendId: first.sendId, ok: false, unconfirmed: true, body: "Here it is." });
+  await refused(send("buyer", []), /never confirmed/);
+  const open = (name: string) => emails.unconfirmed.handler(w.ctx(name), { contactId: "buyer" });
+  assert.deepEqual([(await open("ada")).length, (await open("bob")).length], [1, 0]);
+  // For a role that sees only its own people, their record service says whether this is one of them.
+  const { rules } = w.db.rows("rolePermissions")[0] as unknown as { rules: unknown[] };
+  await w.db.patch("rules", { rules: [...rules, { object: "contact", visibility: "own", unowned: false }] });
+  assert.equal(await open("ada"), null);
+  const admitted = async (ids: string[]) => { const { pending, value } = await emails.unconfirmedFor.handler(w.ctx(), { contactId: "buyer", admitted: ids }); return [pending.length, value.length]; };
+  const { pending: [sight] } = await emails.unconfirmedFor.handler(w.ctx(), { contactId: "buyer", admitted: [] });
+  assert.deepEqual([await admitted([]), await admitted([sight.recordId])], [[1, 0], [0, 1]]);
+  await w.db.patch("rules", { rules });
+
+  const { draft } = await emails.settle.handler(w.ctx(), { sendId: first.sendId, went: false });
+  assert.equal(draft.files[0].name, "guide.pdf");
+
+  // Attached for someone merged into them since, it goes to them, and is theirs also once the merge is undone.
+  await w.db.patch("guide", { contactId: "old" });
+  for (const [id, more] of [["old", { mergedInto: "sbuyer" }], ["buyer", {}]] as const) await w.db.insert("canonEntities", { _id: `s${id}`, orgId: "o", entityType: "contact", projectionTable: "recordContacts", projectionId: id, ...more });
+  const second = await send("buyer", ["guide"]);
+  await w.db.patch("sold", { mergedInto: undefined });
+  await accounts.finishSend.handler(w.ctx(), { sendId: second.sendId, ok: true, body: "Here it is." });
+  const { event } = JSON.parse(JSON.stringify(w.db.rows("observations").at(-1)!.body));
+  assert.deepEqual([event.dealId, event.files], [undefined, [{ id: "guide", name: "guide.pdf", bytes: 10 }]]);
+  // The caller's own client says whether they see the person it went to.
+  const asks = async (who: string, orgId = "o") => (await emails.fileFor.handler(w.ctx(who), { orgId, userId: who, fileId: "guide" }))?.contactId;
+  assert.deepEqual([await asks("bob"), await asks("eve", "other")], ["buyer", undefined]);
+  await w.M["observations.ts"].eraseContact.handler(w.ctx(), { orgId: "o", contactId: "buyer" });
+  assert.equal(w.stored.has("bytes-guide"), false);
+});

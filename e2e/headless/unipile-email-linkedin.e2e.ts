@@ -7,6 +7,7 @@
 // - Send email (sendToContact) & save draft (draftToContact) -> stateful Unipile twin records both,
 //   visible in GET /api/v1/emails and GET /api/v1/drafts.
 //   The send marks the "Send your first email" setup step.
+// - The buyer asks for something to read -> the answer and its PDF, a second answer and a draft all go on in one thread.
 // - A reply with a colleague in copy -> its text read live from the mailbox and kept nowhere, and the answer sent to both.
 // - mail_sent for that send and for an answer written in Gmail itself -> only the answer is new, and Home lets go of the reply.
 // - Inbound email reply webhook -> Unipile twin delivers mail_received -> the reply is on the person's timeline.
@@ -130,6 +131,24 @@ test("a company with nobody to a first email and its reply, then LinkedIn, throu
     30_000,
   );
 
+  // They ask for something to read. The answer goes out in their thread with a PDF, and so do the next answer and a draft.
+  const thread = async () => { const st = await canon.twins.state("unipile"); return { mails: st.emails.filter((e: { thread_id: string }) => e.thread_id === st.emails[0].thread_id), drafts: st.drafts, sent: st.emails.filter((e: { folders: string[] }) => e.folders[0] === "SENT").length }; };
+  const asks = async (n: number, inReplyTo: string) => {
+    const messageId = `<ask${n}-${id}@mail.example>`;
+    const { webhookStatus } = await canon.twins.unipileDeliverMail({ accountId: gmailCallback.accountId, from: { address: contactEmail, name: "Jordan Prospect" }, subject: `Re: ${subject}`, body: `Can you send me something to read? ${n}`, messageId, inReplyTo });
+    assert.equal(webhookStatus, 200);
+    await canon.eventually(`request ${n} on the timeline`, async () => JSON.stringify(await canon.client.query(api.observations.forContact, { contactId })).includes(`ask${n}-${id}@mail.example`), 30_000);
+  };
+  const answer = { accountId: mailbox._id, contactId, subject: `Re: ${subject}` };
+  await asks(1, (await thread()).mails[0].message_id);
+  const guide = await canon.client.action(api.dealEmails.attach, { contactId, name: "Guide.pdf", bytes: new TextEncoder().encode(`%PDF-1.4 ${id}`).buffer as ArrayBuffer });
+  assert.equal((await canon.client.action(api.emailActions.sendToContact, { ...answer, body: "Here is our guide.", files: [guide.id] })).threaded, true);
+  await asks(2, (await thread()).mails.at(-1).message_id);
+  assert.equal((await canon.client.action(api.emailActions.draftToContact, { ...answer, body: "A draft." })).threaded, true);
+  assert.equal((await canon.client.action(api.emailActions.sendToContact, { ...answer, body: "And the prices." })).threaded, true);
+  const { mails, drafts, sent: sends } = await thread();
+  assert.deepEqual([sends, mails.length, drafts.at(-1).thread_id, mails[2].in_reply_to.message_id, mails[2].attachments[0].startsWith("%PDF-1.4")], [3, 5, mails[0].thread_id, `<ask1-${id}@mail.example>`, true]);
+
   // The buyer copies a colleague in. The rep reads that email from their own mailbox, and the answer goes to both of them.
   const waiting = async () => (await canon.client.action(api.buyerReplies.forHome, { contactId })).rows;
   const colleague = `kim@buyer-${id}.example`, words = `Kim signs this off, code ${id}.`;
@@ -162,10 +181,11 @@ test("a company with nobody to a first email and its reply, then LinkedIn, throu
   await mail("mail_received", `reply-${id}`, `Re: ${subject}`);
   await canon.eventually("the reply waiting on Home", async () => (await waiting()).length === 1, 30_000);
   await mail("mail_sent", `echo-${id}`, subject);
+  for (const n of [1, 2]) await mail("mail_sent", `echo${n}-${id}`, `Re: ${subject}`);
   await mail("mail_sent", `answer-${id}`, `Re: ${subject}`, "x".repeat(100_000));
   await canon.eventually("the answer from Gmail takes the reply off Home", async () => (await waiting()).length === 0, 30_000);
   const lines = (await canon.client.query(api.observations.forContact, { contactId }))!.log.flatMap((o) => (o.body.type === "email" && o.body.event.kind !== "received" ? [o.body.key] : []));
-  assert.ok(lines.length === 3 && lines.includes(`email:msg:answer-${id}@mail.example`), `Canon’s two sends and the answer, once each: ${lines}`);
+  assert.ok(lines.length === 5 && lines.includes(`email:msg:answer-${id}@mail.example`), `Canon’s four sends and the answer, once each: ${lines}`);
 
   // 5. LinkedIn hosted connect -> complete callback -> Canon binds LinkedIn account.
   const liLink = await canon.linkedin.startConnect({
