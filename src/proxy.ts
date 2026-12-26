@@ -31,6 +31,7 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
   if (path === "/f" || path.startsWith("/f/") || path === "/api/forms/submit" || path.startsWith("/api/forms/submit/") ||
+      path === "/book" || path.startsWith("/book/") || path === "/api/bookings" || path.startsWith("/api/bookings/") ||
       path === "/r" || path.startsWith("/r/") || path === "/api/visit" || path.startsWith("/api/visit/")) {
     const nonce = btoa(crypto.randomUUID());
     const headers = path === "/api/visit/file" ? visitFileHeaders() : visitHeaders(nonce, process.env.NODE_ENV !== "production");

@@ -9,6 +9,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, memberInOrg, requireUser } from "./lib";
 import { PAST_DAYS } from "./lib/calendar/events";
+import { linkOf } from "./lib/calendar/bookingLinks";
 import { calendarReadV, feedOf, openRead } from "./lib/calendar/feeds";
 import type { KnownLink } from "./lib/calendar/follow";
 import { isPlannedUid } from "./lib/calendar/uid";
@@ -94,7 +95,9 @@ export const store = internalMutation({
     if (!user) throw new ConvexError("You are not in this workspace any more.");
     const now = Date.now();
     const fresh = { link, provider, address, readId: crypto.randomUUID(), nextReadAt: now + READ_EVERY_MS, matchedAt: undefined, digest: undefined, total: undefined, failures: undefined, problem: undefined };
-    const old = await feedOf(ctx, orgId, userId);
+    const old = await feedOf(ctx, orgId, userId), booking = await linkOf(ctx, { _id: userId, orgId });
+    // Free times read from the old one are no longer offered, or taken.
+    if (booking) await ctx.db.patch(booking._id, { changedAt: now, setAt: now });
     // Each saving encrypts anew, so the same text is the same saving.
     if ((old?.link ?? null) !== replaces) throw new ConvexError("Your calendar was changed or disconnected while Canon read this link. Paste it again if you still want it.");
     if (old) {
@@ -129,9 +132,9 @@ export const claim = internalMutation({
 
 export const current = internalQuery({
   args: { orgId: v.id("organizations"), userId: v.id("users") },
-  handler: async (ctx, { orgId, userId }): Promise<{ id: Id<"calendarFeeds">; link: Sealed; memberEmail: string } | null> => {
+  handler: async (ctx, { orgId, userId }): Promise<{ id: Id<"calendarFeeds">; link: Sealed; total: number | null; memberEmail: string } | null> => {
     const feed = await feedOf(ctx, orgId, userId);
-    return feed && { id: feed._id, link: feed.link, memberEmail: (feed.address ?? (await ctx.db.get(userId))?.email ?? "").toLowerCase() };
+    return feed && { id: feed._id, link: feed.link, total: feed.total ?? null, memberEmail: (feed.address ?? (await ctx.db.get(userId))?.email ?? "").toLowerCase() };
   },
 });
 

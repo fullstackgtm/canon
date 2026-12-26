@@ -26,7 +26,7 @@ import type { CalendarReadRef } from "./lib/calendar/feeds";
 import { follow, SERIES_MOVE_MS } from "./lib/calendar/follow";
 import { readCalendar, type CalendarRead, type ReadEvent } from "./lib/calendar/ics";
 import { calendarLink } from "./lib/calendar/link";
-import { busyIn, freeTimes, OFFER_DAYS } from "./lib/calendar/free";
+import { busyIn, freeTimes, OFFER_DAYS, type Busy } from "./lib/calendar/free";
 import { OFFER_MINUTES, zoneOfCountry, zoneOfNumbers } from "./lib/calendar/offers";
 import { ASK_DAYS, meetingEnd, meetingState } from "./lib/meetings";
 import { LIST_LIMIT_MAX } from "./lib/objects/listSpec";
@@ -286,6 +286,27 @@ export type FreeTimes = {
 };
 
 /**
+ * What fills a member's coming days: their calendar's private link, read now, and the meetings planned in Canon. It is
+ * for working out free times and goes no further. One part of the calendar that can't be read leaves nothing to go by.
+ */
+export async function busyFor(ctx: ActionCtx, who: { orgId: Id<"organizations">; userId: Id<"users"> }, zone: string, now: number): Promise<Exclude<FreeTimes["calendar"], { state: "read" }> | { state: "read"; busy: Busy[] }> {
+  const feed = await ctx.runQuery(internal.calendarFeeds.current, who);
+  if (!feed) return { state: "none" };
+  const to = now + (OFFER_DAYS + 2) * DAY;
+  const opened = await openCalendar(await decryptFromStorage(feed.link), { from: now - LONG_REPEAT_DAYS * DAY, to, far: to, since: now - LONG_AGO_DAYS * DAY, zone });
+  if ("problem" in opened) return { state: "problem", problem: PROBLEM[opened.problem] };
+  // One that had events and now has none is broken, not free (`apply` takes it so too).
+  if (!opened.read.total && feed.total) return { state: "problem", problem: PROBLEM.emptied };
+  const busy = busyIn(opened.read, feed.memberEmail, zone);
+  if (!busy) return { state: "problem", problem: "Canon could not read all of your calendar, so it can't tell when you are free." };
+  // Their own meetings, read whole whatever fields their role hides: only the times left free are told.
+  const planned = await clientFor(ctx).listObjects(who.orgId, "meeting", { fields: ["startAt", "endAt", "outcome"], skipCount: true, limit: LIST_LIMIT_MAX, sort: { field: "startAt", dir: "asc" },
+    filter: [{ field: "ownerId", op: "eq", value: who.userId }, { field: "startAt", op: "gte", value: now - DAY }, { field: "startAt", op: "lte", value: to }] });
+  for (const m of planned.rows) if (["ahead", "now"].includes(meetingState(m, now))) busy.push({ from: m.values.startAt as number, to: meetingEnd(m.values.startAt as number, m.values.endAt) });
+  return { state: "read", busy };
+}
+
+/**
  * When the caller is free for a meeting with this person: read from their calendar's private link now, and from the
  * meetings planned in Canon. Only the free times come back. What fills the others is not returned, stored or logged,
  * and one part of the calendar that can't be read leaves no times at all (lib/calendar/free.ts).
@@ -307,18 +328,9 @@ export const free = action({
     const about = { theirs: numbers ? { zone: numbers } : null, company: near ? { country: country as string, zone: near } : null };
     const theirs = theirZone === undefined ? numbers : theirZone;
 
-    const feed = await ctx.runQuery(internal.calendarFeeds.current, who);
-    if (!feed) return { ...about, calendar: { state: "none" } };
-    const now = Date.now(), to = now + (OFFER_DAYS + 2) * DAY;
-    const opened = await openCalendar(await decryptFromStorage(feed.link), { from: now - LONG_REPEAT_DAYS * DAY, to, far: to, since: now - LONG_AGO_DAYS * DAY, zone });
-    if ("problem" in opened) return { ...about, calendar: { state: "problem", problem: PROBLEM[opened.problem] } };
-    const busy = busyIn(opened.read, feed.memberEmail, zone);
-    if (!busy) return { ...about, calendar: { state: "problem", problem: "Canon could not read all of your calendar, so it can't tell when you are free." } };
-    // Their own meetings, read whole whatever fields their role hides: only the times left free are told.
-    const planned = await clientFor(ctx).listObjects(who.orgId, "meeting", { fields: ["startAt", "endAt", "outcome"], skipCount: true, limit: LIST_LIMIT_MAX, sort: { field: "startAt", dir: "asc" },
-      filter: [{ field: "ownerId", op: "eq", value: who.userId }, { field: "startAt", op: "gte", value: now - DAY }, { field: "startAt", op: "lte", value: to }] });
-    for (const m of planned.rows) if (["ahead", "now"].includes(meetingState(m, now))) busy.push({ from: m.values.startAt as number, to: meetingEnd(m.values.startAt as number, m.values.endAt) });
-    return { ...about, calendar: { state: "read", readAt: now, times: freeTimes({ busy, now, minutes, zone, ...(theirs ? { theirZone: theirs } : {}) }) } };
+    const now = Date.now(), busy = await busyFor(ctx, who, zone, now);
+    if (busy.state !== "read") return { ...about, calendar: busy };
+    return { ...about, calendar: { state: "read", readAt: now, times: freeTimes({ busy: busy.busy, now, minutes, zone, ...(theirs ? { theirZone: theirs } : {}) }) } };
   },
 });
 

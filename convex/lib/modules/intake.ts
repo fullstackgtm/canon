@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { ConvexError } from 'convex/values';
 import type { MutationCtx, QueryCtx } from '../../_generated/server';
-import { isDevAuthBypassEnabled, requireUser, agentClientOf } from '../../lib';
+import { requireUser, agentClientOf } from '../../lib';
 import { accessFor, principalAccess, roleIn, roleBasesOf } from '../../permissions';
 import { requireWritable, saveAsCaller, view, recordVisibleTo } from '../../objects';
 import { installedModule, isEnabled, manifestOf } from './packages';
@@ -15,8 +15,9 @@ import type { MatchCandidate, InboundMatch } from '../objects/inboundMatch.ts';
 import { archivedContact, currentContact } from '../../dealCommittee';
 import { managerIds, openEnquiry, settleEnquiry } from '../enquiries';
 import { notifyMembers } from '../notifications';
+import { linkAfterForm } from '../calendar/bookingLinks';
+import { formsEnabled } from '../publicIntake';
 const MODULE = '@canon/inbound';
-export const formsEnabled = () => process.env.INBOUND_FORMS === 'on' || isDevAuthBypassEnabled();
 const dead = () => new ConvexError('Form not found');
 export async function publishForm(ctx: MutationCtx, args: { formKey: string }) {
   const user = await requireUser(ctx);
@@ -89,18 +90,18 @@ const RECENT_MS = 10 * 60000;
  * service before this transaction, so two submissions a moment apart both see no lead; this row is read and written in
  * the transaction, so only the first creates one. The key holds a digest, not the address.
  */
-async function recentLead(ctx: MutationCtx, orgId: string, email: string) {
+export async function recentLead(ctx: QueryCtx, orgId: string, email: string) {
   const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(email))), b => b.toString(16).padStart(2, '0')).join('');
   const key = `form:${orgId}:email:${digest}`, now = Date.now();
   const row = await ctx.db.query('moduleRateLimits').withIndex('by_key', q => q.eq('key', key)).unique();
   const created = !!row && row.expiresAt > now;
-  return { created, leadId: created ? row.leadId : undefined, mark: (leadId: string) => {
+  return { created, leadId: created ? row.leadId : undefined, mark: (writer: MutationCtx, leadId: string) => {
     const next = { key, count: 1, windowStart: now, expiresAt: now + RECENT_MS, leadId };
-    return row ? ctx.db.patch(row._id, next) : ctx.db.insert('moduleRateLimits', next);
+    return row ? writer.db.patch(row._id, next) : writer.db.insert('moduleRateLimits', next);
   } };
 }
 /** A lead that was converted is the person it became, so someone who wrote before lands on that person instead of in review. One archived or erased since is nobody: they start again as a new lead. */
-async function settledMatch(ctx: MutationCtx, orgId: Id<'organizations'>, match: InboundMatch | null): Promise<InboundMatch | null> {
+export async function settledMatch(ctx: QueryCtx, orgId: Id<'organizations'>, match: InboundMatch | null): Promise<InboundMatch | null> {
   if (!match?.candidates.some(c => c.object === 'lead')) return match;
   const people = new Map<string, MatchCandidate>(), rest: MatchCandidate[] = [];
   let converted = false;
@@ -145,7 +146,7 @@ export async function commit(ctx: MutationCtx, args: SubmitInput, version: numbe
     else {
       const owner = f.config.routeToAccountOwner && match && 'accountOwner' in match ? await leadOwner(ctx, f.link.orgId, match.accountOwner) : undefined;
       const saved = await saveAsCaller(ctx, f.user, 'lead', { op: 'create', values: { ...n.values, ...(owner ? { ownerId: owner } : {}) } }, { intake: { formKey: f.link.formKey } });
-      if (saved.status === 'applied' || saved.status === 'unchanged') { leadId = saved.streamId; assignee = owner; await recent.mark(saved.streamId); }
+      if (saved.status === 'applied' || saved.status === 'unchanged') { leadId = saved.streamId; assignee = owner; await recent.mark(ctx, saved.streamId); }
       else outcome = 'failed';
     }
   }
@@ -160,7 +161,9 @@ export async function commit(ctx: MutationCtx, args: SubmitInput, version: numbe
   if (!assignee && (outcome === 'received' || outcome === 'failed')) await tellManagers(ctx, f.link.orgId, f.link.formKey);
   // On its own, so that no trouble with email can lose what they sent.
   await ctx.scheduler.runAfter(0, internal.enquiryEmail.tell, { id: enquiry });
-  return { status: 200, message: f.config.message || 'Thank you. Your submission was received.', ...(f.config.redirect ? { redirect: f.config.redirect } : {}) };
+  // The publisher's own link, whoever the submission went to: another name would say who is in Canon.
+  const booking = await linkAfterForm(ctx, f.user);
+  return { status: 200, message: f.config.message || 'Thank you. Your submission was received.', ...(f.config.redirect ? { redirect: f.config.redirect } : {}), ...(booking ? { booking } : {}) };
 }
 
 async function activePrincipal(ctx: QueryCtx, orgId: Id<'organizations'>, raw?: string) {

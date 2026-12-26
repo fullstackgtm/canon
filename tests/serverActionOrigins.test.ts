@@ -197,7 +197,7 @@ test("dashboard trial rotates Next's nonce and never configures a report destina
   assert.equal((await proxy(request)).headers.get(header), null);
   const production = { NODE_ENV: "production" };
   assert.match(dashboardScriptTrial(request, production)!, /^script-src 'nonce-[^']+' 'strict-dynamic'; worker-src 'self' blob:; report-to canon-local-only$/);
-  for (const path of ["/dashboard-extra", "/sign-in", "/api/visit/file", "/f/id", "/r/id", "/convex", "/convex-site/modules/file"]) {
+  for (const path of ["/dashboard-extra", "/sign-in", "/api/visit/file", "/f/id", "/book/id", "/r/id", "/convex", "/convex-site/modules/file"]) {
     assert.equal(dashboardScriptTrial({ ...request, nextUrl: { pathname: path } }, production), null);
   }
   request.headers.set("sec-fetch-dest", "empty");

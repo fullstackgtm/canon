@@ -29,6 +29,7 @@ import { coreOf, mapFieldSpecAt, withFieldChoices, mustTick, startWithin, type F
 import { LoadingRows } from "@/components/dashboard";
 import { SubmissionEnquiry } from "@/components/crm/enquiries";
 import { FormsNotOpen } from "@/components/crm/website-form";
+import { PublicLink, useCopyText } from "@/components/public-link";
 import { DateInput } from "@/components/ui/date-input";
 import { MultiSelect } from "@/components/ui/multi-select";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -59,8 +60,6 @@ import { ModuleProse } from "./module-prose";
 import type { ModuleSetMap } from "./module-set-map";
 import { focusQuery, focusedKey } from "../../../modules/kernel/setMap";
 import { plainConvexMessage } from "../../lib/convexErrorText";
-import { copyText } from "@/lib/clipboard";
-import { useOrigin } from "@/hooks/use-origin";
 import { lazyPart, PartFailed } from "@/lib/lazy-part";
 
 type View = Exclude<NonNullable<FunctionReturnType<typeof api.modules.page>>, { upgrading: unknown }>;
@@ -952,33 +951,16 @@ function Nodes({ nodes, ctx }: { nodes: Node[]; ctx: Ctx }) {
 const shows = (n: Node, ctx: Ctx): boolean => nodeShows(n.when, ctx.text.binds);
 
 type Of<C extends ComponentName> = Extract<Node, { c: C }>;
+/** A published form's public link. */
+const PublicFormLink = ({ path }: { path: string }) => (
+  <section className="max-w-3xl space-y-2 border border-border bg-card p-4 text-sm">
+    <h2 className="font-medium">Put this link on your website</h2>
+    <p className="text-muted-foreground">Use it for a “Contact us” button. Whoever fills the form in shows on Home.</p>
+    <PublicLink path={path} />
+  </section>
+);
+
 /** The component vocabulary: each name a module page may use, and the Canon component that draws it. */
-/** A published form's public link, in full once the browser knows its origin, with Copy and Open. */
-function useCopyText() {
-  const session = useViewerSession();
-  return (text: string, success = "Copied", failure = "Couldn't copy. Select the text and copy it by hand.") => {
-    void session.run((client) => client.step(() => copyText(text, { success: null, failure: null })), (copied) => {
-      if (copied) void viewerToast(session).success(success);
-      else void viewerToast(session).error(failure);
-    }, () => { void viewerToast(session).error(failure); });
-  };
-}
-
-function PublicFormLink({ path }: { path: string }) {
-  const copy = useCopyText();
-  const origin = useOrigin();
-  const url = `${origin}${path}`;
-  return (
-    <section className="max-w-3xl space-y-2 border border-border bg-card p-4 text-sm">
-      <h2 className="font-medium">Put this link on your website</h2>
-      <p className="text-muted-foreground">Use it for a “Contact us” button. Whoever fills the form in shows on Home.</p>
-      <p className="flex flex-wrap items-center gap-2"><code className="min-w-0 break-all">{url}</code>
-        <button type="button" className={btn} onClick={() => copy(origin ? url : `${window.location.origin}${path}`)}>Copy link</button>
-        <a className={btn} href={path} target="_blank" rel="noreferrer">Open</a></p>
-    </section>
-  );
-}
-
 const RENDERERS: { [C in ComponentName]: (n: Of<C>, ctx: Ctx) => ReactNode } = {
   prose: (n, ctx) => <ModuleProse text={renderText(n.text, ctx.text)} />,
   header: (n, ctx) => (

@@ -48,6 +48,8 @@ export type HomeMeeting = {
   lastSaid: { at: number; summary: string } | null;
   /** It comes from the member's connected calendar, and is moved and canceled there. */
   calendar: boolean;
+  /** Someone took this time on the caller's booking link. */
+  booked: boolean;
   /** What the person was told of it from Canon (meetingInvitations.ts). */
   told: ToldOf;
 };
@@ -129,12 +131,13 @@ export const forHome = action({
     ]);
     const known = [...people.values()];
     const phoneOf = (row: ListRow) => { const phone = text(row.values.phone); return dialable(phone) ? phone : null; };
-    const [companies, rules, ways, log, inCalendar] = await Promise.all([
+    const [companies, rules, ways, log, inCalendar, booked] = await Promise.all([
       may(access, "account", "read") ? rowsById(client, orgId, "account", [...named("accountId"), ...[...people.values()].flatMap((p) => p.accountId ?? [])]) : new Map<string, RegisterListRow>(),
       contactRules(ctx, orgId, "phone", known.map(phoneOf)),
       waysToWrite(ctx, orgId, known, false),
       people.size ? ctx.runQuery(internal.observations.forPeople, { orgId, contactIds: [...people.keys()], since: now - HISTORY_DAYS * DAY, until: now }) : [],
       listed.length ? ctx.runQuery(internal.calendarFeeds.inCalendar, { orgId, userId: access.userId as Id<"users">, meetingIds: listed.map((r) => r.id) }) : [] as string[],
+      ahead.length ? ctx.runQuery(internal.bookings.among, { orgId, meetingIds: ahead.map((r) => r.id) }) : [] as string[],
     ]);
     const reach = new Map(known.map((row, i) => {
       const phone = phoneOf(row);
@@ -169,7 +172,7 @@ export const forHome = action({
         startAt, endAt: meetingEnd(startAt, row.values.endAt), location: text(row.values.location), notes: text(row.values.notes),
         person: person ? personOf(person) : null, company: company ? companyOf(company) : null, deal: deal ? { id: deal.id, name: deal.title } : null,
         told: toldOf(row, person, inCalendar.includes(row.id)),
-        ...(person ? reach.get(person.id)! : { phone: null }), lastSaid: person ? said.get(person.id) ?? null : null, calendar: inCalendar.includes(row.id),
+        ...(person ? reach.get(person.id)! : { phone: null }), lastSaid: person ? said.get(person.id) ?? null : null, calendar: inCalendar.includes(row.id), booked: booked.includes(row.id) && !(text(row.values.contactId) && !person),
       };
     };
     const shown = listed.map(meetingOf), offFrom = ask.length + ahead.length;

@@ -14,6 +14,10 @@ export function isPublicPath(pathname: string) {
     isVisitPublicPath(pathname) ||
     /^\/f\/[A-Za-z0-9_-]{22}$/.test(pathname) ||
     pathname === "/api/forms/submit" ||
+    // A member's booking link (src/lib/bookingHttp.ts).
+    /^\/book\/[A-Za-z0-9_-]{22}$/.test(pathname) ||
+    pathname === "/api/bookings" ||
+    pathname === "/api/bookings/times" ||
     pathname === "/auth.md" ||
     pathname === "/llms.txt" ||
     // The canon CLI as one file: a machine signs in with it, so it can't need a sign-in.

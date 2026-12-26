@@ -3084,6 +3084,49 @@ export default defineSchema({
   }).index("by_orgId_and_contactId_and_userId", ["orgId", "contactId", "userId"])
   .index("by_orgId_and_userId_and_dealId", ["orgId", "userId", "dealId"]),
 
+  // A member's own link where anyone picks a free time (convex/bookings.ts, docs/calendar-meetings.md, "The booking link").
+  bookingLinks: defineTable({
+    orgId: v.id("organizations"),
+    userId: v.id("users"),
+    publicId: v.string(),
+    on: v.boolean(),
+    minutes: v.number(),
+    /** The hours it offers, on the member's own clock: weekdays (0 is Sunday) and minutes of the day. */
+    zone: v.string(),
+    days: v.array(v.number()),
+    opensAt: v.number(),
+    closesAt: v.number(),
+    /** Where the meeting is. Told only once someone has booked. */
+    location: v.optional(v.string()),
+    /** Shown after the website forms this member published. */
+    afterForms: v.boolean(),
+    /** Email the member of each booking. */
+    emailMe: v.boolean(),
+    /** Why the last booking could not be saved, until one is. */
+    problem: v.optional(v.string()),
+    /** The free times last read, so that opening the page over and over reads the calendar once a minute. */
+    free: v.optional(v.object({ at: v.number(), times: v.array(v.number()) })),
+    /** When the link last changed or a time went: free times read before it are out of date. */
+    changedAt: v.number(),
+    /** When its settings or the member's calendar last changed: a time worked out before that is not taken. */
+    setAt: v.number(),
+  }).index("by_publicId", ["publicId"]).index("by_userId_and_orgId", ["userId", "orgId"]),
+
+  // The times taken through those links, one row a meeting.
+  bookings: defineTable({
+    orgId: v.id("organizations"),
+    userId: v.id("users"),
+    meetingId: v.string(),
+    startAt: v.number(),
+    endAt: v.number(),
+    /** Where they were told to meet. */
+    location: v.optional(v.string()),
+    /** From the page it was booked on: the same page sent twice books once. */
+    nonce: v.string(),
+    /** Who booked, only until Canon has put them on the meeting. */
+    asked: v.optional(v.object({ name: v.string(), email: v.string(), company: v.string() })),
+  }).index("by_userId_and_startAt", ["userId", "startAt"]).index("by_nonce", ["nonce"]).index("by_meetingId", ["meetingId"]),
+
   // A member's calendar, read from the private link it gives them (convex/calendarFeeds.ts). The link is a password
   // to the whole calendar: sealed, never returned, and gone with the row.
   calendarFeeds: defineTable({

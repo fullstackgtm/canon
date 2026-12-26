@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { CalendarClock } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { FreeTimes } from "../../../convex/calendarFeedActions";
-import { dayIn, leavesTimes, offerLines, TIMES_MAX, timeLine, timesIn, withTimes, type Offer } from "../../../convex/lib/calendar/offers";
+import { dayIn, leavesTimes, offerLines, TIMES_MAX, timeLine, timesIn, withLink, withTimes, type Offer } from "../../../convex/lib/calendar/offers";
 import type { OpenOffer } from "../../../convex/meetingOffers";
 import { DEFAULT_MINUTES } from "../../../convex/lib/meetings";
 import { useViewerSession } from "@/components/shell/viewer-session";
@@ -75,7 +75,7 @@ export function useOfferTimes({ contactId, name, body, edit, className, disabled
     /** The message went, or was thrown away. */
     clear: () => { setPicked(nothing(contactId)); setWritten(null); setOpened(null); },
     button: <button type="button" className={className} disabled={disabled} aria-expanded={open} onClick={() => setOpened(!open)} onPointerEnter={pickerPart.warm} onFocus={pickerPart.warm} data-testid="offer-times"><CalendarClock className="h-3.5 w-3.5" /> Offer times</button>,
-    panel: open && (gone ? <div className="border border-border"><PartFailed name="Offer times" /></div> : !part ? <p className="text-sm text-muted-foreground">Opening your times…</p> : <part.OfferTimesPicker {...{ name, zone, picked, set, toggle, theirs, about, disabled }} named={timesIn(body, offer)} loading={read?.of !== of} failed={read && "failed" in read && read.of === of ? read.failed : null} onAgain={() => setRound((n) => n + 1)} />),
+    panel: open && (gone ? <div className="border border-border"><PartFailed name="Offer times" /></div> : !part ? <p className="text-sm text-muted-foreground">Opening your times…</p> : <part.OfferTimesPicker {...{ name, zone, picked, set, toggle, theirs, about, disabled }} onLink={(url) => edit((was) => withLink(was, url))} linked={(url) => body.includes(url)} named={timesIn(body, offer)} loading={read?.of !== of} failed={read && "failed" in read && read.of === of ? read.failed : null} onAgain={() => setRound((n) => n + 1)} />),
   };
 }
 

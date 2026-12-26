@@ -120,8 +120,11 @@ export function homeOrder<E extends Enquiry, R extends Reply, M extends Meeting,
 export const personIn = (item: HomeItem<Enquiry, Reply, Meeting, Task, Silent, Account, Call, Review, Renewal, Lost>): string | undefined =>
   (item.kind === "enquiry" || item.kind === "reply" || item.kind === "no_reply" ? item.row.contactId ?? undefined : item.row.person?.id);
 
-/** A person's meetings as the order takes them: today's, those to ask about, and the later ones, which are not today's work. `dayAt`: the calendar day a time falls on where they are. */
-export function meetingsOn<M extends { state: string; startAt: number }>(meetings: { ask: readonly M[]; ahead: readonly M[] } | null | undefined, today: string, dayAt: (at: number) => string) {
-  const isToday = (m: M) => m.state === "now" || dayAt(m.startAt) <= today;
+/** A meeting someone booked from the person's link, that they have to do something about now: tell whoever booked, or find out who it was. */
+const bookedToSettle = (m: { booked?: boolean; person: Named; told: { due: string | null; mayTell: boolean } }) => m.booked === true && (m.person === null || (m.told.due === "invite" && m.told.mayTell));
+
+/** A person's meetings as the order takes them: today's and new bookings to settle, those to ask about, and the later ones, which are not today's work. `dayAt`: the calendar day a time falls on where they are. */
+export function meetingsOn<M extends { state: string; startAt: number } & Parameters<typeof bookedToSettle>[0]>(meetings: { ask: readonly M[]; ahead: readonly M[] } | null | undefined, today: string, dayAt: (at: number) => string) {
+  const isToday = (m: M) => m.state === "now" || dayAt(m.startAt) <= today || bookedToSettle(m);
   return { ask: [...meetings?.ask ?? []], today: (meetings?.ahead ?? []).filter(isToday), later: (meetings?.ahead ?? []).filter((m) => !isToday(m)) };
 }

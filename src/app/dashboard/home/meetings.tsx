@@ -194,6 +194,8 @@ function Asked({ meeting, busy, mayAnswer, inRow, onBusy, onAnswer }: { meeting:
         {state !== "ask" && location && <p className="break-words text-muted-foreground">{url ? <a href={url} target="_blank" rel="noreferrer" className="underline hover:text-foreground">{location}</a> : location}</p>}
         {state === "ahead" && person && (told.held || told.unsure) && <p className="break-words">{told.unsure ? `Your mailbox didn’t confirm the last email about this to ${person.name}.`
           : told.due === "update" ? `${person.name} still has it as it was before it changed.` : told.accepted ? `${person.name} accepted the invitation.` : `${person.name} has the invitation.`}</p>}
+        {state === "ahead" && meeting.booked && !told.held && !told.unsure && <p className="break-words" data-testid="booked">{person ? `${person.name} booked this from your link and got a calendar file. It isn’t in your own calendar until you add it.`
+          : "Booked from your link. Canon didn’t put a person on it: the note says who booked. Say who under Get ready, and you can invite them. If they aren’t in Canon yet, add them first."}</p>}
         {state !== "ask" && history && <p className="break-words text-xs text-muted-foreground">
           {lastSaid && `Last message: ${lastSaid.summary}, ${formatRelativeTime(lastSaid.at)}. `}<RecordLink {...history} className="underline hover:text-foreground">See what was said</RecordLink>
         </p>}

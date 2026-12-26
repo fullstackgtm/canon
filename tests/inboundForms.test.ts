@@ -93,6 +93,7 @@ test('HTTP boundary refuses early tokens, foreign origins, unknown keys and over
   const req=(b:unknown,origin='https://forms.example.test')=>new Request('https://forms.example.test/api/forms/submit',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify(b)});
   assert.equal((await handleFormSubmit(req({...body,website:'bot'}),deps)).status,200); assert.equal(writes,0);
   assert.equal((await handleFormSubmit(req({...body,token:renderFormToken(signer,publicId,now)}),deps)).status,400);
+  assert.equal((await handleFormSubmit(req({...body,token:renderFormToken(signer,publicId,now-4000,'canon-booking')}),deps)).status,400,'a booking page token');
   for (const request of [req(body,'https://foreign.test'),req({...body,workspace:'other'}),req({...body,answers:{note:'x'.repeat(33000)}})]) assert.equal((await handleFormSubmit(request,deps)).status,404);
   assert.equal((await handleFormSubmit(req(body),deps)).status,200);assert.equal(writes,1);
   deps.available=async()=>false;assert.equal((await handleFormSubmit(req({...body,website:'bot'}),deps)).status,404);

@@ -22,6 +22,7 @@ import { useSetup } from "@/hooks/use-onboarding-steps";
 import { partitionBackgroundActivity } from "@/lib/background-activity";
 import { HomeFindings } from "@/components/crm/conversation-findings";
 import { WebsiteFormGoal } from "@/components/crm/website-form";
+import { BookingLinkGoal } from "./booking-link-goal";
 import { DealTwinsNotice } from "@/components/crm/deal-twins";
 import { RegionNotice } from "./region-notice";
 import { StoppedConnections } from "./stopped-connections";
@@ -130,6 +131,7 @@ export default function HomePage() {
               </Link>
             ))}
             <WebsiteFormGoal />
+            <BookingLinkGoal />
             {hrefOf("deals") && <Link href="/dashboard/revenue" className="flex items-center gap-3 py-3 text-sm hover:underline">
               <Target className="size-4" />See if the quarter will make it<span className="ml-auto text-xs text-muted-foreground">This quarter</span>
             </Link>}

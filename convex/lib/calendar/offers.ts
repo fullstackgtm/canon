@@ -71,6 +71,14 @@ export function withTimes(body: string, offer: Offer, before: Offer | null): str
   return `${body.trimEnd()}${body.trim() ? "\n\n" : ""}${ASKS}\n\n${lines}`;
 }
 
+const LINK_LINE = "You can also pick a time that suits you here:", LINK_ALONE = "You can pick a time that suits you here:";
+/** A message with the sender's booking link in it: after the times it offers, or in place of a draft's gap for them, else at its end. */
+export function withLink(body: string, url: string): string {
+  if (body.includes(url)) return body;
+  if (GAP.test(body)) return body.replace(GAP, () => `\n\n${LINK_ALONE}\n${url}\n\n`).replace(/\n{3,}/g, "\n\n").replace(/\n\n[ \t]+/g, "\n\n").trim();
+  return `${body.trimEnd()}${body.trim() ? "\n\n" : ""}${body.includes(ASKS) ? LINK_LINE : LINK_ALONE}\n${url}`;
+}
+
 /** Countries that keep one clock. Those with several (Spain and Portugal have islands) say nothing. */
 const ONE_CLOCK: Readonly<Record<string, string>> = {
   AE: "Asia/Dubai", AR: "America/Argentina/Buenos_Aires", AT: "Europe/Vienna", BD: "Asia/Dhaka", BE: "Europe/Brussels", BG: "Europe/Sofia", CH: "Europe/Zurich", CO: "America/Bogota", CR: "America/Costa_Rica",
