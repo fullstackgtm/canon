@@ -11,7 +11,8 @@ import { ReadingResults, ReadMyMessages, UnlinkedReads } from "../intake-setting
 
 export default function GmailIntegrationPage() {
   const mine = useQuery(api.emailAccounts.mine);
-  const linked = useMailboxReturn() === "connected";
+  const { returned, why } = useMailboxReturn();
+  const linked = returned === "connected";
   const reading = mine?.accounts.some((account) => account.intake.on);
   return (
     <IntegrationPage integration="gmail">
@@ -22,7 +23,7 @@ export default function GmailIntegrationPage() {
         </p>
       )}
       <Panel title="Linked accounts">
-        <GmailControls />
+        <GmailControls why={why} />
       </Panel>
       {mine && mine.accounts.length > 0 && <ReadingResults />}
       {mine?.accounts.map((account) => (

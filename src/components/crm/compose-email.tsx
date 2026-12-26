@@ -38,6 +38,7 @@ import { FailedAddressBox, TypeAddress, useFailedAddress, useSaveAddress } from 
 import { FindContactInfo } from "./find-contact-info";
 import { LastNote } from "./last-note";
 import { LinkMailbox, mailProgram, useMailboxReturn } from "./link-mailbox";
+import { NotLinked } from "./link-microsoft";
 import { useOfferTimes } from "./offer-times";
 import { answersInThread, AnswerThread, useTheirEmail } from "./their-email";
 import { notRead, sentOn } from "./unanswered";
@@ -202,7 +203,7 @@ function ComposeEmailEnabled(props: {
   const mine = useQuery(api.emailAccounts.mine);
   const { busy: sending, run, session } = useViewerTask();
   // Drawn only after hydration (IntegrationGate), so the first render may read the address bar.
-  const returned = useMailboxReturn();
+  const { returned, why } = useMailboxReturn();
   // The message box is open for someone sent here to write, or on a reply that waits, until the person closes the box or it is sent.
   const reply = waiting?.class === "unsubscribe" ? undefined : waiting;
   const [unanswered, readLast] = useLastEmail(contactId);
@@ -282,12 +283,13 @@ function ComposeEmailEnabled(props: {
       <h2 className="mb-2 text-xs font-medium text-muted-foreground">{title}</h2>
       {!sender ? (
         <div className="space-y-3 text-sm text-muted-foreground">
+          <NotLinked why={why} />
           <p aria-live="polite">
             {returned === "connected" ? <>Waiting for your mailbox to be confirmed. The message box opens here by itself, usually within a minute. If it doesn&apos;t, link it again.</>
               : stopped ? <>{stopped.address} can&apos;t send right now. {stopped.statusReason} Link it again to write to {email}.</>
                 : <>To write to {email}, link the mailbox you send from. {mine.link === "hosted" ? "You come back here after signing in, and nothing" : "Nothing"} is sent{mine.link === "hosted" ? "" : ` to ${name}`} until you press Send.</>}
           </p>
-          <LinkMailbox contactId={contactId} dealId={deal?.id} address={stopped?.own ? stopped.address : undefined} />
+          <LinkMailbox contactId={contactId} dealId={deal?.id} again={stopped?.own ? stopped : undefined} />
           {returned !== "connected" && <button type="button" className={btn} onClick={() => setOwnMail(true)} data-testid="compose-email-own"><Mail className="h-3.5 w-3.5" /> Use my own mail program instead</button>}
         </div>
       ) : (
@@ -329,7 +331,7 @@ function ComposeEmailEnabled(props: {
               {drafted.button}
               {offers.map((o) => o.action.runs === "kernel.saveGmailDraft" ? (
                 <button key={o.action.id} type="button" className={btn} disabled={sending || signing || drafted.drafting || Boolean(held) || o.disabled || !subject.trim() || !body.trim()} onClick={() => void submit(true)} data-testid="compose-email-draft">
-                  <FileText className="h-3.5 w-3.5" /> {sender.provider === "imap" ? "Save to drafts" : o.label}
+                  <FileText className="h-3.5 w-3.5" /> {sender.provider === "google" ? o.label : "Save to drafts"}
                 </button>
               ) : (
                 <button key={o.action.id} type="submit" className={btn} disabled={sending || signing || drafted.drafting || Boolean(held) || o.disabled || !subject.trim() || !body.trim()} data-testid="compose-email-send">

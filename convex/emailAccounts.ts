@@ -1,7 +1,7 @@
 /**
  * Mailboxes users link, and the emails they send from them (docs/gmail-sending.md):
  * Gmail and Outlook through Unipile's hosted login, or on a self-hosted install
- * their own with an app password (convex/ownMailbox.ts). A user may link several;
+ * their own, with an app password or by signing in with Microsoft (convex/ownMailbox.ts). A user may link several;
  * only the owner sends from an account. The calls are in convex/emailActions.ts.
  */
 import { invitationV } from "./lib/calendar/invitations";
@@ -66,7 +66,7 @@ export const mine = query({
       _id: r._id,
       address: r.address,
       provider: r.provider,
-      // Signed in to with an app password, whichever way a new mailbox is linked now.
+      // Linked directly and not through Unipile, whichever way a new mailbox is linked now.
       own: isOwnMailbox(r.unipileAccountId),
       displayName: r.displayName ?? null,
       signature: r.signature ?? null,
@@ -77,8 +77,8 @@ export const mine = query({
       // Conversation intake (convex/conversations.ts): whether Canon reads this inbox, and whether any mail is stored.
       intake: await intakeView(ctx, r),
     })));
-    // How a mailbox is linked here: through Unipile's hosted login, or with an app password on the person's own install.
-    const link: "hosted" | "password" | null = integrationEnabled("unipile") ? "hosted" : integrationEnabled("ownMailbox") ? "password" : null;
+    // How a mailbox is linked here: through Unipile's hosted login, or directly on the person's own install.
+    const link: "hosted" | "own" | null = integrationEnabled("unipile") ? "hosted" : integrationEnabled("ownMailbox") ? "own" : null;
     return { configured: mailboxEnabled(), link, dailyCap: DAILY_SEND_CAP, accounts };
   },
 });
@@ -146,7 +146,7 @@ export const connected = internalMutation({
 
 /**
  * Bind a linked mailbox to the user who started the link (after Unipile's
- * notify callback and Canon's signed state, or a tested app password). An
+ * notify callback and Canon's signed state, or a tested mailbox of their own). An
  * account bound to someone else is refused. Linking an address again
  * replaces its old connection, which then ends.
  */

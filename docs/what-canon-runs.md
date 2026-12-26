@@ -152,10 +152,12 @@ with members who still have that access.
 ### A mailbox you link
 
 Nothing here runs until someone [links a mailbox](selfhost-integrations.md#link-your-own-mailbox)
-with an app password.
+with an app password or by signing in with Microsoft.
 
 - **Contacts:** the IMAP and SMTP servers of that mailbox, over verified TLS,
-  and DNS for the address's domain. No other company is involved.
+  and DNS for the address's domain. For Outlook and Microsoft 365 instead
+  `login.microsoftonline.com` and `graph.microsoft.com`, and for a file over
+  3 MB the upload address Microsoft gives. No other company is involved.
 - **Sends:** a test email to yourself when you link, then each email you press
   **Send** on, with the copies and PDFs a deal's email has. An AI agent you
   connected can send one from it too, under the same approval as its other
@@ -166,17 +168,18 @@ with an app password.
   **Read my messages**, off until you turn it on, also reads the last 90 days
   of the inbox and Sent, then what is new in both once a day. In Gmail that
   read covers All Mail, archived mail included.
-- **Stores:** the address, the server names, and the app password encrypted
-  with `token_encryption_key`. Emails you send go on the person's timeline
+- **Stores:** the address, the server names, and the app password, or
+  Microsoft's tokens and your app's client secret, encrypted with
+  `token_encryption_key`. Emails you send go on the person's timeline
   with their text. A reply, bounce or out-of-office from someone in Canon goes
   there as its sender, subject, time and kind, and so does an email you send
   them from your own mail program. Received text and other mail are
   kept only when **Read my messages** is on.
 - **ChatGPT:** when you connected a plan, a reply Canon can't place is sent to
   it once to tell whether it shows interest.
-- **Never:** the password isn't shown again, logged, or put in a workspace
-  export. **Unlink** deletes it and stops the reading. Revoke it at your
-  provider too.
+- **Never:** the password, tokens and client secret aren't shown again, logged,
+  or put in a workspace export. **Unlink** deletes the mailbox's password or
+  tokens and stops the reading. Revoke them at your provider too.
 
 Mail that a filter moves out of the inbox doesn't show as a reply.
 

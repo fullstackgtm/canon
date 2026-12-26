@@ -1,10 +1,11 @@
 /**
  * People's own mailboxes on a self-hosted install (docs/gmail-sending.md, "On your own install"): linked with an app
- * password, sent from over SMTP and read over IMAP every few minutes. The account is an `emailAccounts` row like any
+ * password, sent from over SMTP and read over IMAP, or signed in to with Microsoft (convex/microsoftMailbox.ts) and
+ * reached through its API. Each is read every few minutes. The account is an `emailAccounts` row like any
  * other; what arrives goes through the same code as Unipile's webhook (emailActions.receiveMail, conversationActions
  * .ingestRaw). The connections are made in convex/ownMailboxActions.ts.
  */
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type Infer } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
@@ -14,9 +15,11 @@ import { receiveMail, sentMail } from "./emailActions";
 import { agentClientOf, requireUser, userBelongsToOrg } from "./lib";
 import { integrationEnabled } from "./lib/integrationsAvailable";
 import { sentMailOf } from "./lib/conversations/email";
-import { isOwnMailbox, ownMailboxId, problemText, type MailProblem } from "./lib/email/ownMailbox";
+import { DAILY_SEND_CAP } from "./lib/email/compose";
+import { GRAPH_PLACE, MICROSOFT, type MicrosoftApp } from "./lib/email/microsoft";
+import { isOwnMailbox, needsPerson, ownMailboxId, problemText, type MailProblem } from "./lib/email/ownMailbox";
 import { emailReplyOf, receivedArgs } from "./lib/linkedin/inbound";
-import { sealedV } from "./lib/sealed";
+import { sealedV, type Sealed } from "./lib/sealed";
 
 const MINUTE_MS = 60_000;
 /** The wait between two reads of an inbox. */
@@ -30,6 +33,7 @@ const FAILURES_SHOWN = 3;
 const TRIES_MAX = 5;
 
 const placeV = v.object({ uidValidity: v.string(), lastUid: v.number() });
+const accessV = v.object({ token: sealedV, until: v.number(), clientId: v.string() });
 
 /** Who is linking a mailbox: a signed-in person, never an agent acting for them. */
 export const linker = internalQuery({
@@ -37,8 +41,8 @@ export const linker = internalQuery({
   handler: async (ctx): Promise<{ orgId: Id<"organizations">; userId: Id<"users">; name: string | null }> => {
     const user = await requireUser(ctx);
     if (await agentClientOf(ctx)) throw new ConvexError("Link a mailbox from your signed-in browser session.");
-    if (!integrationEnabled("ownMailbox")) throw new ConvexError("Linking a mailbox with an app password is for self-hosted installs.");
-    if (!process.env.TOKEN_ENCRYPTION_KEY?.trim()) throw new ConvexError("TOKEN_ENCRYPTION_KEY is not set, so Canon will not store a mailbox password. See \"Keep the token encryption key\" in docs/self-hosting.md.");
+    if (!integrationEnabled("ownMailbox")) throw new ConvexError("Linking your own mailbox directly is for self-hosted installs.");
+    if (!process.env.TOKEN_ENCRYPTION_KEY?.trim()) throw new ConvexError("TOKEN_ENCRYPTION_KEY is not set, so Canon will not store a mailbox's password or sign-in. See \"Keep the token encryption key\" in docs/self-hosting.md.");
     return { orgId: user.orgId, userId: user._id, name: user.name?.trim() || null };
   },
 });
@@ -47,8 +51,9 @@ export const linker = internalQuery({
 export const save = internalMutation({
   args: {
     orgId: v.id("organizations"), userId: v.id("users"), address: v.string(), name: v.union(v.string(), v.null()), google: v.boolean(),
-    imapHost: v.string(), smtpHost: v.string(), smtpPort: v.union(v.literal(465), v.literal(587)), password: sealedV, place: placeV, sent: v.optional(placeV),
-    /** When its test began. */
+    /** Its servers; none for one signed in to with Microsoft, whose refresh token is the password. */
+    imapHost: v.optional(v.string()), smtpHost: v.optional(v.string()), smtpPort: v.optional(v.union(v.literal(465), v.literal(587))), password: sealedV, access: v.optional(accessV), place: placeV, sent: v.optional(placeV),
+    /** When its test, or its sign-in, began. */
     startedAt: v.number(),
   },
   handler: async (ctx, args): Promise<{ ok: boolean }> => {
@@ -58,17 +63,17 @@ export const save = internalMutation({
     if (linked?.status === "disconnected" && linked.updatedAt >= args.startedAt) throw new ConvexError(`${args.address} was unlinked while Canon tested it, so it stays unlinked. Link it again if you want it.`);
     const accountId = await bindAccount(ctx, {
       userId: args.userId, orgId: args.orgId, unipileAccountId: linked?.unipileAccountId ?? ownMailboxId(crypto.randomUUID()),
-      provider: args.google ? "google" : "imap", address: args.address, displayName: args.name, status: "OK",
+      provider: !args.imapHost ? "microsoft" : args.google ? "google" : "imap", address: args.address, displayName: args.name, status: "OK",
     });
     if (!accountId) return { ok: false };
-    const { imapHost, smtpHost, smtpPort, password, place } = args;
+    const { imapHost, smtpHost, smtpPort, password, access, place } = args;
     const row = await ctx.db.query("mailboxCredentials").withIndex("by_accountId", (q) => q.eq("accountId", accountId)).unique();
     // A mailbox linked again before it was unlinked reads on from where it stopped, so nothing that came or went meanwhile is missed.
     const kept = row?.imapHost === imapHost ? row : null;
     const from = kept?.uidValidity === place.uidValidity ? { uidValidity: kept.uidValidity, lastUid: kept.lastUid } : place;
     const sent = kept?.sent ?? args.sent;
     const now = Date.now();
-    const fields = { orgId: args.orgId, accountId, imapHost, smtpHost, smtpPort, password, ...from, ...(sent ? { sent } : {}), nextAt: now, linkedAt: now, failures: 0, tries: 0 };
+    const fields = { orgId: args.orgId, accountId, imapHost, smtpHost, smtpPort, password, access, ...from, ...(sent ? { sent } : {}), nextAt: now, linkedAt: now, failures: 0, tries: 0 };
     if (row) await ctx.db.replace(row._id, fields);
     else await ctx.db.insert("mailboxCredentials", fields);
     return { ok: true };
@@ -81,15 +86,54 @@ async function mailboxOf(ctx: QueryCtx, ownId: string): Promise<{ account: Doc<"
   return account && credentials ? { account, credentials } : null;
 }
 
+type Place = Infer<typeof placeV>;
+export type LinkedMailbox = {
+  accountId: string; address: string; name: string | null; password: Sealed;
+  /** None for one signed in to with Microsoft: that one has the workspace's app, unless it was removed, and maybe a token in use. */
+  servers: { imapHost: string; smtpHost: string; smtpPort: 465 | 587 } | null;
+  access: Infer<typeof accessV> | null;
+  app: (MicrosoftApp & { clientSecret: Sealed }) | null;
+  place: Place; sentPlace: Place | null; tries: number; linkedAt: number;
+};
+
 /** What a connection needs, for ownMailboxActions only: the password stays encrypted until it is used. */
 export const connection = internalQuery({
   args: { accountId: v.string() },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<LinkedMailbox | null> => {
     const found = await mailboxOf(ctx, args.accountId);
     if (!found) return null;
     const { account, credentials: c } = found;
-    return { accountId: args.accountId, address: account.address, name: account.displayName ?? null, imapHost: c.imapHost, smtpHost: c.smtpHost, smtpPort: c.smtpPort, password: c.password,
+    const app = c.imapHost ? null : await ctx.db.query("microsoftApps").withIndex("by_orgId", (q) => q.eq("orgId", c.orgId)).unique();
+    return { accountId: args.accountId, address: account.address, name: account.displayName ?? null, password: c.password,
+      servers: c.imapHost && c.smtpHost && c.smtpPort ? { imapHost: c.imapHost, smtpHost: c.smtpHost, smtpPort: c.smtpPort } : null,
+      // Never one that an app removed or replaced since was given, whenever it was stored.
+      access: c.access && c.access.clientId === app?.clientId ? c.access : null, app: app && { tenantId: app.tenantId, clientId: app.clientId, personal: app.personal, clientSecret: app.clientSecret },
       place: { uidValidity: c.uidValidity, lastUid: c.lastUid }, sentPlace: c.sent ?? null, tries: c.tries, linkedAt: c.linkedAt };
+  },
+});
+
+/**
+ * Keep the tokens Microsoft just gave a mailbox, before they are used. Two reads at once each keep a good one, the
+ * later on top: a token that was replaced goes on working. False once the mailbox was unlinked or linked again.
+ */
+export const renewed = internalMutation({
+  args: { accountId: v.string(), linkedAt: v.number(), password: v.optional(sealedV), access: accessV },
+  handler: async (ctx, { accountId, linkedAt, password, access }): Promise<boolean> => {
+    const found = await mailboxOf(ctx, accountId);
+    if (!found || found.credentials.linkedAt !== linkedAt) return false;
+    await ctx.db.patch(found.credentials._id, { access, ...(password ? { password } : {}) });
+    return true;
+  },
+});
+
+/** The email a claimed send became at Microsoft, written down before it goes: what is in Sent later says whether it went. */
+export const drafted = internalMutation({
+  args: { accountId: v.string(), key: v.string(), draftId: v.string(), messageId: v.string() },
+  handler: async (ctx, { accountId, key, draftId, messageId }): Promise<void> => {
+    const sendId = ctx.db.normalizeId("emailSends", key.replace(/:new$/, ""));
+    const send = sendId && await ctx.db.get(sendId);
+    if (!send || send.state !== "sending" || (await ctx.db.get(send.accountId))?.unipileAccountId !== accountId) throw new ConvexError("This email is no longer being sent.");
+    await ctx.db.patch(send._id, { draftId, providerId: messageId });
   },
 });
 
@@ -124,16 +168,15 @@ export const checked = internalMutation({
     const now = Date.now();
     if (args.problem) {
       const problem = args.problem as MailProblem;
-      const refused = problem === "auth" || problem === "locked";
+      const refused = needsPerson(problem);
       const failures = credentials.failures + 1;
-      // A refused password is asked about seldom: servers lock out whoever keeps trying.
+      // A refused sign-in is asked about seldom: servers lock out whoever keeps trying.
       const wait = refused ? 6 * 60 * MINUTE_MS : Math.min(EVERY_MS * 2 ** failures, 60 * MINUTE_MS);
       await ctx.db.patch(credentials._id, { failures, nextAt: now + wait });
       const status = refused ? "credentials" as const : failures >= FAILURES_SHOWN ? "paused" as const : account.status;
-      if (status !== account.status) {
-        const reason = `${problemText(problem, args.host ?? credentials.imapHost)}${refused ? "" : " Canon tries again within an hour."}`;
-        await setStatus(ctx, account._id, status, reason);
-      }
+      const reason = `${problemText(problem, args.host ?? credentials.imapHost ?? MICROSOFT)}${refused ? "" : " Canon tries again within an hour."}`;
+      // One that waited for an admin may now wait for its owner: what to do is said anew.
+      if (status !== account.status || (refused && reason !== account.statusReason)) await setStatus(ctx, account._id, status, reason);
       return;
     }
     const place = args.place ?? { uidValidity: credentials.uidValidity, lastUid: credentials.lastUid };
@@ -143,12 +186,21 @@ export const checked = internalMutation({
   },
 });
 
+/** The send that became this email at Microsoft, where the email's own Message-ID doesn't say. */
+async function draftedAs(ctx: QueryCtx, accountId: string, { id, at }: { id: string; at: number }): Promise<Doc<"emailSends"> | null> {
+  const found = await mailboxOf(ctx, accountId);
+  if (!found) return null;
+  const near = await ctx.db.query("emailSends").withIndex("by_accountId_and_at", (q) => q.eq("accountId", found.account._id).gte("at", at - 60 * MINUTE_MS).lte("at", at + 5 * MINUTE_MS)).take(DAILY_SEND_CAP);
+  return near.find((send) => send.draftId === id) ?? null;
+}
+
 /** An email of Canon's that is in Sent went out. One the mail server never confirmed is recorded as sent. */
 export const settle = internalMutation({
-  args: { accountId: v.string(), messageId: v.string(), body: v.string() },
+  args: { accountId: v.string(), messageId: v.string(), body: v.string(), /** Microsoft's id of it, and when it went. */ draft: v.optional(v.object({ id: v.string(), at: v.number() })) },
   handler: async (ctx, args): Promise<void> => {
     const sendId = ctx.db.normalizeId("emailSends", /^canon-([^@]+)@/.exec(args.messageId)?.[1] ?? "");
-    const send = sendId && await ctx.db.get(sendId);
+    const { draft } = args;
+    const send = sendId ? await ctx.db.get(sendId) : draft ? await draftedAs(ctx, args.accountId, draft) : null;
     const account = send && await ctx.db.get(send.accountId);
     if (!send || account?.unipileAccountId !== args.accountId || (send.state !== "unknown" && send.state !== "sending")) return;
     // The text as it was written, where it was kept.
@@ -178,7 +230,8 @@ export const check = internalAction({
     const logSent = async (until: number) => {
       while (outgoing.length && outgoing[0].at <= until) {
         const { mail, out } = outgoing.shift()!;
-        if (mail.origin === "unipile") await ctx.runMutation(internal.ownMailbox.settle, { accountId, messageId: mail.message_id, body: mail.body_plain });
+        const draft = inbox.place.uidValidity === GRAPH_PLACE ? { id: mail.id, at: Date.parse(mail.date) } : null;
+        if (mail.origin === "unipile" || draft) await ctx.runMutation(internal.ownMailbox.settle, { accountId, messageId: mail.message_id, body: mail.body_plain, ...(draft ? { draft } : {}) });
         // One that fails can't hold up the rest.
         if (out) await sentMail(ctx, out).catch((cause: unknown) => console.warn(`An email sent from a person's own mailbox couldn't be logged: ${cause instanceof Error ? cause.name : "unknown error"}`));
       }

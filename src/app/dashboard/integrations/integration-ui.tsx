@@ -183,8 +183,8 @@ export function useIntegrationStatuses(): Record<IntegrationKey, IntegrationStat
       if (![first, ...others].some((one) => available[one])) statuses[key as IntegrationKey] = { tone: "unavailable", label: "Off", detail: showKeys ? integrationNeeds(first) : undefined };
     }
   }
-  // On a person's own install any mailbox but Outlook can be linked.
-  if (gmail?.link === "password") statuses.gmail.name = "Your mailbox";
+  // On a person's own install any mailbox can be linked.
+  if (gmail?.link === "own") statuses.gmail.name = "Your mailbox";
   return statuses;
 }
 

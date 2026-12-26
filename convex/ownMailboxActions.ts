@@ -1,15 +1,18 @@
 "use node";
 /**
- * The connections of people's own mailboxes (convex/ownMailbox.ts): linking one, and sending, saving a draft and
- * reading through it. Only these actions see a password, and only for the length of one connection.
+ * The connections of people's own mailboxes (convex/ownMailbox.ts): linking one with an app password, and sending, saving
+ * a draft and reading through any, over its servers or through Microsoft. Only these actions, and the sign-in with
+ * Microsoft (convex/microsoftMailboxActions.ts), see a password or token, and only while they use it.
  */
 import { ConvexError, v, type Infer } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { bodyHtml } from "./lib/email/compose";
-import { mailHostsOf, mailsById, newMail, fileInSent, pastMail, readPlaces, saveDraft, sendMail, type InboxPlace, type Mailbox, type Outgoing, type SmtpPort } from "./lib/email/mailboxWire";
+import { askToken, graphWire } from "./lib/email/graphWire";
+import { mailHostsOf, readPlaces, sendMail, serverWire, testEmail, type InboxPlace, type Mailbox, type MailWire, type Outgoing, type SmtpPort } from "./lib/email/mailboxWire";
+import { MICROSOFT, renewalProblem, renewGrant, tokenUrl } from "./lib/email/microsoft";
 import { canonMessageId, hostOf, linkProblem, MailboxError, passwordAs, serversFor, type MailServers } from "./lib/email/ownMailbox";
+import type { LinkedMailbox as Linked } from "./ownMailbox";
 import type { Answered } from "./lib/email/transport";
 import { decryptFromStorage, encryptForStorage } from "./lib/tokenHelpers";
 
@@ -41,7 +44,8 @@ export const link = action({
       servers = { imapHost, smtpHost };
     } else {
       const found = serversFor(address, await mailHostsOf(address.slice(address.lastIndexOf("@") + 1)));
-      if (found.kind === "microsoft") return { ok: false, field: "address", message: "Microsoft no longer lets other programs sign in to Outlook or Microsoft 365 with a password, so Canon can't link this mailbox." };
+      if (found.kind === "microsoft") return { ok: false, field: "address", message: "This mailbox is with Microsoft, which takes no app password. Use Sign in with Microsoft instead." };
+      if (found.kind === "microsoft_apart") return { ok: false, field: "address", message: "This mailbox is in Microsoft's cloud for the US government or for China, which Canon can't link." };
       if (found.kind === "icloud_domain") return { ok: false, field: "address", message: "Canon can't link iCloud Mail by an address at your own domain. Link your icloud.com address instead." };
       if (found.kind === "unknown") return { ok: false, field: "servers", message: "Canon doesn't know this mailbox's servers. Enter their names; your email provider's help pages list them under IMAP and SMTP." };
       servers = found.preset;
@@ -68,10 +72,7 @@ export const link = action({
 
 /** Send the person one email from their own mailbox, on whichever port their server and network allow. */
 async function sendTest(box: Mailbox): Promise<SmtpPort> {
-  const send = (smtpPort: SmtpPort) => sendMail({ ...box, smtpPort }, {
-    messageId: canonMessageId(`test-${crypto.randomUUID()}`, box.address), to: { address: box.address }, subject: "Canon can send from this mailbox",
-    html: bodyHtml("Canon sent this from your mailbox to check that it can. You can delete it.\n\nCanon now sends the emails you write in it from here, and reads this inbox to tell you who answered. To stop, unlink the mailbox under Integrations."),
-  });
+  const send = (smtpPort: SmtpPort) => sendMail({ ...box, smtpPort }, testEmail(box.address));
   try {
     await send(465);
     return 465;
@@ -82,16 +83,75 @@ async function sendTest(box: Mailbox): Promise<SmtpPort> {
   }
 }
 
+/** Renew a token this long before it ends, so one in use doesn't run out on the way. */
+const RENEW_BEFORE_MS = 5 * 60_000;
+/** How long another read that renewed at the same time may take to store what it was given, looked for three times. */
+const OVERLAP_MS = 2_000;
+const OVERLAP_LOOKS = 3;
+
+/** A stored credential in the clear, or "locked": encrypted with a key this install no longer has, or it has none now. */
+async function unlocked(stored: Linked["password"], host: string): Promise<string> {
+  const clear = process.env.TOKEN_ENCRYPTION_KEY?.trim() ? await decryptFromStorage(stored).catch(() => null) : null;
+  if (clear === null) throw new MailboxError("locked", host);
+  return clear;
+}
+
+/**
+ * The token to reach a Microsoft mailbox with: the one stored while it lasts, else a new one. What Microsoft gives is
+ * stored before it is used, so the way back in is never lost with a run that died.
+ */
+function tokensOf(ctx: ActionCtx, accountId: string, linked: Linked): (refused?: string) => Promise<string> {
+  let now = linked;
+  let inUse: string | null = null;
+  const live = async (refused?: string) => {
+    if (!now.access || now.access.until - RENEW_BEFORE_MS <= Date.now()) return null;
+    const token = await unlocked(now.access.token, MICROSOFT);
+    return token === refused ? null : token;
+  };
+  /** The link as it is now, or a stop when it was unlinked or linked again meanwhile. */
+  const reread = async () => {
+    const row: Linked | null = await ctx.runQuery(internal.ownMailbox.connection, { accountId });
+    if (!row || row.linkedAt !== linked.linkedAt) throw new MailboxError("signin", MICROSOFT);
+    return row;
+  };
+  const renew = async (retry: boolean): Promise<string> => {
+    const { app, password } = now;
+    if (!app) throw new MailboxError("app", MICROSOFT);
+    const given = await askToken(tokenUrl(app), { clientId: app.clientId, secret: await unlocked(app.clientSecret, MICROSOFT) }, renewGrant(await unlocked(password, MICROSOFT)));
+    if (!given.ok) {
+      const problem = renewalProblem(given.error, given.text, given.numbers);
+      if (problem !== "signin" || !retry) throw new MailboxError(problem, MICROSOFT);
+      // Another read may have traded this token for the next one.
+      for (let looks = 0; looks < OVERLAP_LOOKS && now.password === password; looks++) {
+        await new Promise((resolve) => setTimeout(resolve, OVERLAP_MS));
+        now = await reread();
+      }
+      if (now.password === password) throw new MailboxError(problem, MICROSOFT);
+      return await live() ?? renew(false);
+    }
+    const stored: boolean = await ctx.runMutation(internal.ownMailbox.renewed, {
+      accountId, linkedAt: linked.linkedAt, access: { token: await encryptForStorage(given.access), until: given.until, clientId: app.clientId }, ...(given.refresh ? { password: await encryptForStorage(given.refresh) } : {}),
+    });
+    if (!stored) throw new MailboxError("signin", MICROSOFT);
+    now = await reread();
+    if (now.app?.clientId !== app.clientId) throw new MailboxError("app", MICROSOFT);
+    return given.access;
+  };
+  return async (refused) => {
+    if (inUse && !refused) return inUse;
+    return inUse = await live(refused) ?? await renew(true);
+  };
+}
+
 /** Run one thing on a linked mailbox, with a failure as an answer. */
-async function on<T>(ctx: ActionCtx, accountId: string, work: (box: Mailbox, read: { place: InboxPlace; sentPlace: InboxPlace | null; tries: number; linkedAt: number }) => Promise<T>): Promise<Answered<T>> {
-  const found = await ctx.runQuery(internal.ownMailbox.connection, { accountId });
-  if (!found) return { ok: false, problem: "auth", host: "This mailbox" };
-  const { place, sentPlace, tries, linkedAt, ...stored } = found;
-  // Encrypted with a key this install no longer has, or it has none now.
-  const password = process.env.TOKEN_ENCRYPTION_KEY?.trim() ? await decryptFromStorage(stored.password).catch(() => null) : null;
-  if (password === null) return { ok: false, problem: "locked", host: stored.imapHost };
+async function on<T>(ctx: ActionCtx, accountId: string, work: (box: MailWire & { address: string }, read: Pick<Linked, "place" | "sentPlace" | "tries" | "linkedAt">) => Promise<T>): Promise<Answered<T>> {
+  const linked: Linked | null = await ctx.runQuery(internal.ownMailbox.connection, { accountId });
+  if (!linked) return { ok: false, problem: "auth", host: "This mailbox" };
+  const { address, name, servers } = linked;
   try {
-    return { ok: true, value: await work({ ...stored, password }, { place, sentPlace, tries, linkedAt }) };
+    const wire = servers ? serverWire({ accountId, address, name, ...servers, password: await unlocked(linked.password, servers.imapHost) })
+      : graphWire({ accountId, address, name, token: tokensOf(ctx, accountId, linked) });
+    return { ok: true, value: await work({ ...wire, address }, linked) };
   } catch (cause) {
     if (cause instanceof MailboxError) return { ok: false, problem: cause.problem, host: cause.host };
     throw cause;
@@ -99,11 +159,11 @@ async function on<T>(ctx: ActionCtx, accountId: string, work: (box: Mailbox, rea
 }
 
 const emailV = v.object({ to: v.object({ address: v.string(), name: v.optional(v.string()) }), subject: v.string(), html: v.string(), replyTo: v.union(v.string(), v.null()), cc: v.array(v.string()), files: v.array(v.object({ name: v.string(), storageId: v.id("_storage") })), calendar: v.optional(v.object({ method: v.union(v.literal("REQUEST"), v.literal("CANCEL")), text: v.string() })) });
-const outgoing = async (ctx: ActionCtx, box: Mailbox, key: string, { files, ...email }: Infer<typeof emailV>): Promise<Outgoing> => ({
+const outgoing = async (ctx: ActionCtx, box: { address: string }, key: string, { files, ...email }: Infer<typeof emailV>): Promise<Outgoing> => ({
   messageId: canonMessageId(key, box.address), ...email,
   files: await Promise.all(files.map(async ({ name, storageId }) => {
     const stored = await ctx.storage.get(storageId);
-    if (!stored) throw new MailboxError("no_file", box.smtpHost);
+    if (!stored) throw new MailboxError("no_file", "");
     return { name, content: Buffer.from(await stored.arrayBuffer()) };
   })),
 });
@@ -112,12 +172,13 @@ export const send = internalAction({
   args: { accountId: v.string(), key: v.string(), ...emailV.fields },
   handler: async (ctx, { accountId, key, ...email }): Promise<Answered<{ providerId: string }>> => {
     const sent = await on(ctx, accountId, async (box) => {
-      const mail = await outgoing(ctx, box, key, email);
-      await sendMail(box, mail);
-      return { providerId: mail.messageId };
+      const providerId = await box.send(await outgoing(ctx, box, key, email), async (draftId, messageId) => { await ctx.runMutation(internal.ownMailbox.drafted, { accountId, key, draftId, messageId }); });
+      return { providerId, filed: box.file === undefined };
     });
-    if (sent.ok) await ctx.scheduler.runAfter(FILE_AFTER_MS, internal.ownMailboxActions.fileSent, { accountId, key, ...email }).catch(() => {});
-    return sent;
+    if (!sent.ok) return sent;
+    const { providerId, filed } = sent.value;
+    if (!filed) await ctx.scheduler.runAfter(FILE_AFTER_MS, internal.ownMailboxActions.fileSent, { accountId, key, ...email }).catch(() => {});
+    return { ok: true, value: { providerId } };
   },
 });
 
@@ -125,30 +186,30 @@ export const send = internalAction({
 export const fileSent = internalAction({
   args: { accountId: v.string(), key: v.string(), ...emailV.fields },
   handler: async (ctx, { accountId, key, ...email }): Promise<void> => {
-    await on(ctx, accountId, async (box) => fileInSent(box, await outgoing(ctx, box, key, email)));
+    await on(ctx, accountId, async (box) => box.file?.(await outgoing(ctx, box, key, email)));
   },
 });
 
 export const draft = internalAction({
   args: { accountId: v.string(), ...emailV.fields },
   handler: async (ctx, { accountId, ...email }): Promise<Answered<{ draftId: string | null }>> => on(ctx, accountId, async (box) => {
-    await saveDraft(box, await outgoing(ctx, box, `draft-${crypto.randomUUID()}`, email));
+    await box.draft(await outgoing(ctx, box, `draft-${crypto.randomUUID()}`, email));
     return { draftId: null };
   }),
 });
 
 export const past = internalAction({
   args: { accountId: v.string(), afterMs: v.number(), cursor: v.optional(v.string()), limit: v.number() },
-  handler: async (ctx, { accountId, ...page }) => on(ctx, accountId, (box) => pastMail(box, page)),
+  handler: async (ctx, { accountId, ...page }) => on(ctx, accountId, (box) => box.past(page)),
 });
 
 /** One email with its text, for its mailbox's owner to read (convex/theirEmail.ts). */
 export const byId = internalAction({
   args: { accountId: v.string(), messageId: v.string(), from: v.optional(v.string()) },
-  handler: async (ctx, { accountId, messageId, from }) => on(ctx, accountId, (box) => mailsById(box, messageId, from)),
+  handler: async (ctx, { accountId, messageId, from }) => on(ctx, accountId, (box) => box.byId(messageId, from)),
 });
 
 export const fresh = internalAction({
   args: { accountId: v.string() },
-  handler: async (ctx, { accountId }) => on(ctx, accountId, async (box, { place, sentPlace, tries, linkedAt }) => ({ ...await newMail(box, { inbox: place, sent: sentPlace, since: Math.max(linkedAt, Date.now() - AFRESH_MS) }, NEW_MAIL_MAX), tries })),
+  handler: async (ctx, { accountId }) => on(ctx, accountId, async (box, { place, sentPlace, tries, linkedAt }) => ({ ...await box.fresh({ inbox: place, sent: sentPlace, since: Math.max(linkedAt, Date.now() - AFRESH_MS) }, NEW_MAIL_MAX), tries })),
 });

@@ -100,24 +100,85 @@ it begins again or carries on by itself, without making second copies.
 ## Link your own mailbox
 
 Each person can link the mailbox they already use, send to people from it and
-see who answers. It needs no vendor account and no settings. Open
-**Integrations → Your mailbox**, a person's page, or **Start from your
-mailbox** in setup. Enter the address and an **app password**, which your
-provider makes for one app. Your normal password usually won't work.
+see who answers. It needs no vendor account. Open **Integrations → Your
+mailbox**, a person's page, or **Start from your mailbox** in setup.
 
-| Mailbox | Works | What you need |
+| Mailbox | How | What you need |
 | --- | --- | --- |
-| Gmail and Google Workspace | Yes | [2-Step Verification](https://support.google.com/accounts/answer/185833), then an app password. A Workspace admin can turn these off. |
-| iCloud Mail | Yes, by your icloud.com, me.com or mac.com address | An [app-specific password](https://support.apple.com/102654) |
-| Fastmail | Yes | An app password, on a paid plan |
-| Yahoo Mail, Zoho Mail | Yes | An app password. In Zoho, also turn on IMAP. |
-| Another provider | If it offers IMAP and SMTP with a password | The server names, which Canon asks for |
-| Outlook.com, Hotmail and Microsoft 365 | **No** | Microsoft doesn't accept app passwords for this. Set `UNIPILE_API_KEY` and `UNIPILE_DSN` instead. |
+| Microsoft 365, work or school | Sign in with Microsoft | An app at Microsoft, [set up once](#outlook-and-microsoft-365) for everyone |
+| Outlook.com, Hotmail, Live | Sign in with Microsoft | The same app, registered to let personal accounts in |
+| Gmail and Google Workspace | App password | [2-Step Verification](https://support.google.com/accounts/answer/185833), then an app password. A Workspace admin can turn these off. |
+| iCloud Mail | App password | Your icloud.com, me.com or mac.com address and an [app-specific password](https://support.apple.com/102654) |
+| Fastmail | App password | A paid plan |
+| Yahoo Mail, Zoho Mail | App password | In Zoho, also turn on IMAP. |
+| Another provider | App password | IMAP and SMTP with a password, and the server names, which Canon asks for |
+| Microsoft 365 for the US government or in China | **Can't be linked** | |
+
+An **app password** is one your provider makes for one app. Your normal
+password usually won't work.
 
 Before it saves anything, Canon signs in, opens the inbox and sends a test
 email to your own address. If one of these fails, nothing is linked and the
-screen says why. Canon needs outgoing TCP 993, and 465 or 587. Many hosting
-companies block the last two until you ask.
+screen says why. For an app password Canon needs outgoing TCP 993, and 465 or
+587. Many hosting companies block the last two until you ask. Microsoft
+mailboxes need only 443.
+
+### Outlook and Microsoft 365
+
+Microsoft lets programs in only through an app registered there. You register
+your own once, for free, in about ten minutes. You need:
+
+- an admin of your Canon workspace, or anyone whose role manages integrations;
+- a Microsoft Entra account that may register apps, and an administrator of
+  the organization to approve it;
+- Canon at an `https` address, or at `http://localhost` on your own computer.
+
+In Canon, open **Integrations → Your mailbox** and press **Set up sign-in with
+Microsoft**. It shows these steps and the address for step 3:
+
+1. In [App registrations](https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade),
+   press **New registration**. Name it Canon. Choose **Single tenant only**, or
+   **Any Entra ID Tenant + Personal Microsoft accounts** if people here also
+   use outlook.com or hotmail.com addresses. Press **Register**.
+2. Copy the **Application (client) ID** and the **Directory (tenant) ID** from
+   the **Overview** page into Canon.
+3. Under **Authentication**, press **Add Redirect URI**, choose **Web** and paste
+   the address Canon shows. It is your install's address followed by
+   `/api/integrations/oauth/microsoft`.
+4. Under **API permissions**, add the Microsoft Graph **delegated** permissions
+   `Mail.ReadWrite`, `Mail.Send` and `offline_access`. `User.Read` is there
+   already. Press **Grant admin consent**.
+5. Under **Certificates & secrets**, make a client secret and copy its
+   **Value**, not its ID, into Canon. Press **Check and save**.
+
+Everyone else now presses **Sign in with Microsoft** and is done.
+
+A client secret lasts two years at most. When it runs out, Outlook mailboxes
+stop and say so. Make a new secret and enter it in the same place. Nobody has
+to sign in again.
+
+| Microsoft says | What to do |
+| --- | --- |
+| Need admin approval | An administrator presses **Grant admin consent** in step 4 |
+| AADSTS50011 | The address in step 3 isn't exactly the one Canon shows |
+| AADSTS700016 | One of the two IDs is wrong, or the app was deleted |
+| AADSTS50020 | The account is outside the organization the app is for |
+| AADSTS50105, AADSTS53003 | The organization's rules block this person or the app |
+
+#### Check it with a real Microsoft account
+
+Canon's sign-in and mail were built from Microsoft's documentation and tested
+against a stand-in. These need a real account:
+
+1. Link a Microsoft 365 mailbox. The test email arrives, and Canon shows it as
+   linked.
+2. From a person's page, write to another address of yours. Answer from there.
+   Within about five minutes Home shows the answer.
+3. Answer from Home. In the other mailbox it sits in the same thread.
+4. From a deal, send a PDF of more than 3 MB. It arrives whole.
+5. Plan a meeting and send its invitation. The other mailbox offers to accept.
+6. The next morning the mailbox still says **Linked**.
+7. If you let personal accounts in, repeat 1 to 3 with an outlook.com address.
 
 Canon only connects to mail servers on the public internet. To allow one on
 your own network, name it in `.env.integrations`:
@@ -131,7 +192,7 @@ For your own certificate authority, mount its file into the container and set
 `NODE_EXTRA_CA_CERTS` to that path.
 
 When you set the Unipile keys, new links go through Unipile. Mailboxes linked
-with an app password keep working. [What Canon reads, stores and sends](what-canon-runs.md#a-mailbox-you-link)
+directly keep working. [What Canon reads, stores and sends](what-canon-runs.md#a-mailbox-you-link)
 lists the details and limits.
 
 ## Turn on search for companies and buyers

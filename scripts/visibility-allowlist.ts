@@ -49,7 +49,7 @@ export const ALLOWLIST: Record<string, string[]> = {
     "meetingOffers.open",
   ],
   "Mailbox sign-in link for the caller: `contactId` is only put in the address the browser returns to; no person is looked up, and that page judges its reader": [
-    "emailActions.startConnect",
+    "emailActions.startConnect", "microsoftMailboxActions.startLink",
   ],
   "An email the caller wrote: settle answers for their own unconfirmed send and returns what they had written": [
     "dealEmails.settle",

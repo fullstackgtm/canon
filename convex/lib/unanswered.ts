@@ -202,5 +202,6 @@ export async function threadOf(ctx: QueryCtx, next: { orgId: Id<"organizations">
   if (!prior || prior.orgId !== next.orgId || prior.userId !== next.userId || prior.state !== "sent") return null;
   // A mailbox answers only its own mail, and mail services thread by subject.
   const continues = prior.accountId === next.accountId && prior.to === next.to && (next.subject === prior.subject || next.subject === answerSubject(prior.subject));
-  return continues ? prior.providerId ?? null : null;
+  // Microsoft may give an email another Message-ID as it goes: the one in Sent is the one the thread knows.
+  return continues ? (prior.draftId && prior.messageId) || (prior.providerId ?? null) : null;
 }

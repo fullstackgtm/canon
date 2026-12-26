@@ -1,6 +1,6 @@
 "use node";
 /**
- * SMTP and IMAP for a person's own mailbox (lib/email/ownMailbox.ts), for Node actions only. Each connection goes to
+ * SMTP and IMAP for a person's own mailbox linked with an app password (lib/email/ownMailbox.ts), for Node actions only. Each connection goes to
  * an address checked first, so a server name can't reach the install's private network, and each is encrypted with a
  * certificate valid for that name. Failures come back as MailboxError; a server's own words are never kept.
  */
@@ -13,19 +13,49 @@ import SMTPConnection from "nodemailer/lib/smtp-connection/index.js";
 import { PublicHttpSsrfError, resolvePublicAddresses } from "../../../engine/src/publicHttp.ts";
 import type { MailCalendar } from "../linkedin/unipile.ts";
 import { parseMime } from "../emailLog/mime.ts";
+import { bodyHtml } from "./compose.ts";
 import { bareMessageId } from "./messageIds.ts";
-import { allowedPrivateHosts, imapUserOf, MailboxError, problemOf, rawMailOf, type MailRole } from "./ownMailbox.ts";
+import { allowedPrivateHosts, canonMessageId, imapUserOf, MailboxError, problemOf, rawMailOf, type MailRole } from "./ownMailbox.ts";
 
 export type SmtpPort = 465 | 587;
 export type Mailbox = { accountId: string; address: string; name: string | null; imapHost: string; smtpHost: string; smtpPort: SmtpPort; password: string };
 export type Outgoing = { messageId: string; to: { address: string; name?: string }; subject: string; html: string; replyTo?: string | null; cc?: readonly string[]; files?: ReadonlyArray<{ name: string; content: Buffer }>; calendar?: MailCalendar };
+
+/** What a mailbox sends its owner to show that it can. */
+export const testEmail = (address: string): Outgoing => ({
+  messageId: canonMessageId(`test-${crypto.randomUUID()}`, address), to: { address }, subject: "Canon can send from this mailbox",
+  html: bodyHtml("Canon sent this from your mailbox to check that it can. You can delete it.\n\nCanon now sends the emails you write in it from here, and reads this inbox to tell you who answered. To stop, unlink the mailbox under Integrations."),
+});
+
+/** What Canon does with a linked mailbox, however it reaches it: these servers, or Microsoft (lib/email/graphWire.ts). */
+export type MailWire = {
+  /** Sends once. `kept` hears, before the email can go, by which id the mailbox will know it. Answers its Message-ID. */
+  send(mail: Outgoing, kept?: (draftId: string, messageId: string) => Promise<void>): Promise<string>;
+  /** Put a sent email in Sent, where the mailbox doesn't by itself. */
+  file?(mail: Outgoing): Promise<void>;
+  draft(mail: Outgoing): Promise<void>;
+  places(): Promise<{ inbox: InboxPlace; sent: InboxPlace | null }>;
+  fresh(from: { inbox: InboxPlace; sent: InboxPlace | null; since: number }, limit: number): Promise<{ inbox: NewMail; sent: NewMail | null }>;
+  past(page: { afterMs: number; cursor?: string; limit: number }): Promise<{ items: RawMail[]; cursor: string | null }>;
+  byId(messageId: string, from?: string): Promise<RawMail[]>;
+};
+
+export const serverWire = (box: Mailbox): MailWire => ({
+  send: async (mail) => { await sendMail(box, mail); return mail.messageId; },
+  file: (mail) => fileInSent(box, mail),
+  draft: (mail) => saveDraft(box, mail),
+  places: () => readPlaces(box),
+  fresh: (from, limit) => newMail(box, from, limit),
+  past: (page) => pastMail(box, page),
+  byId: (messageId, from) => mailsById(box, messageId, from),
+});
 
 const CONNECT_MS = 10_000;
 const REPLY_MS = 30_000;
 /** Longer for a send: its files may go up a slow line, and an answer missed leaves its sender guessing. */
 const SEND_REPLY_MS = 120_000;
 /** Bytes of one email read: headers and text come first, attachments last. */
-const SOURCE_MAX = 512 * 1024;
+export const SOURCE_MAX = 512 * 1024;
 
 /** The hosts a domain gets its mail at; none when it can't be asked. */
 export const mailHostsOf = (domain: string) => resolveMx(domain).then((mx) => mx.sort((a, b) => a.priority - b.priority).map((m) => m.exchange), () => [] as string[]);
@@ -44,7 +74,7 @@ async function addressOf(host: string): Promise<string> {
 }
 
 /** The email as it goes over the wire. */
-const compose = (box: Mailbox, mail: Outgoing): Promise<Buffer> => new MailComposer({
+export const compose = (box: Pick<Mailbox, "address" | "name">, mail: Outgoing): Promise<Buffer> => new MailComposer({
   from: { name: box.name ?? "", address: box.address },
   to: [{ name: mail.to.name ?? "", address: mail.to.address }],
   ...(mail.cc?.length ? { cc: [...mail.cc] } : {}),
@@ -136,7 +166,7 @@ async function open(imap: ImapFlow, box: Mailbox, path: string) {
   }
 }
 
-type RawMail = ReturnType<typeof rawMailOf>;
+export type RawMail = ReturnType<typeof rawMailOf>;
 
 /** The files on an email, as Unipile's API lists them. From its structure: a file can lie past the bytes that are read. */
 function filesIn(part: MessageStructureObject | undefined): NonNullable<RawMail["attachments"]> {

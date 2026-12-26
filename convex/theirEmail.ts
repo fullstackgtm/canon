@@ -15,7 +15,7 @@ import { isOurSide } from "./lib/calls/suggestions";
 import { ownerMessage } from "./lib/conversations/store";
 import { withDeadline } from "./lib/deadline";
 import { writerOf } from "./lib/email/colleagues";
-import { MailboxError } from "./lib/email/ownMailbox";
+import { MailboxError, needsPerson } from "./lib/email/ownMailbox";
 import { answerTo, languageIn, PEOPLE_READ, writtenBy, type InCopy, type LeftOut, type TheirEmail } from "./lib/email/theirEmail";
 import { mailTransport } from "./lib/email/transport";
 import { addressesOf } from "./lib/emailLog/mime";
@@ -87,7 +87,7 @@ export const read = action({
         if (!found) problem = `Canon can’t find this email in ${at.inbox}. It may have been deleted.`;
       } catch (cause) {
         // What a mail service answers may hold the email, so none of it is passed on.
-        problem = cause instanceof MailboxError && (cause.problem === "auth" || cause.problem === "locked") ? `${at.inbox} needs you to link it again before Canon can open this email.` : `${at.inbox} didn’t answer, so Canon can’t open this email right now.`;
+        problem = cause instanceof MailboxError && (cause.problem === "app" || cause.problem === "blocked") ? `Canon can’t open this email. ${cause.message}` : cause instanceof MailboxError && needsPerson(cause.problem) ? `${at.inbox} needs you to link it again before Canon can open this email.` : `${at.inbox} didn’t answer, so Canon can’t open this email right now.`;
       }
     }
     // The owner has reading on, so Canon keeps the text: that is what they see, also once the email itself is gone.

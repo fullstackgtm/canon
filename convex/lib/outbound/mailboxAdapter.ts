@@ -25,8 +25,8 @@ function providerEnv() {
   catch { return null; }
 }
 
-/** A mailbox linked with an app password sends what a person writes to one person; it has no unsubscribe handling. */
-const OWN_MAILBOX_BY_HAND = "This mailbox is linked with an app password, which sends one email at a time from a person's page. Sequences need Gmail or Outlook linked through Unipile.";
+/** A mailbox linked directly sends what a person writes to one person; it has no unsubscribe handling. */
+const OWN_MAILBOX_BY_HAND = "This mailbox is linked directly, which sends one email at a time from a person's page. Sequences need Gmail or Outlook linked through Unipile.";
 
 export function mailboxTransportProblem(account: P4MailboxDelivery["account"]): string | null {
   if (!headerSafe(account.unipileAccountId, 250)) return "A live mailbox linkage is required.";
