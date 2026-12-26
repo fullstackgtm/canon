@@ -10,6 +10,9 @@ test("an active ICP offers everyone at its accounts, then each persona title and
   const out = suggestAudiences([{ key: "i1", name: "Mid-market SaaS", spec: spec(["CRO", "Sales"], ["sales", "Marketing"]), active: true }], []);
   assert.deepEqual(out.map((s) => s.name), ["Everyone at Mid-market SaaS", "CRO at Mid-market SaaS", "Sales at Mid-market SaaS", "Marketing at Mid-market SaaS"]);
   assert.deepEqual(out[1].filter, [{ field: "accountIcpIds", op: "hasAny", value: ["i1"] }, { field: "title", op: "contains", value: "cro" }]);
+  // A department is the one a title names, so Operations has the COO; typed as a title, the word itself counts too.
+  assert.deepEqual(out[3].filter.slice(1), [{ field: "department", op: "eq", value: "marketing" }]);
+  assert.deepEqual(out[2].filter.slice(1), [{ field: "department", op: "eq", value: "sales", anyGroup: 1 }, { field: "title", op: "contains", value: "sales", anyGroup: 1 }]);
 });
 
 test("inactive ICPs offer nothing, the default comes first, and saved filters are hidden in any order", () => {

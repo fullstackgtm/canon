@@ -36,7 +36,7 @@ import { peopleColumnRows } from "./lib/peopleFilterClient";
 import { normalizeDomain, type RecordClient } from "./lib/recordClient";
 import { compileTextSearch, mergeTextHits, type TextHit } from "./lib/objects/textSearch";
 import { saidInCalls } from "./lib/calls/transcriptSearch";
-import { isCustomField, isRegisterObject, ListRequestError, listRowOf, REGISTER_COLUMNS, type ListResponse, type ListRow, type ProjectedThrough, type SearchResponse } from "./lib/objects/listSpec";
+import { departmentValue, isCustomField, isRegisterObject, ListRequestError, listRowOf, REGISTER_COLUMNS, type ListResponse, type ListRow, type ProjectedThrough, type SearchResponse } from "./lib/objects/listSpec";
 import { AGENT_SOURCES } from "./lib/canon/gate";
 import { BULK_MAX, groupsFromCurrencyLeaves, countOnlyGroups, type GroupsResponse } from "./lib/objects/views";
 import { DEAL_READ_ONLY, describeObject, EDITABLE_OBJECTS, isGenericObject, LEAD_READ_ONLY, LINE_INPUT_FIELDS } from "./lib/objects/describe";
@@ -2516,6 +2516,8 @@ async function registerRowAsOf<R extends { id: string; version: number; stream: 
   if (!now) return row;
   if ("hidden" in now) return null;
   const values = object === "contact" ? overContactRow(row.values, now.values) : now.values;
+  // What was just said of the title decides at once.
+  if ("department" in row.values && "title" in values) values.department = departmentValue(values.title);
   return { ...row, stream: row.stream ?? now.stream, version: now.version, registerVersion: row.version, title: now.title ?? row.title, updatedAt: now.updatedAt, values: { ...row.values, ...values } };
 }
 

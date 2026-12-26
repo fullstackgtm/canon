@@ -8,7 +8,7 @@ import { specGate } from "./lib/icps";
 import { specToIcp } from "./lib/addRecords";
 import { icpToWeights } from "./lib/researchPipeline";
 import { fitState, invalidateFit } from "./lib/fitInvalidation";
-import { completeWeights, legacyVersion, recordVersion } from "./icpVersions";
+import { completeWeights, legacyVersion, recordVersion, sameGates } from "./icpVersions";
 import { icpVersionWeightsValidator } from "./lib/scoreHistory";
 import type { IcpGate } from "./lib/recordContract";
 import type { IcpVersionWeights } from "./lib/scoreHistory";
@@ -34,19 +34,25 @@ export const setFallback = internalMutation({
   },
 });
 
+/** The workspace's active ICPs, the first by key, and the gate each one compiles to. */
+async function compileGates(ctx: MutationCtx, orgId: Id<"organizations">) {
+  const active = (await readIcps(ctx, orgId)).filter((r) => r.active).sort((a, b) => a.key.localeCompare(b.key));
+  const fit = await modelSettings(ctx, orgId, "scoring.fit");
+  return { active, fit, gates: active.map((a): IcpGate => specGate(a.key, a.spec, fit)) };
+}
+
 async function prepareSnapshot(ctx: MutationCtx, { orgId, generation }: { orgId: Id<"organizations">; generation: number }): Promise<Snapshot | null> {
   const row = await fitState(ctx, orgId);
   if (!row?.queued || row.generation !== generation) return null;
   let pending = row.pending;
   if (!pending) {
     // Compilation and allocation share the transaction, so an old read cannot acquire a newer version.
-    const active = (await readIcps(ctx, orgId)).filter((r) => r.active).sort((a, b) => a.key.localeCompare(b.key));
-    const fit = await modelSettings(ctx, orgId, "scoring.fit");
+    const { active, fit, gates } = await compileGates(ctx, orgId);
     const latest = await ctx.db.query("icpVersions").withIndex("by_orgId_and_version", (q) => q.eq("orgId", orgId)).order("desc").first();
     const lead = active.find((a) => a.isDefault) ?? active[0];
     const weights = lead ? completeWeights(icpToWeights(specToIcp(lead.spec.market, lead.spec.persona), fit))
       : row.fallbackWeights ?? latest?.weights ?? (await legacyVersion(ctx, orgId))?.weights ?? completeWeights({ base: fit.base });
-    const version = await recordVersion(ctx, { orgId, weights, gates: active.map((a) => specGate(a.key, a.spec, fit)) });
+    const version = await recordVersion(ctx, { orgId, weights, gates });
     if (row.fallbackWeights) await ctx.db.patch(row._id, { fallbackWeights: undefined });
     if (row.acknowledgedVersion === version) {
       await ctx.db.patch(row._id, { acknowledgedRevision: row.revision, queued: false });
@@ -122,6 +128,32 @@ export async function reconcileFit(ctx: ActionCtx, orgId: Id<"organizations">): 
   const snapshot: Snapshot | null = await ctx.runMutation(internal.fitReconciler.begin, { orgId });
   return snapshot ? sendSnapshot(ctx, orgId, snapshot) : { rescored: 0 };
 }
+
+/**
+ * Compile every workspace's ICPs again, and send the ones that come out different: a gate is built when an ICP is saved,
+ * so a release that reads a department's name another way ("Information Technology" is IT) leaves the stored one behind.
+ * It compares before it queues, so an unchanged workspace costs a read, and one whose ICPs can't be read now is left
+ * for the next day instead of retrying every minute.
+ */
+export const sweep = internalMutation({
+  args: { cursor: v.optional(v.union(v.string(), v.null())) },
+  handler: async (ctx, args): Promise<null> => {
+    const page = await ctx.db.query("organizations").paginate({ cursor: args.cursor ?? null, numItems: 20 });
+    for (const { _id: orgId } of page.page) {
+      // One that is queued compiles by itself; one that never scored has nothing stored.
+      if ((await fitState(ctx, orgId))?.queued) continue;
+      const latest = await ctx.db.query("icpVersions").withIndex("by_orgId_and_version", (q) => q.eq("orgId", orgId)).order("desc").first();
+      if (!latest?.gates?.length) continue;
+      const gates = await compileGates(ctx, orgId).then((c) => c.gates, (error: unknown) => {
+        console.warn(`fit sweep: ${orgId} left as it is`, error);
+        return null;
+      });
+      if (gates && !sameGates(latest.gates, gates)) await invalidateFit(ctx, orgId);
+    }
+    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.fitReconciler.sweep, { cursor: page.continueCursor });
+    return null;
+  },
+});
 
 export const reconcile = internalAction({
   args: attemptArgs,

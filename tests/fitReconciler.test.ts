@@ -176,3 +176,25 @@ test("an interrupted send retries the same snapshot before compiling newer defin
   assert.equal(await w.fit.prepare.handler(w.ctx, { orgId: "org", generation: claim }), null);
   assert.equal(w.db.rows("icpVersions").length, 2, "a late old request cannot allocate a newer version");
 });
+
+test("the sweep sends a gate this release compiles another way, and nothing when none differs", async () => {
+  const w = workspace({ organizations: [{ _id: "org" }], icps: [row] });
+  await w.request();
+  await w.run(w.scheduled.at(-1)!.args.generation);
+  const sweep = async () => {
+    const queued = w.scheduled.length;
+    await w.fit.sweep.handler(w.ctx, {});
+    for (const { args } of w.scheduled.slice(queued)) await w.run(args.generation);
+    return w.scheduled.length - queued;
+  };
+  const stored = w.db.rows("icpVersions")[0] as unknown as { _id: string; gates: IcpGate[] };
+  // Convex gives an object back with its keys sorted.
+  await w.db.patch(stored._id, { gates: stored.gates.map((g) => Object.fromEntries(Object.entries(g).sort())) });
+  assert.equal(await sweep(), 0);
+  // As a release before compiled it, in a workspace that scored before Canon kept what it sent.
+  await w.db.delete(w.state()._id);
+  await w.db.patch(stored._id, { gates: stored.gates.map((g) => ({ ...g, buyer: { ...g.buyer!, departments: ["engineering"] } })) });
+  await sweep();
+  assert.deepEqual(w.sent.map((s) => [s.version, s.gates[0].buyer!.departments]), [[1, []], [2, []]]);
+  assert.equal(w.state().queued, false);
+});

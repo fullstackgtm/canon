@@ -11,7 +11,8 @@ import { REGIONS, SIZE_BANDS, TRAIT_KEY_RE } from "./core/kernel/dimensions.ts";
 import { isFilterGroupId } from "./core/objects/listSpec.ts";
 import type { AggregateResponse } from "./core/objects/reportSpec.ts";
 
-export const CONTRACT_VERSION = "1.79.0"; // register/account/duplicates answers one company's related websites as a group of their own, up to 50 members.
+export const CONTRACT_VERSION = "1.80.0"; // contacts list, filter, sort and group by `department`, read from their title.
+// 1.79.0: register/account/duplicates answers one company's related websites as a group of their own, up to 50 members.
 // 1.78.0: register/contact/duplicates takes `holders`: who has these LinkedIn profiles.
 // 1.77.0: contacts carry `lastContactedOn` (YYYY-MM-DD), listed, filtered and sorted as a date.
 // 1.76.0: accounts carry `renewalDate` (YYYY-MM-DD), listed, filtered and sorted as a date.

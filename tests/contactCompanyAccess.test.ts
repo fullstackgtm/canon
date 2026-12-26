@@ -64,6 +64,8 @@ test("hidden account fields refuse derived use and leave contact rows absent, ac
 test("a role that hides people's titles gets no department, which is read from one", async () => {
   const { base } = await fixture();
   const client = scopedRecordClient(base, [accessOf({ userId: "u", role: "rep", rules: [{ object: "contact", fields: [{ apiName: "title", level: "hidden" }] }] })], async () => null);
+  const shows = async (c: typeof base) => (await c.listRegister("ws", "contact", {})).rows.some((r) => "department" in r.values);
+  assert.deepEqual([await shows(base), await shows(client)], [true, false]);
   await assert.rejects(() => client.listRegister("ws", "contact", { filter: [{ field: "department", op: "eq", value: "it" }] }), /hidden for your role/);
   await assert.rejects(() => client.aggregate("ws", "contact", { groupBy: [{ field: "department" }], measures: [{ fn: "count" }] }), /hidden for your role/);
 });

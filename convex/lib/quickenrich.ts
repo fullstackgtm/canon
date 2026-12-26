@@ -12,6 +12,7 @@ import { peopleToRecords, type Person } from "./peopleSources.ts";
 import type { AccountInput } from "./recordContract.ts";
 import { NONE, seniorityOf } from "./staging.ts";
 import type { IcpExclude } from "../../modules/kernel/icpSpec.ts";
+import { canonDepartments } from "../../modules/kernel/icpVocabulary.ts";
 
 export const QUICKENRICH_SEARCH = "quickenrich.people.search";
 export const QE_PAGE = 100;
@@ -52,7 +53,7 @@ const DEPT_WORDS: Array<[RegExp, string]> = [
   [/(revops|revenue)/, "Revenue"], [/sales ?op/, "Sales Operations"], [/sales/, "Sales"], [/marketing|demand/, "Marketing"],
   [/growth/, "Growth"], [/operation/, "Operations"], [/finance/, "Finance"], [/customer success/, "Customer Success"],
   [/business development|partnership/, "Business Development"], [/engineer/, "Engineering"], [/product/, "Product"],
-  [/\bhr\b|people|talent/, "People"], [/\bit\b|information technology/, "IT"],
+  [/\bhr\b|people|talent/, "People"], [/\bit\b|information technology/, "IT"], [/legal/, "Legal"],
 ];
 /**
  * What a topic's chief is called, the usual title first; the others go last, so a source that takes only the first
@@ -62,6 +63,7 @@ const CHIEF_TITLES: Record<string, readonly [string, ...string[]]> = {
   operations: ["Chief Operating Officer", "Chief Operations Officer"], finance: ["Chief Financial Officer", "Chief Finance Officer"],
   engineering: ["Chief Technology Officer", "Chief Technical Officer", "Chief Engineering Officer"],
   it: ["Chief Information Officer", "Chief IT Officer"], people: ["Chief People Officer", "Chief Human Resources Officer"],
+  legal: ["General Counsel", "Chief Legal Officer"],
 };
 const chiefTitles = (topic: string) => CHIEF_TITLES[topic.toLowerCase()] ?? [`Chief ${topic} Officer`] as const;
 
@@ -83,8 +85,9 @@ export function icpTitles(icp: Icp): string[] {
   const levels = (icp.persona.jobLevels?.length ? icp.persona.jobLevels : ["cxo", "vp", "head", "director"]).flatMap((l) => LEVEL_TITLES[l.toLowerCase()] ?? []);
   const topics = new Set<string>();
   for (const d of icp.persona.departments ?? []) {
-    const hit = DEPT_WORDS.find(([re]) => re.test(d.toLowerCase()));
-    if (hit) topics.add(hit[1]);
+    // As written, else by the department the title table reads it as ("Accounting" is Finance, "Compliance" is Legal).
+    const hit = [d, ...canonDepartments([d])].flatMap((name) => DEPT_WORDS.find(([re]) => re.test(name.toLowerCase()))?.[1] ?? [])[0];
+    if (hit) topics.add(hit);
   }
   for (const topic of titles.topics) topics.add(topic);
   // Bare levels only when nothing narrows them: a keyword that names its own level already says who.

@@ -1114,12 +1114,12 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
   };
   const namesCustomers = (req: Pick<ListRequest, "fields" | "filter" | "company" | "wonDeals">) => req.wonDeals !== undefined
     || req.fields?.some((f) => CUSTOMER_FIELDS.includes(f)) || [...req.filter ?? [], ...req.company?.filter ?? []].some((f) => CUSTOMER_FIELDS.includes(f.field));
-  /** Fields the service lists since a version: an older one's rows come without them, in their usual order, and only a filter on one is refused. */
-  const SINCE = [["renewalDate", "1.76.0", "Listing renewals"], ["lastContactedOn", "1.77.0", "Listing by last contact"]] as const;
-  const withoutNewer = async <T extends Pick<ListRequest, "fields" | "filter" | "company"> & { sort?: unknown }>(asked: T): Promise<T> => {
+  /** Fields the service lists since a version: an older one's rows come without them, in their usual order, and only a filter or a report group on one is refused. */
+  const SINCE = [["renewalDate", "1.76.0", "Listing renewals"], ["lastContactedOn", "1.77.0", "Listing by last contact"], ["department", "1.80.0", "Listing by department"]] as const;
+  const withoutNewer = async <T extends Pick<ListRequest, "fields" | "filter" | "company"> & { sort?: unknown; groupBy?: ReadonlyArray<{ field: string }> }>(asked: T): Promise<T> => {
     let req = asked;
     for (const [field, since, what] of SINCE) {
-      const filters = [...req.filter ?? [], ...req.company?.filter ?? []].some((f) => f.field === field);
+      const filters = [...req.filter ?? [], ...req.company?.filter ?? [], ...req.groupBy ?? []].some((f) => f.field === field);
       const sorts = (req.sort as { field?: string } | undefined)?.field === field;
       if ((!filters && !sorts && !req.fields?.includes(field)) || atLeastVersion(await contractVersion(), since)) continue;
       if (filters) throw new ConvexError(`${what} needs record service ${since} or newer. Ask an admin to update it.`);

@@ -12028,6 +12028,29 @@
             "title": "Account ICPs",
             "readOnly": true
           },
+          "department": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "revenue operations",
+              "customer success",
+              "business development",
+              "sales",
+              "marketing",
+              "finance",
+              "engineering",
+              "it",
+              "product",
+              "hr",
+              "legal",
+              "operations",
+              null
+            ],
+            "title": "Department",
+            "readOnly": true
+          },
           "updatedAt": {
             "type": [
               "integer",

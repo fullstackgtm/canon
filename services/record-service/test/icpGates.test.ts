@@ -118,6 +118,25 @@ describe("ICP gates (contract 1.14.0)", () => {
         .map((r) => [r.title, r.values.accountFit, r.values.accountIcpIds]);
       assert.deepEqual(await contacts({ filter: [{ field: "accountIcpIds", op: "hasAny", value: ["saas"] }] }), [["Sam Saas", 100, ["saas"]]]);
       assert.deepEqual(await contacts({ sort: { field: "accountFit", dir: "asc" } }), [["Mo Mixed", 0, null], ["Sam Saas", 100, ["saas"]]]);
+      // 1.80.0: and by the department its title names, read the same by the SQL that filters and the row that shows it.
+      const titles = ["COO", "VP of Information Technology", "VP Technology", "Marketing Coordinator", "Recruiter", "Rev\u00a0Ops Lead", "Astronaut"];
+      await ws.post("contacts/upsert", { records: titles.map((title, i) => ({ accountDomain: "mixed.example.com", fullName: `P${i}`, title, email: `p${i}@mixed.example.com` })), source: "t", idempotencyKey: "gd" });
+      const people = async (body: object) => ((await ws.post("register/contact/list", { fields: ["department"], sort: { field: "department", dir: "asc" }, ...body })).json as { rows: Array<{ title: string; values: { department: string | null } }>; nextCursor: string | null });
+      const shown = (await people({ limit: 50 })).rows;
+      assert.deepEqual(shown.map((r) => r.values.department).filter(Boolean), ["engineering", "hr", "it", "marketing", "operations", "operations"]);
+      for (const { title, values } of shown) {
+        const found = (await people({ filter: [values.department ? { field: "department", op: "eq", value: values.department } : { field: "department", op: "empty" }] })).rows;
+        assert.ok(found.some((r) => r.title === title), title);
+      }
+      const paged: string[] = [];
+      for (let cursor: string | undefined, done = false; !done;) {
+        const page = await people({ limit: 2, ...(cursor ? { cursor } : {}) });
+        paged.push(...page.rows.map((r) => r.title));
+        done = !(cursor = page.nextCursor ?? undefined);
+      }
+      assert.deepEqual(paged, shown.map((r) => r.title));
+      const byDepartment = (await ws.post("register/contact/aggregate", { groupBy: [{ field: "department" }], filter: [{ field: "department", op: "notEmpty" }], measures: [{ fn: "count" }] })).json.groups;
+      assert.equal(byDepartment.length, 5);
       const inBanks = (await ws.post("register/account/list", { filter: [{ field: "icpIds", op: "hasAny", value: ["banks"] }] })).json.rows as Array<{ title: string }>;
       assert.deepEqual(inBanks.map((r) => r.title), ["Bank"]);
       const stats = (await ws.post("icp-stats")).json;
