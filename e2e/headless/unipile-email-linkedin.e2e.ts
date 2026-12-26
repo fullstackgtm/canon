@@ -11,6 +11,7 @@
 // - A reply with a colleague in copy -> its text read live from the mailbox and kept nowhere, and the answer sent to both.
 // - mail_sent for that send and for an answer written in Gmail itself -> only the answer is new, and Home lets go of the reply.
 // - Inbound email reply webhook -> Unipile twin delivers mail_received -> the reply is on the person's timeline.
+// - A mailbox at another host (IMAP), from its link to an answer in the buyer's thread and its end at Unipile.
 // - LinkedIn hosted connect (linkedinActions.startConnect -> /linkedin/unipile/notify -> bound account).
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -211,7 +212,27 @@ test("a company with nobody to a first email and its reply, then LinkedIn, throu
   );
   assert.ok(liMine?.account?._id);
 
-  // Clean up connections.
+  // 6. A mailbox at another host, whose login names no username: linked, written from, answered in the buyer's thread, ended at Unipile.
   await canon.email.disconnect(mailbox._id);
+  const elsewhere = `rep-${id}@own-host.example`;
+  await canon.email.startConnect("imap", contactId);
+  const nameless = await canon.twins.unipileCompleteHostedLink({ email: "rep" });
+  assert.equal(nameless.notifyStatus, 403, "a login that is no address links nothing");
+  const held = async () => (await canon.twins.state("unipile")).accounts.map((a: { id: string }) => a.id);
+  assert.ok(!(await held()).includes(nameless.accountId), "and Unipile keeps no password for it");
+  const imap = await canon.twins.unipileCompleteHostedLink({ email: elsewhere });
+  assert.equal(imap.notifyStatus, 200, imap.notifyBody);
+  const other = (await canon.email.accounts())!.accounts.find((a) => a.address === elsewhere)!;
+  assert.deepEqual([other.provider, other.own, other.status], ["imap", false, "ok"]);
+  const topic = `From my own host ${id}`;
+  await canon.email.sendToContact({ accountId: other._id, contactId, subject: topic, body: "Hello again." });
+  const { webhookStatus } = await canon.twins.unipileDeliverMail({ accountId: imap.accountId, from: { address: contactEmail, name: "Jordan Prospect" }, subject: `Re: ${topic}`, body: "Tell me more.", messageId: `<more-${id}@mail.example>` });
+  assert.equal(webhookStatus, 200);
+  await canon.eventually("their answer on Home", async () => (await waiting()).some((r) => r.subject === `Re: ${topic}`), 30_000);
+  assert.equal((await canon.client.action(api.emailActions.sendToContact, { accountId: other._id, contactId, subject: `Re: ${topic}`, body: "Here it is." })).threaded, true);
+
+  // Clean up connections.
+  await canon.email.disconnect(other._id);
+  await canon.eventually("the mailbox gone from Unipile", async () => !(await held()).includes(imap.accountId), 30_000);
   await canon.linkedin.disconnect(liMine.account._id);
 });

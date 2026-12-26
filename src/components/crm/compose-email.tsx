@@ -179,8 +179,8 @@ function NoAddress({ contactId, name, accountId, mayFillEmail, onFound, title = 
 }
 
 /**
- * Write one email to the contact and send it from one of the user's linked Gmail accounts (emailActions.sendToContact), or
- * save it to that Gmail's drafts to finish there (emailActions.draftToContact), as the page offers each. A sent email
+ * Write one email to the contact and send it from one of the user's linked mailboxes (emailActions.sendToContact), or
+ * save it to that mailbox's drafts to finish there (emailActions.draftToContact), as the page offers each. A sent email
  * shows on the timeline. While the person has no address, or the user no mailbox, it says what to do about that here.
  */
 function ComposeEmailEnabled(props: {
@@ -262,7 +262,7 @@ function ComposeEmailEnabled(props: {
     );
   }
 
-  if (!sender && returned !== "connected" && (ownMail ?? (start ? true : last?.own))) return <HandOff {...props} onLink={() => setOwnMail(false)} />;
+  if (!sender && returned !== "connected" && (ownMail ?? (!why && (start ? true : last?.own)))) return <HandOff {...props} onLink={() => setOwnMail(false)} />;
 
   // As the server decides it (convex/lib/unanswered.ts threadOf).
   const sameThread = reply ? answersInThread(reply, sender, subject) : Boolean(last?.sent && sender?._id === last.sent.accountId && last.to === email.trim().toLowerCase() && [last.subject, answerSubject(last.subject)].includes(subject.trim()));
@@ -297,7 +297,7 @@ function ComposeEmailEnabled(props: {
         <div className="space-y-3 text-sm text-muted-foreground">
           <NotLinked why={why} />
           <p aria-live="polite">
-            {returned === "connected" ? <>Waiting for your mailbox to be confirmed. The message box opens here by itself, usually within a minute. If it doesn&apos;t, link it again.</>
+            {returned === "connected" ? <>Waiting for your mailbox to be confirmed. The message box opens here by itself, usually within a minute. If it doesn&apos;t, link it again, and sign in with your whole email address.</>
               : stopped ? <>{stopped.address} can&apos;t send right now. {stopped.statusReason}{!stopped.fix && ` Link it again to write to ${email}.`}</>
                 : <>To write to {email}, link the mailbox you send from. {mine.link === "hosted" ? "You come back here after signing in, and nothing" : "Nothing"} is sent{mine.link === "hosted" ? "" : ` to ${name}`} until you press Send.</>}
           </p>

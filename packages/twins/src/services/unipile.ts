@@ -187,6 +187,11 @@ export class UnipileTwin {
         },
       };
     }
+    if (acc.type === "MAIL") {
+      // The incoming login need not be an address, as iCloud's is not.
+      const mail = { imap_host: "imap.twin.example", imap_port: 993, imap_user: acc.email?.split("@")[0] ?? "rep", smtp_host: "smtp.twin.example", smtp_port: 465, smtp_user: acc.email ?? "rep" };
+      return { id: acc.id, type: "MAIL", name: acc.name ?? "Twin mailbox", sources: [{ status: acc.status }], connection_params: { mail } };
+    }
     return {
       id: acc.id,
       type: acc.type,
@@ -211,20 +216,22 @@ export class UnipileTwin {
     email?: string;
     name?: string;
     publicIdentifier?: string;
-    provider?: "GOOGLE_OAUTH" | "OUTLOOK" | "LINKEDIN";
+    provider?: UnipileAccountSeed["type"];
     status?: string;
   }) {
     const link = opts.linkId
       ? this.hostedLinks.find((l) => l.id === opts.linkId)
       : this.hostedLinks.at(-1);
     if (!link) throw new Error("No pending Unipile hosted link to complete");
-    const inferredType: "GOOGLE_OAUTH" | "OUTLOOK" | "LINKEDIN" =
+    const inferredType: UnipileAccountSeed["type"] =
       opts.provider ??
       (link.providers.includes("GOOGLE")
         ? "GOOGLE_OAUTH"
         : link.providers.includes("OUTLOOK")
           ? "OUTLOOK"
-          : "LINKEDIN");
+          : link.providers.includes("MAIL")
+            ? "MAIL"
+            : "LINKEDIN");
     const accountId = opts.accountId ?? link.reconnectAccountId ?? this.nextId("uni_acc");
     this.accounts.set(accountId, {
       id: accountId,

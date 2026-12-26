@@ -92,7 +92,7 @@ function OwnerMailboxGrants({ scope }: { scope: FunctionArgs<typeof api.mailboxG
       <p className="mt-1 text-sm text-muted-foreground">Only you can grant consent for your mailbox. A grant records consent; it does not turn on email delivery or give a module access to contacts.</p>
     </div>
     {!data.signingReady && <p role="status" className="text-sm text-muted-foreground">New mailbox grants are unavailable on this deployment. You can still revoke existing grants.</p>}
-    {!data.accounts.length ? <p className="text-sm text-muted-foreground">Connect your Gmail account on Integrations to create a grant.</p>
+    {!data.accounts.length ? <p className="text-sm text-muted-foreground">Link Gmail or Outlook on Integrations to create a grant.</p>
       : !data.modules.length ? <p className="text-sm text-muted-foreground">No enabled module has an eligible fixed email template for your mailbox.</p>
         : <div className="space-y-3">
           <div className="grid gap-3 sm:grid-cols-3">

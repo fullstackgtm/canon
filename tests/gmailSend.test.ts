@@ -7,7 +7,7 @@ import { signState } from "../convex/lib/linkedin/state.ts";
 import { createUnipileClient, inThread, mailAccountOf } from "../convex/lib/linkedin/unipile.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
-test("only a Google or Microsoft account with a readable address is a mail account", () => {
+test("Google, Microsoft and IMAP accounts are mail accounts, each with the address it sends from", () => {
   assert.deepEqual(
     mailAccountOf({ id: "a1", type: "GOOGLE_OAUTH", name: "Riley", sources: [{ status: "OK" }], connection_params: { mail: { username: "Riley@Acme.com" } } }),
     { id: "a1", provider: "google", status: "OK", address: "riley@acme.com", name: "Riley" },
@@ -18,7 +18,10 @@ test("only a Google or Microsoft account with a readable address is a mail accou
     { id: "a4", provider: "microsoft", status: "OK", address: "riley@example.org", name: "Riley Park" },
   );
   assert.equal(mailAccountOf({ id: "a2", type: "LINKEDIN", name: "x@y.com" }), null);
-  assert.equal(mailAccountOf({ id: "a3", type: "GOOGLE_OAUTH", name: "no address" }), null);
+  // A mailbox elsewhere has two logins and no username. iCloud's incoming one is not the address.
+  const imap = (smtp_user: string) => mailAccountOf({ id: "a5", type: "MAIL", name: "Riley", sources: [{ status: "OK" }], connection_params: { mail: { imap_host: "imap.mail.me.com", imap_port: 993, imap_user: "riley", smtp_host: "smtp.mail.me.com", smtp_port: 587, smtp_user } } });
+  assert.deepEqual(imap("Riley@icloud.com"), { id: "a5", provider: "imap", status: "OK", address: "riley@icloud.com", name: "Riley" });
+  assert.equal(imap("riley")?.address, null);
 });
 
 test("a send posts one multipart email with the idempotency key and returns Gmail's id", async () => {

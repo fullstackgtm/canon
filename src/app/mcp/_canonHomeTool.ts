@@ -102,7 +102,7 @@ export function nextStep(s: StartState, site: string, quiet = false): Next {
   const send = !s.mailbox ? "Canon could not read their mailboxes just now: canon_email accounts says which one to send from."
     : s.mailbox.address
       ? `Then canon_email send from ${s.mailbox.address} (account id from canon_email accounts). If it answers pending, nothing has been sent: give them the approval link it names, wait for them to say it's approved, and confirm with canon_approvals.`
-      : `${s.mailbox.offered ? `No mailbox is linked. They can link Gmail or Outlook at ${site}/dashboard/integrations/gmail to send from Canon. Or they` : "No mailbox can be linked on this install, so don't ask for one. They"} send it from their own mail program. Only when they say it's sent, save it with canon_email record_sent.`;
+      : `${s.mailbox.offered ? `No mailbox is linked. They can link Gmail, Outlook or another mailbox that offers IMAP (Zoho, Fastmail, iCloud, their domain's host) at ${site}/dashboard/integrations/gmail to send from Canon. They sign in there themselves: never ask for a password. Or they` : "No mailbox can be linked on this install, so don't ask for one. They"} send it from their own mail program. Only when they say it's sent, save it with canon_email record_sent.`;
   const contact = [
     "Before you draft anything or give out a number, canon_home may_contact {contactId} says whether they may email or call that person. barred: say so and suggest someone else. person: tell them why first (they unsubscribed, or replied before), because only they may decide to write or call.",
     ...(s.withEmail ? [`To email: ${write} ${send}`] : ["Nobody has an email address yet, so the first contact is a call or a text from their own phone."]),

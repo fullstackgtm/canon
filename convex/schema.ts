@@ -6388,7 +6388,7 @@ export default defineSchema({
     .index("by_orgId_and_contactId", ["orgId", "contactId"])
     .index("by_conversationId_and_contactId", ["conversationId", "contactId"]),
 
-  // A mailbox a user linked (docs/gmail-sending.md): Gmail or Outlook through Unipile's hosted login, where Canon
+  // A mailbox a user linked (docs/gmail-sending.md): Gmail, Outlook or another through Unipile's hosted login, where Canon
   // stores only Unipile's account id, or on a self-hosted install their own, with an app password or a sign-in, where
   // `unipileAccountId` is Canon's own id (lib/email/ownMailbox.ts isOwnMailbox) and `mailboxCredentials` holds the
   // rest. Only the owner sends from it.

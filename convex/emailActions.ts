@@ -1,6 +1,6 @@
 /**
- * Linked mailboxes (docs/gmail-sending.md): link Gmail or Outlook on Unipile's hosted Google or
- * Microsoft login, and send one email to a contact from a linked mailbox, Unipile's or the person's
+ * Linked mailboxes (docs/gmail-sending.md): link Gmail, Outlook or another mailbox on Unipile's hosted
+ * login, and send one email to a contact from a linked mailbox, Unipile's or the person's
  * own (lib/email/transport.ts). Canon's Unipile key goes nowhere but the X-API-KEY header
  * (lib/linkedin/unipile.ts).
  *
@@ -24,7 +24,7 @@ import { saysOnlyAccepted, type Invitation } from "./lib/calendar/invitations";
 import { bodyHtml, composeProblem } from "./lib/email/compose";
 import { readCc } from "./lib/email/deal";
 import { EMAIL_NOTIFY_PATH, EMAIL_STATE_TTL_MS, signEmailState, verifyEmailState } from "./lib/email/state";
-import { isOwnMailbox, MailboxError } from "./lib/email/ownMailbox";
+import { isOwnMailbox, MailboxError, OTHER_MAILBOX } from "./lib/email/ownMailbox";
 import { withDeadline } from "./lib/deadline";
 import { writtenBy } from "./lib/email/theirEmail";
 import { mailTransport, type MailTransport } from "./lib/email/transport";
@@ -54,12 +54,12 @@ function clientOrThrow(): { client: UnipileClient; apiKey: string } {
 const isLocalStack = () => isLoopback(convexSiteUrl());
 
 /** Unipile's hosted-login provider for each mailbox Canon links (developer.unipile.com/reference/hostedcontroller_requestlink). */
-const HOSTED_PROVIDER = { google: "GOOGLE", microsoft: "OUTLOOK" } as const;
-const PROVIDER_NAME = { google: "Google", microsoft: "Microsoft" } as const;
+const HOSTED_PROVIDER = { google: "GOOGLE", microsoft: "OUTLOOK", imap: "MAIL" } as const;
+const PROVIDER_NAME = { google: "Google", microsoft: "Microsoft", imap: "mailbox" } as const;
 
-/** Start linking a Gmail or Outlook account: returns Unipile's hosted Google or Microsoft login URL. With `contactId` or `dealId`, the login returns to that person's or deal's page, else to the mailbox's own, where reading it is turned on. */
+/** Start linking a Gmail, Outlook or other mailbox: returns Unipile's hosted login URL. A password for another mailbox is typed there and never reaches Canon. With `contactId` or `dealId`, the login returns to that person's or deal's page, else to the mailbox's own, where reading it is turned on. */
 export const startConnect = action({
-  args: { provider: v.optional(v.union(v.literal("google"), v.literal("microsoft"))), contactId: v.optional(v.string()), dealId: v.optional(v.string()) },
+  args: { provider: v.optional(v.union(v.literal("google"), v.literal("microsoft"), v.literal("imap"))), contactId: v.optional(v.string()), dealId: v.optional(v.string()) },
   handler: async (ctx, args): Promise<{ url: string | null }> => {
     const provider = args.provider ?? "google";
     if (!integrationEnabled("unipile")) return { url: null };
@@ -76,7 +76,7 @@ export const startConnect = action({
         provider: HOSTED_PROVIDER[provider],
         notifyUrl: `${convexSiteUrl()}${EMAIL_NOTIFY_PATH}`,
         successUrl: `${back}?gmail=connected`,
-        failureUrl: `${back}?gmail=failed`,
+        failureUrl: `${back}?gmail=failed${provider === "imap" ? `&why=${OTHER_MAILBOX}` : ""}`,
         expiresAt: new Date(now + EMAIL_STATE_TTL_MS),
       });
       return { url };
@@ -89,8 +89,9 @@ export const startConnect = action({
 
 /**
  * The notify callback's work: verify the state, read the account back from
- * Unipile (so a forged id, or a non-Google account, is refused), bind it, and
- * make sure the account-status webhook is registered.
+ * Unipile (so a forged id, or an account that is no mailbox, is refused), bind it, and
+ * make sure the account-status webhook is registered. A mailbox whose address can't be read is no use to anyone here:
+ * it is ended at Unipile, which else goes on holding its password.
  */
 export async function finishEmailConnect(ctx: ActionCtx, event: { accountId: string; name: string }): Promise<boolean> {
   const { client, apiKey } = clientOrThrow();
@@ -98,6 +99,10 @@ export async function finishEmailConnect(ctx: ActionCtx, event: { accountId: str
   if (!state) return false;
   const account = await client.getMailAccount(event.accountId);
   if (!account) return false;
+  if (!account.address) {
+    if (!(await ctx.runQuery(internal.emailAccounts.byUnipileId, { unipileAccountId: account.id }))) await client.deleteAccount(account.id);
+    return false;
+  }
   const { ok } = await ctx.runMutation(internal.emailAccounts.connected, {
     userId: state.userId as Id<"users">,
     orgId: state.orgId as Id<"organizations">,
@@ -237,7 +242,7 @@ export async function deliver(ctx: ActionCtx, caller: Awaited<ReturnType<typeof 
 }
 
 /**
- * Send one email to a contact from one of the caller's linked Gmail or Outlook accounts. The contact's address is read
+ * Send one email to a contact from one of the caller's linked mailboxes. The contact's address is read
  * from Canon, not taken from the client. `threaded` says whether it went out in the thread of the email it follows.
  */
 export const sendToContact = action({
@@ -255,7 +260,7 @@ export const sendToContact = action({
 });
 
 /**
- * Save one email to the contact as a draft in the user's linked Gmail, to finish and send from Gmail. Nothing is
+ * Save one email to the contact as a draft in the user's linked mailbox, to finish and send from there. Nothing is
  * sent and nothing goes on the timeline until they send it there (`sent` below). `threaded` as in sendToContact.
  */
 export const draftToContact = action({

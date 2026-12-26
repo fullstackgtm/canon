@@ -1,3 +1,4 @@
+import { byHandOnly } from "../email/ownMailbox";
 import type { Doc, Id } from "../../_generated/dataModel";
 import type { QueryCtx } from "../../_generated/server";
 import { roleIn } from "../../permissions";
@@ -54,9 +55,10 @@ export async function liveMailboxOwner(ctx: QueryCtx, orgId: Id<"organizations">
   return owner && !owner.isHidden && await roleIn(ctx, owner, orgId) !== null ? owner : null;
 }
 
+/** The linkage a grant to send without its owner is bound to; null when there is none, or the mailbox sends by hand only. */
 export async function mailboxLinkHash(account: Doc<"emailAccounts">): Promise<string | null> {
   const address = normalizeSuppression("email", account.address);
-  if (account.status !== "ok" || !account.unipileAccountId.trim() || !address || !Number.isSafeInteger(account.connectedAt)) return null;
+  if (byHandOnly(account) || account.status !== "ok" || !account.unipileAccountId.trim() || !address || !Number.isSafeInteger(account.connectedAt)) return null;
   return hash(["canon.outbound.mailbox-link.v1", account._id, account.orgId, account.userId, address, account.provider, account.unipileAccountId, account.connectedAt]);
 }
 

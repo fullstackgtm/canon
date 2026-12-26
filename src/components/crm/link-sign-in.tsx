@@ -13,7 +13,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { viewerToast } from "@/lib/viewer-toast";
-import { GOOGLE, MICROSOFT, type SignInProvider } from "../../../convex/lib/email/ownMailbox";
+import { GOOGLE, MICROSOFT, OTHER_MAILBOX, type SignInProvider } from "../../../convex/lib/email/ownMailbox";
 import { whyNotLinked } from "../../../convex/lib/email/signIn";
 
 type Place = { contactId?: string; dealId?: string };
@@ -30,9 +30,11 @@ export function useMailboxSignIn({ contactId, dealId }: Place = {}) {
   return { busy, signIn };
 }
 
+const OTHER_NOT_LINKED = "The mailbox wasn't linked. Use an app password and not the one you sign in with, your whole email address, and check that IMAP is turned on in your mailbox's settings. Then link it again. You can also write from your own mail program until it works.";
+
 /** Why the sign-in the person just came back from linked nothing. It stays until they leave the page. */
 export function NotLinked({ why }: { why: string | null }) {
-  return why ? <p role="alert" className="max-w-xl border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-foreground" data-testid="mailbox-not-linked">{whyNotLinked(why)}</p> : null;
+  return why ? <p role="alert" className="max-w-xl border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-foreground" data-testid="mailbox-not-linked">{why === OTHER_MAILBOX ? OTHER_NOT_LINKED : whyNotLinked(why)}</p> : null;
 }
 
 const list = (names: string[]) => new Intl.ListFormat("en", { type: "disjunction" }).format(names);
