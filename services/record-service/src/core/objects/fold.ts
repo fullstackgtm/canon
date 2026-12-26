@@ -36,7 +36,7 @@ export type Decision = { fact: Fact; status: "accepted" | "rejected" };
 export type EntryBody =
   /** `createdAt` is the source system's creation time, honored only on the entry that opens a stream (imports). */
   /** `partial`: some of the snapshot's fields were left out for now, so its time does not become the source's watermark. */
-  | { kind: "assert"; status: "accepted" | "proposed"; assertions: readonly Assertion[]; createdAt?: number; partial?: true }
+  | { kind: "assert"; status: "accepted" | "proposed"; assertions: readonly Assertion[]; createdAt?: number; partial?: true; sent?: true }
   /** Carries a full copy of each decided fact, so folding never looks anything up. */
   | { kind: "decide"; decisions: readonly Decision[] }
   | { kind: "lifecycle"; op: "create"; createdAt?: number }
@@ -48,7 +48,7 @@ export type EntryBody =
    */
   | { kind: "lifecycle"; op: "absorb"; mergeId: string; from: readonly MergedRecord[] }
   /** `validFrom` is the source snapshot's time, recorded even when no value changed. */
-  | { kind: "confirm"; fieldIds: readonly FieldId[]; validFrom?: number; createdAt?: number }
+  | { kind: "confirm"; fieldIds: readonly FieldId[]; validFrom?: number; createdAt?: number; sent?: true }
   /**
    * The undo of a merge on its survivor: each field's fold as it was before the merge (null: it had none).
    * It carries the folds, so folding never looks anything up.

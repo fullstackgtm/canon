@@ -30,6 +30,19 @@ export async function step(ctx: MutationCtx, row: Pick<Row, "_id" | "tick">, pat
   if (at !== null) await ctx.scheduler.runAt(at, internal.crmEntryWrites.advance, { id: row._id, tick });
 }
 
+/** Longer than an action may run, so a claim this old has no worker left. */
+export const LEASE_MS = 15 * MINUTE;
+/** Waits between tries that sent nothing. */
+export const AGAIN_AFTER = [MINUTE, 5 * MINUTE, 30 * MINUTE, 2 * 60 * MINUTE, 12 * 60 * MINUTE] as const;
+
+/** Back in line after a try that wrote nothing, or, for a deal, one that may have. */
+export async function again(ctx: MutationCtx, row: Row, patch: Partial<Row> = {}): Promise<void> {
+  const wait = AGAIN_AFTER[row.tries];
+  if (wait === undefined) return step(ctx, row, { ...patch, state: "refused", reason: "unreachable" }, null);
+  const at = Math.max(Date.now() + wait, patch.dueAt ?? 0);
+  await step(ctx, row, { ...patch, state: "waiting", tries: row.tries + 1, dueAt: at }, at);
+}
+
 export const settle = (ctx: MutationCtx, row: Row, reason: EntryReason) => step(ctx, row, { state: "refused", reason }, null);
 
 /**

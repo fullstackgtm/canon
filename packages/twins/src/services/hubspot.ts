@@ -25,6 +25,8 @@ export class HubSpotTwin {
   refreshTokens = new Map<string, OAuthTokenRecord>();
   validAuthCodes = new Set<string>();
   usedAuthCodes = new Set<string>();
+  /** Properties a deal needs filled in at a stage, as a portal's admin sets them: enforced from version 2026-09 on, as HubSpot does. */
+  requiredAtStage: Record<string, string[]> = {};
   private tokenSeq = 0;
   private clock: TwinClock;
 
@@ -39,6 +41,7 @@ export class HubSpotTwin {
     this.validAuthCodes.clear();
     this.usedAuthCodes.clear();
     this.tokenSeq = 0;
+    this.requiredAtStage = {};
     const base = northwindPortal();
     if (seed && seed !== "northwind") {
       for (const object of OBJECT_TYPES) base.objects[object] = [];
@@ -76,6 +79,11 @@ export class HubSpotTwin {
     return rows.map((row) => {
       const existing = row.id ? list.find((r) => r.id === row.id) : undefined;
       if (existing) {
+        const past = (existing.propertiesWithHistory ??= {});
+        for (const [name, value] of Object.entries(row.properties as Record<string, string | null>)) {
+          if (value === existing.properties[name]) continue;
+          (past[name] ??= [{ value: existing.properties[name] ?? "", timestamp: existing.updatedAt ?? stamp }]).unshift({ value: value ?? "", timestamp: stamp });
+        }
         Object.assign(existing.properties, row.properties, { hs_lastmodifieddate: stamp, lastmodifieddate: stamp });
         existing.updatedAt = stamp;
         return existing;
@@ -234,6 +242,23 @@ export class HubSpotTwin {
     // Token scope introspection (private apps)
     if (path === "/account-info/v3/api-usage/daily/private-apps" && method === "GET") {
       return sendJson(res, 200, { results: [] });
+    }
+
+    // A deal changed under the version that holds a write to the portal's own rules.
+    const dated = /^\/crm\/objects\/2026-09\/deals\/(\w+)$/.exec(path);
+    if (dated && method === "PATCH") {
+      const rec = this.portal.objects.deals?.find((r) => r.id === dated[1]);
+      if (!rec) return sendJson(res, 404, { status: "error", category: "OBJECT_NOT_FOUND" });
+      const { properties = {} } = JSON.parse(raw || "{}") as { properties?: Record<string, string> };
+      const refuse = (code: string, name: string) => sendJson(res, 400, { status: "error", category: "VALIDATION_ERROR", message: `Property values were not valid: ${JSON.stringify(properties)}`, errors: [{ code, message: `${name} was not valid`, context: { propertyName: [name] } }] });
+      const pipelines = (await (await fakeHubspotFetch(this.portal)("https://api.hubapi.com/crm/v3/pipelines/deals", { method: "GET", headers: { authorization: req.headers.authorization! } })).json() as { results: Array<{ id: string; stages: Array<{ id: string; metadata?: { probability?: string } }> }> }).results;
+      const after = { ...rec.properties, ...properties };
+      const stage = pipelines.find((p) => p.id === (after.pipeline ?? "default"))?.stages.find((s) => s.id === after.dealstage);
+      if (properties.dealstage !== undefined && !stage) return refuse("INVALID_OPTION", "dealstage");
+      const lacks = this.requiredAtStage[after.dealstage ?? ""]?.find((name) => !after[name]);
+      if (lacks) return refuse("MISSING_CONDITIONAL_REQUIRED_PROPERTY", lacks);
+      const [saved] = this.upsert("deals", [{ id: rec.id, properties: { ...properties, ...(properties.dealstage !== undefined ? { hs_deal_stage_probability: stage!.metadata?.probability ?? "0" } : {}) } }]);
+      return sendJson(res, 200, saved);
     }
 
     // Single record GET / PATCH / DELETE

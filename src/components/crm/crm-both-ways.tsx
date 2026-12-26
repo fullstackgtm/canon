@@ -16,6 +16,7 @@ const WORDS = {
 export function CrmBothWays({ provider }: { provider: "hubspot" | "salesforce" }) {
   const crm = CRM_NAME[provider];
   const writes = useOptionalQuery(api.crmEntries.keptFrom, {})?.find((c) => c.crm === provider)?.writes ?? [];
+  const dealsGo = writes.includes("deal");
   const stays = and.format([...entriesOf(writes, false), "tasks"]);
   const { records, deals, people, plan } = WORDS[provider];
   return (
@@ -28,13 +29,13 @@ export function CrmBothWays({ provider }: { provider: "hubspot" | "salesforce" }
         <div>
           <dt className="font-medium">Stays in Canon</dt>
           <dd className="mt-1 text-muted-foreground">
-            {stays[0].toUpperCase() + stays.slice(1)} you log here. New companies, {people} and {deals}, stage changes and other edits. {crm} doesn’t get them, so colleagues who work there won’t see them.
+            {stays[0].toUpperCase() + stays.slice(1)} you log here. New companies, {people} and {deals}, and {dealsGo ? "every other edit, whoever makes it" : "edits, a deal’s stage, amount and close date included"}. {crm} doesn’t get them, so colleagues who work there won’t see them.
           </dd>
         </div>
         <div>
           <dt className="font-medium">Written to {crm}</dt>
           <dd className="mt-1 text-muted-foreground">
-            Only what someone approves: {writes.length > 0 && <>the {and.format(entriesOf(writes, true))} people log here, as an admin allowed below; </>} <Link className="underline hover:text-foreground" href="/dashboard/patch-plans">a plan</Link>{plan} or <Link className="underline hover:text-foreground" href="/dashboard/canon-fields">a Canon field</Link> written to its columns.
+            Only what someone approves: {writes.some((w) => w !== "deal") && <>the {and.format(entriesOf(writes, true))} people log here, as an admin allowed below; </>}{dealsGo && <>the stage, amount and close date people change on a deal from {crm}, as an admin allowed below; </>}<Link className="underline hover:text-foreground" href="/dashboard/patch-plans">a plan</Link>{plan} or <Link className="underline hover:text-foreground" href="/dashboard/canon-fields">a Canon field</Link> written to its columns.
           </dd>
         </div>
       </dl>

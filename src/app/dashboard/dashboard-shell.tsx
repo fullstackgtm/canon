@@ -36,6 +36,7 @@ import { useDueTaskCount } from "@/components/tasks/due-count";
 import { ReminderHint } from "@/components/tasks/reminder-hint";
 import { BringCallProvider } from "@/components/crm/bring-call";
 import { DealClosed } from "@/components/records/deal-closed";
+import { DealStays } from "@/components/crm/deal-in-crm";
 import { RecordInspection } from "@/components/records/record-inspection";
 import { warmRecordLink } from "@/components/records/record-part";
 import { WorkspaceTheme } from "@/components/shell/workspace-theme";
@@ -216,7 +217,7 @@ const viewerMode = CONVEX_AUTH ? "convex" : LOCAL_AUTH ? "local" : DEV_MODE ? "d
 export function DashboardShell({ children }: { children: React.ReactNode }) {
   return (
     <ViewerGate mode={viewerMode}>
-      <CommandScope><RecordInspection><BringCallProvider><CustomizeProvider><Shell>{children}</Shell></CustomizeProvider></BringCallProvider><DealClosed /></RecordInspection></CommandScope>
+      <CommandScope><RecordInspection><BringCallProvider><CustomizeProvider><Shell>{children}</Shell></CustomizeProvider></BringCallProvider><DealClosed /><DealStays /></RecordInspection></CommandScope>
     </ViewerGate>
   );
 }

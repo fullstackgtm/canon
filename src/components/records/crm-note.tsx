@@ -8,6 +8,8 @@ import { api } from "../../../convex/_generated/api";
 import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
 import type { FunctionReturnType } from "convex/server";
+import type { DealField, SaidValue } from "../../../convex/lib/crmDeals";
+import { useSendDeal } from "@/components/crm/deal-in-crm";
 import { LookupLink } from "./lookup-field";
 import { formatValue, type CellValue, type FieldDescription, type TeamMember } from "./fields";
 import type { Money } from "./money";
@@ -19,7 +21,7 @@ export const CRM_NAME: Record<"salesforce" | "hubspot", string> = { salesforce: 
  * EdgeWriter.crm), and the one way to take it. Taking it hands the link back to the CRM, so later imports and syncs
  * move it.
  */
-export function CrmNote({ children, action, take, done, onUsed }: {
+export function CrmNote({ children, action, take, done, onUsed, or }: {
   children: ReactNode;
   /** The button: "Use HubSpot's parent". */
   action: string;
@@ -27,6 +29,8 @@ export function CrmNote({ children, action, take, done, onUsed }: {
   /** The toast once taken. */
   done: string;
   onUsed?: () => void;
+  /** Another way out, after it. */
+  or?: ReactNode;
 }) {
   const session = useViewerSession();
   const [busy, setBusy] = useState(false);
@@ -44,9 +48,10 @@ export function CrmNote({ children, action, take, done, onUsed }: {
   return (
     <p className="mt-1 whitespace-normal text-xs text-muted-foreground">
       {children}{" "}
-      <button type="button" disabled={busy} onClick={() => void run()} className="underline hover:text-foreground disabled:opacity-50">
+      <button type="button" disabled={busy} onClick={() => void run()} className="text-left underline hover:text-foreground disabled:opacity-50">
         {action}
       </button>
+      {or}
     </p>
   );
 }
@@ -88,6 +93,11 @@ export function CrmRoleNotes({ roles, roleLabel, personLink, onUsed }: {
   });
 }
 
+function SendDealField({ streamId, field, seen, noun }: { streamId: string; field: DealField; seen: SaidValue; noun: string }) {
+  const { busy, send } = useSendDeal(streamId);
+  return <>{" "}<button type="button" disabled={busy} onClick={() => send([{ field, seen }])} className="text-left underline hover:text-foreground disabled:opacity-50">Send Canon&apos;s {noun} to HubSpot</button></>;
+}
+
 const FIELD_NOUN: Record<string, string> = { ownerId: "owner", companyId: "company", employees: "employee count" };
 
 type ClaimView = FunctionReturnType<typeof api.fieldClaims.forRecord>[number];
@@ -97,7 +107,7 @@ type ClaimView = FunctionReturnType<typeof api.fieldClaims.forRecord>[number];
  * (fieldClaims.forRecord). Fields that move together read as one note under the group's lead field: "Salesforce says
  * the stage is Negotiation (forecast category Commit, open)."
  */
-export function CrmFieldNote({ claim, canTake, fields, team, money, noun: recordNoun = "deal", onUsed }: {
+export function CrmFieldNote({ claim, canTake, fields, team, money, noun: recordNoun = "deal", sendTo, onUsed }: {
   claim: ClaimView;
   canTake: boolean;
   /** The record's fields, to name and format the CRM's values as the page shows them. */
@@ -106,6 +116,8 @@ export function CrmFieldNote({ claim, canTake, fields, team, money, noun: record
   money?: Money;
   /** What the record is called: "deal", "company", "person". A company's or person's note waits for their row to show the CRM's value. */
   noun?: string;
+  /** The deal whose value in Canon may be sent to HubSpot over the one it says. */
+  sendTo?: string;
   onUsed?: () => void;
 }) {
   const crm = CRM_NAME[claim.provider];
@@ -134,7 +146,8 @@ export function CrmFieldNote({ claim, canTake, fields, team, money, noun: record
   const says = value !== null ? <>{crm} says the {noun} is {value}{also}.</> : <>{crm} has no {noun} for this {recordNoun}{also}.</>;
   if (!canTake) return <p className="mt-1 whitespace-normal text-xs text-muted-foreground">{says}</p>;
   return (
-    <CrmNote action={`Use ${crm}'s ${noun}`} take={(client) => recordNoun === "deal" ? client.mutation(api.fieldClaims.useCrmValue, { id: claim.id }) : client.action(api.fieldClaims.useCrmRecordValue, { id: claim.id })} done={`The ${noun} now follows ${crm}`} {...(onUsed ? { onUsed } : {})}>
+    <CrmNote action={`Use ${crm}'s ${noun}`} take={(client) => recordNoun === "deal" ? client.mutation(api.fieldClaims.useCrmValue, { id: claim.id }) : client.action(api.fieldClaims.useCrmRecordValue, { id: claim.id })} done={`The ${noun} now follows ${crm}`} {...(onUsed ? { onUsed } : {})}
+      {...(sendTo && claim.provider === "hubspot" ? { or: <SendDealField streamId={sendTo} field={claim.field as DealField} seen={claim.value as SaidValue} noun={noun} /> } : {})}>
       {says}
     </CrmNote>
   );

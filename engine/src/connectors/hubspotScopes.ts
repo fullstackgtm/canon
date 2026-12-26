@@ -18,6 +18,12 @@ export const HUBSPOT_OPTIONAL_SCOPES = [
   { scope: "files.ui_hidden.read", adds: "the same for files hidden from HubSpot's file manager, as attachments can be" },
 ];
 
+/** What Canon writes to HubSpot, once an admin turned that on, needs one of these. */
+export const HUBSPOT_WRITE_SCOPES = {
+  deal: { scope: "crm.objects.deals.write", lets: "change deals" },
+  entry: { scope: "crm.objects.contacts.write", lets: "add calls, notes and meetings" },
+} as const;
+
 /** Whether a connection may read files: `files` is the older scope, which HubSpot sign-in still asks for. */
 export const readsHubspotFiles = (scopes: readonly string[] | undefined) => Boolean(scopes?.some((scope) => scope === "files" || scope === "files.read"));
 

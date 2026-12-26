@@ -72,11 +72,11 @@ export function announceRecordsSaved(session: ViewerSession, saves: readonly Sav
 }
 
 const DEAL_STAGE_SAVED = "canon:deal-stage-saved";
-/** The deal fields whose edit can close or reopen a deal. */
-export const STAGE_FIELDS: readonly string[] = ["stage", "forecastCategory", "isClosed", "isWon"];
+/** The deal fields whose edit is announced: they can close or reopen a deal, or its CRM has them too. */
+export const STAGE_FIELDS: readonly string[] = ["stage", "forecastCategory", "isClosed", "isWon", "amount", "closeDate"];
 export type DealStageSave = { streamId: string; version: number };
 
-/** Say that a person's edit may have moved a deal's stage, so a deal it closed is asked about once (deal-closed.tsx). `version`: the save's. */
+/** Say that a person's edit may have moved a deal's stage, so a deal it closed is asked about once (deal-closed.tsx), and that its CRM doesn't get it is said once (../crm/deal-in-crm.tsx). `version`: the save's, or 0 after an edit of several deals, which asks nothing. */
 export function announceDealStage(session: ViewerSession, streamId: string, version: number | undefined) {
   if (version !== undefined) dispatchSaveEvent(session, new CustomEvent<DealStageSave>(DEAL_STAGE_SAVED, { detail: { streamId, version } }));
 }

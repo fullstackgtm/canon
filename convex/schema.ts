@@ -32,7 +32,8 @@ import * as observations from "./lib/signals/observations";
 import { invitationV } from "./lib/calendar/invitations";
 import { sealedV } from "./lib/sealed";
 import { historyRead } from "./lib/crmHistory";
-import { entryKind, entryReason, entryTarget } from "./lib/crmEntries";
+import { dealLine } from "./lib/crmDeals";
+import { entryReason, entryTarget, grantKind } from "./lib/crmEntries";
 import { icpGateValidator, icpVersionWeightsValidator } from "./lib/scoreHistory";
 import { icpGapCheckValidator } from "./lib/icpGapCheck";
 import { proposalItem, proposalSourceContext, proposalStatus } from "./lib/workspaceProposalItems";
@@ -5099,13 +5100,13 @@ export default defineSchema({
     revokedBy: v.optional(v.id("users")),
   }).index("by_agentId", ["agentId"]),
 
-  // An admin's standing approval to write the calls, notes and meetings people log here to one HubSpot account
-  // (docs/crm-activity-writeback.md). `signature` is HMAC-SHA256 over the exact terms. Revoked ones are kept for the record.
+  // An admin's standing approval to write the calls, notes and meetings people log here, and what they change on deals
+  // (docs/crm-deal-writeback.md), to one HubSpot account (docs/crm-activity-writeback.md). `signature` is HMAC-SHA256 over the exact terms. Revoked ones are kept for the record.
   crmEntryGrants: defineTable({
     orgId: v.id("organizations"),
     provider: v.literal("hubspot"),
     portal: v.string(),
-    kinds: v.array(entryKind),
+    kinds: v.array(grantKind),
     wording: v.number(),
     signature: v.string(),
     // The approval this one changed while it still held. Entries waiting under that one go on, if their kind is in both.
@@ -5117,10 +5118,12 @@ export default defineSchema({
   }).index("by_orgId", ["orgId"]),
 
   // One entry a person logged while such an approval was on, and whether it is in HubSpot. It never holds the entry's text.
+  // Or one deal whose stage, amount or close date a person changed: `deal` says what waits.
   crmEntryWrites: defineTable({
     orgId: v.id("organizations"),
     streamId: v.id("canonEntities"),
-    kind: entryKind,
+    kind: grantKind,
+    deal: v.optional(dealLine),
     // What the entry carries into HubSpot, to be found there again.
     ref: v.string(),
     by: v.id("users"),

@@ -105,7 +105,7 @@ export const accept = mutation({
       await ctx.db.patch(s._id, { status: "dismissed", decidedAt: now });
       return { moved: false, reason: "This suggestion may be out of date. Review the conversation and edit the deal stage manually." };
     }
-    const result = await saveDealAsCaller(ctx, user, streamId, values);
+    const result = await saveDealAsCaller(ctx, user, streamId, values, undefined, undefined, undefined, undefined, true);
     if (result.status !== "applied" && result.status !== "unchanged") {
       throw new ConvexError(result.status === "invalid" ? result.errors.map((e) => e.message).join("; ") : "The deal changed meanwhile; try again");
     }

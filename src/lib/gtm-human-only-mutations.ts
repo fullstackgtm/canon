@@ -45,6 +45,7 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.crmEntryActions.save": "an admin approves in advance what is written to the CRM, so an agent cannot widen it",
   "api.crmEntries.turnOff": "the admin who allows writing to the CRM decides when it ends",
   "api.crmEntries.tryAgain": "only entries a person logged go to the CRM, so a person sends one again",
+  "api.crmDeals.send": "a person decides that Canon’s value replaces the one in the CRM",
   "api.hubspot.disconnectWithRevocation": "a person revokes the portal's OAuth grant",
   "api.hubspotActions.connectWithToken": "an admin supplies a HubSpot key",
   "api.hubspotActions.getAuthUrl": "a person selects a HubSpot portal and grants access",

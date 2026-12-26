@@ -72,11 +72,11 @@ async function registerIdOf(ctx: QueryCtx, entity: Doc<"canonEntities">): Promis
   return entity.projectionTable === "recordAccounts" || entity.projectionTable === "recordContacts" ? entity.projectionId : null;
 }
 
+const currentValue = (state: FoldState, f: string) => (winningFact(state.fields[f]?.candidates ?? [])?.value ?? null) as FactValue;
 /** A claim's values as its note shows them: the lead field, then each of its group's fields that differs from Canon's. */
 export function shownValues(state: FoldState, c: FieldClaim, hidden: readonly string[]) {
-  const current = (f: string) => (winningFact(state.fields[f]?.candidates ?? [])?.value ?? null) as FactValue;
   return Object.entries(claimValues(c))
-    .filter(([f, value]) => !hidden.includes(f) && (f === c.field || !sameValue(current(f), value)))
+    .filter(([f, value]) => !hidden.includes(f) && (f === c.field || !sameValue(currentValue(state, f), value)))
     .map(([field, value]) => ({ field, value: value as Infer<typeof objectValidators.factValue> }));
 }
 
@@ -96,9 +96,12 @@ export const forRecord = query({
     const out: Array<Infer<typeof claimView>> = [];
     for (const c of claims) {
       if (claimObject(c) !== record.object || hidden.includes(c.field) || !standing(record.state, c, record.object)) continue;
+      const values = shownValues(record.state, c, hidden);
+      // HubSpot has no forecast of a deal, only what Canon made of its stage. A forecast set apart from that stage is no disagreement.
+      if (record.object === "deal" && c.provider === "hubspot" && c.field === "stage" && sameValue(currentValue(record.state, "stage"), c.value) && values.every((x) => x.field === "stage" || x.field === "forecastCategory" || x.field === "probability")) continue;
       const owner = c.field === "ownerId" && typeof c.value === "string" ? ctx.db.normalizeId("users", c.value) : null;
       const member = owner ? await ctx.db.get(owner) : null;
-      out.push({ id: c.id, field: c.field, provider: c.provider, value: c.value as Infer<typeof objectValidators.factValue>, values: shownValues(record.state, c, hidden), label: member && await userRowBelongsToOrg(ctx, member, user.orgId) ? member.name : null });
+      out.push({ id: c.id, field: c.field, provider: c.provider, value: c.value as Infer<typeof objectValidators.factValue>, values, label: member && await userRowBelongsToOrg(ctx, member, user.orgId) ? member.name : null });
     }
     return out;
   },

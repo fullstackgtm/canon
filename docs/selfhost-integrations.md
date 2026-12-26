@@ -53,7 +53,8 @@ To remove a deal chat you own, use **Delete chat and messages**.
 
 If your team works in HubSpot or Salesforce, start here instead of typing
 records in. Canon reads your companies, people and deals, and **Home** shows
-who to call first. The sync only reads. It needs no app from Canon, no keys in
+who to call first. The sync only reads; writing back is a separate switch
+that is off. It needs no app from Canon, no keys in
 `.env.integrations` and no public address for your install.
 
 ### HubSpot
@@ -71,6 +72,11 @@ someone with the **Developer tools access** permission.
 3. The rest are optional. `sales-email-read` adds the emails logged on your
    records. `files.read` adds the names and links of files attached to notes,
    and `files.ui_hidden.read` covers those hidden from HubSpot's file manager.
+   To let Canon write to HubSpot as well, which stays off until an admin turns
+   it on, add `crm.objects.deals.write` for the stage, amount and close date
+   people change on a deal, and `crm.objects.contacts.write` for the calls,
+   notes and meetings they log. You can add them later: edit the key, then
+   connect again with it.
 4. Select **Update**, then **Create**. Open the key, select **Show**, then
    **Copy**.
 5. In Canon, open **Integrations → HubSpot**, paste the key and select

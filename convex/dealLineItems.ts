@@ -101,7 +101,7 @@ export async function amountFromLines(ctx: MutationCtx, user: Doc<"users">, deal
   const stale = changed(rows, expected);
   if (stale) return stale;
   if (!rows.length) throw new ConvexError("Add line items first");
-  return saveDealAsCaller(ctx, user, deal, { amount: lineTotal(rows.map((r) => ({ totalPrice: Number(r.values.totalPrice) }))) }, expectedVersion, scope?.automation);
+  return saveDealAsCaller(ctx, user, deal, { amount: lineTotal(rows.map((r) => ({ totalPrice: Number(r.values.totalPrice) }))) }, expectedVersion, scope?.automation, undefined, undefined, scope ? undefined : true);
 }
 
 export const useAsAmount = mutation({

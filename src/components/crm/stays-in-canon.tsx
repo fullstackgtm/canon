@@ -10,6 +10,8 @@ import { storedGet, storedSet } from "@/lib/safeStorage";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 
 const ENTRIES = [["call", "calls"], ["note", "notes"], ["meeting", "meetings"]] as const;
+/** Deals are told of where one is changed (deal-in-crm.tsx). */
+const isEntryKind = (kind: string) => ENTRIES.some(([entry]) => entry === kind);
 export const and = new Intl.ListFormat("en", { type: "conjunction" });
 export const entriesOf = (kinds: readonly string[], written: boolean) => ENTRIES.flatMap(([kind, name]) => (kinds.includes(kind) === written ? [name] : []));
 
@@ -21,7 +23,7 @@ export const entriesOf = (kinds: readonly string[], written: boolean) => ENTRIES
 export function useStaysInCanon(open: boolean) {
   const { me } = useViewerSnapshot();
   const crms = useOptionalQuery(api.crmEntries.keptFrom, open ? {} : "skip");
-  const key = me && crms?.length ? `canon-stays:${me.orgId}:${me._id}:${crms.map((c) => [c.crm, ...c.writes].join(",")).join("+")}` : null;
+  const key = me && crms?.length ? `canon-stays:${me.orgId}:${me._id}:${crms.map((c) => [c.crm, ...c.writes.filter(isEntryKind)].join(",")).join("+")}` : null;
   const [told, setTold] = useState(true);
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -37,7 +39,7 @@ export function useStaysInCanon(open: boolean) {
 
 function StaysInCanon({ crms, onDone }: { crms: FunctionReturnType<typeof api.crmEntries.keptFrom>; onDone: () => void }) {
   const names = crms.map((c) => CRM_NAME[c.crm]);
-  const writer = crms.find((c) => c.writes.length > 0);
+  const writer = crms.find((c) => c.writes.some(isEntryKind));
   return (
     <p role="note" className="border-l-2 border-primary pl-3 text-xs text-muted-foreground" data-testid="stays-in-canon">
       What you log here is saved in Canon. {writer

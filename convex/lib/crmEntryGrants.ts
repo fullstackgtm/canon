@@ -3,7 +3,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { CONFIGURABLE_ROLES } from "./access";
 import { crmConnection } from "./crmHistory";
-import { entryGrantSigned, WORDING, type EntryGrantTerms, type EntryKind, type EntryReason, type RoleRules } from "./crmEntries";
+import { entryGrantSigned, WORDING, type EntryGrantTerms, type GrantKind, type EntryReason, type RoleRules } from "./crmEntries";
 import { activeRoleIn } from "./membership";
 import { derivedSecret } from "./runtimeConfig";
 
@@ -32,7 +32,7 @@ export async function grantStop(ctx: QueryCtx, g: Doc<"crmEntryGrants">): Promis
 }
 
 /** Whether a kind stayed allowed, without a break, from the approval `since` to this one. */
-export async function allowedSince(ctx: Ctx, g: Doc<"crmEntryGrants">, since: Id<"crmEntryGrants">, kind: EntryKind): Promise<boolean> {
+export async function allowedSince(ctx: Ctx, g: Doc<"crmEntryGrants">, since: Id<"crmEntryGrants">, kind: GrantKind): Promise<boolean> {
   let at: Doc<"crmEntryGrants"> | null = g;
   while (at?.kinds.includes(kind)) {
     if (at._id === since) return true;

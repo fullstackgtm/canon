@@ -124,6 +124,8 @@ export type SaveCommand =
     validFromOf?: Readonly<Record<string, number>>;
     /** Fields Canon did not always read from this source: the snapshot it has already seen may still say them, once. An older one may not. */
     reread?: readonly string[];
+    /** A CRM saying back what Canon wrote there: the entry is marked `sent` when it changes no value, so no history or listener shows the edit twice. */
+    sent?: true;
   }
   | { op: "delete" | "restore"; streamId: string; expectedVersion?: number }
   /**
@@ -276,9 +278,16 @@ export async function save(store: ObjectStore, ctx: SaveContext, cmd: SaveComman
   if (!plan.append.length) {
     // A newer snapshot that changed nothing still moves the watermark, so an older one cannot land after it.
     if (snapshotAt === undefined || partial) return holding(unchanged);
-    return holding(await append(store, ctx, state, { kind: "confirm", fieldIds: plan.confirm, validFrom: snapshotAt }, true, cmd.streamId));
+    return holding(await append(store, ctx, state, { kind: "confirm", fieldIds: plan.confirm, validFrom: snapshotAt, ...(cmd.op === "update" && cmd.sent ? { sent: true as const } : {}) }, true, cmd.streamId));
   }
-  return holding(await append(store, ctx, state, { kind: "assert", status: plan.status, assertions: plan.append, ...(partial ? { partial: true as const } : {}) }, true, cmd.streamId));
+  const body = { kind: "assert" as const, status: plan.status, assertions: plan.append, ...(partial ? { partial: true as const } : {}) };
+  const echo = cmd.op === "update" && cmd.sent && changesNothing(ctx, state, body, current);
+  return holding(await append(store, ctx, state, echo ? { ...body, sent: true } : body, true, cmd.streamId));
+}
+
+function changesNothing(ctx: SaveContext, state: FoldState, body: EntryBody, before: Readonly<Record<string, unknown>>): boolean {
+  const { values: after } = project(ctx.def, fold(state, draftOf(ctx, state, body, state.streamId)));
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].every((f) => sameValue((before[f] ?? null) as FieldValue, (after[f] ?? null) as FieldValue));
 }
 
 /**
