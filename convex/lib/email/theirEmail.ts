@@ -51,6 +51,21 @@ export function theirEmailOf(raw: unknown, inbox: string): TheirEmail | null {
   };
 }
 
+/**
+ * The email a waiting reply is about, among those a mailbox gave for its Message-ID: anyone who was on an email knows that
+ * id and can send another under it, so it has to come from who wrote this one. `providerId` is what the mail service
+ * continues its thread by.
+ */
+export function writtenBy(raws: readonly unknown[], inbox: string, wrote: (address: string) => boolean): { mail: TheirEmail; providerId: string | null } | null {
+  for (const raw of raws) {
+    const mail = theirEmailOf(raw, inbox);
+    if (!mail || !wrote(mail.from.email.toLowerCase())) continue;
+    const { provider_id, id } = raw as { provider_id?: unknown; id?: unknown };
+    return { mail, providerId: [provider_id, id].find((x): x is string => typeof x === "string" && x !== "") ?? null };
+  }
+  return null;
+}
+
 /** The language it is in: null for one Canon can't name, and "short" where there are too few words to tell. */
 export const languageIn = (text: string): Known | null | "short" => languageOf(text) ?? (text.trim().length >= MODEL_MIN_CHARS ? null : "short");
 

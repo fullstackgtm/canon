@@ -37,7 +37,7 @@ export type UnipileMailboxEmail = {
   headers: { listUnsubscribe: string; listUnsubscribePost: "List-Unsubscribe=One-Click" } | null;
 };
 /** Unipile's refusals of `reply_to`: the earlier email can't be found or continued, and nothing was sent. */
-const THREAD_LOST = new Set(["errors/parent_mail_not_found", "errors/parent_mail_invalid_provider_id", "errors/invalid_reply_subject"]);
+const THREAD_LOST = new Set(["errors/parent_mail_not_found", "errors/parent_mail_invalid_provider_id", "errors/invalid_reply_subject", "errors/invalid_thread"]);
 
 /**
  * Post an email as a reply to `replyTo`, or as a new one when the mail service can't find that email or continue it.
@@ -48,7 +48,8 @@ export async function inThread<T>(replyTo: string | null, post: (replyTo: string
     try {
       return { out: await post(replyTo, ""), threaded: true };
     } catch (cause) {
-      if (!(cause instanceof UnipileError && cause.status === 422 && THREAD_LOST.has(cause.type ?? ""))) throw cause;
+      // A draft's refusals have no type for it: only a 404, which says that nothing was made.
+      if (!(cause instanceof UnipileError && (cause.status === 404 || (cause.status === 422 && THREAD_LOST.has(cause.type ?? ""))))) throw cause;
     }
   }
   return { out: await post(null, replyTo ? ":new" : ""), threaded: false };

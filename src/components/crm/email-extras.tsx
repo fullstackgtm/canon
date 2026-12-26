@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { useQuery } from "convex/react";
 import { FileText } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { DealEmails } from "../../../convex/dealEmails";
@@ -17,11 +16,11 @@ import type { Restored } from "./deal-email";
 import { sentOn } from "./unanswered";
 
 const DEAL_EMAILED = "canon:deal-emailed";
-/** Say that an email was written on a deal, for a role whose reads don't follow it by themselves. */
+/** Say that an email was written on a deal, or that one to a person was settled or not confirmed, for a role whose reads don't follow it by themselves. */
 export const announceDealEmail = (session: ViewerSession) => dispatchSaveEvent(session, new CustomEvent(DEAL_EMAILED));
 
-/** The emails sent on a deal and what came of them, for its timeline; nothing without a deal. */
-export function useDealEmails(dealId: string | undefined): DealEmails | undefined {
+/** Goes up each time an email's end changed on this page, for a read that doesn't follow it by itself. */
+function useEmailed(): number {
   const session = useViewerSession();
   const [sent, setSent] = useState(0);
   const read = useCallback((event: Event) => { if (isCurrentSave(session, event)) setSent((n) => n + 1); }, [session]);
@@ -29,6 +28,12 @@ export function useDealEmails(dealId: string | undefined): DealEmails | undefine
     window.addEventListener(DEAL_EMAILED, read);
     return () => window.removeEventListener(DEAL_EMAILED, read);
   }, [read]);
+  return sent;
+}
+
+/** The emails sent on a deal and what came of them, for its timeline; nothing without a deal. */
+export function useDealEmails(dealId: string | undefined): DealEmails | undefined {
+  const sent = useEmailed();
   return useScopedQuery(api.dealEmails.forDeal, api.dealEmails.forDealScoped, dealId ? { dealId } : "skip", sent) ?? undefined;
 }
 
@@ -80,8 +85,8 @@ export function SentEmails({ emails }: { emails: DealEmails }) {
 }
 
 /** Their mailbox never said whether these went: only the person can, and until then nothing more goes to that buyer from here. */
-export function UnconfirmedEmails({ dealId, onAgain }: { dealId: string; onAgain: (draft: Restored) => void }) {
-  const waiting = useQuery(api.dealEmails.unconfirmed, { dealId });
+export function UnconfirmedEmails({ on, onAgain }: { on: { dealId: string } | { contactId: string }; onAgain: (draft: Restored) => void }) {
+  const waiting = useScopedQuery(api.dealEmails.unconfirmed, api.dealEmails.unconfirmedScoped, on, useEmailed());
   const { busy, run, session } = useViewerTask();
   if (!waiting?.length) return null;
   return (

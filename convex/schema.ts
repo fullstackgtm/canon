@@ -6445,9 +6445,9 @@ export default defineSchema({
     at: v.number(),
     /** Who was in copy. */
     cc: v.optional(v.array(v.string())),
-    // An email written on a deal (convex/dealEmails.ts), kept until the send's end is known: then its person's
-    // `email` observation holds all of this.
-    onDeal: v.optional(v.object({ dealId: v.string(), files: v.array(v.id("emailFiles")), body: v.string() })),
+    // An email written on a deal, or one with files that is on none (convex/dealEmails.ts), kept until the send's end is
+    // known: then its person's `email` observation holds all of this.
+    onDeal: v.optional(v.object({ dealId: v.optional(v.string()), files: v.array(v.id("emailFiles")), body: v.string() })),
     // The email carried a calendar invitation, a change to one or its cancellation (convex/meetingInvitations.ts): the
     // meeting as it told it. The sent ones say what the buyer's calendar holds.
     invitation: v.optional(invitationV),
@@ -6456,16 +6456,18 @@ export default defineSchema({
     .index("by_accountId_and_at", ["accountId", "at"])
     .index("by_orgId_and_userId_and_messageId", ["orgId", "userId", "messageId"])
     .index("by_orgId_and_contactId", ["orgId", "contactId"])
+    .index("by_orgId_contactId_state", ["orgId", "contactId", "state"])
     .index("by_accountId_textKey_state", ["accountId", "textKey", "state"])
     .index("by_orgId_onDeal_dealId_state", ["orgId", "onDeal.dealId", "state"]),
 
-  // A PDF a member attached to an email on a deal (convex/dealEmails.ts). `dealId` is the deal's stream: only people who
-  // see that deal open the file. `usedAt` is when an email took it, which then names it (the `sent` observation's
+  // A PDF a member attached to an email (convex/dealEmails.ts). `dealId` is the stream of the deal it was written on: only
+  // people who see that deal open the file. One on no deal has `contactId`, who it is for: whoever sees them opens it. `usedAt` is when an email took it, which then names it (the `sent` observation's
   // `files`); one no email took is deleted a day after `at`, when it was attached or given back.
   emailFiles: defineTable({
     orgId: v.id("organizations"),
     userId: v.id("users"),
-    dealId: v.string(),
+    dealId: v.optional(v.string()),
+    contactId: v.optional(v.string()),
     storageId: v.id("_storage"),
     name: v.string(),
     bytes: v.number(),

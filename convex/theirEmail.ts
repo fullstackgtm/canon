@@ -16,7 +16,7 @@ import { ownerMessage } from "./lib/conversations/store";
 import { withDeadline } from "./lib/deadline";
 import { writerOf } from "./lib/email/colleagues";
 import { MailboxError } from "./lib/email/ownMailbox";
-import { answerTo, languageIn, PEOPLE_READ, theirEmailOf, type InCopy, type LeftOut, type TheirEmail } from "./lib/email/theirEmail";
+import { answerTo, languageIn, PEOPLE_READ, writtenBy, type InCopy, type LeftOut, type TheirEmail } from "./lib/email/theirEmail";
 import { mailTransport } from "./lib/email/transport";
 import { addressesOf } from "./lib/emailLog/mime";
 import { createUnipileClient } from "./lib/linkedin/unipile";
@@ -82,9 +82,8 @@ export const read = action({
         const mailbox = mailTransport(ctx, at.account.ref, () => (env ? createUnipileClient({ ...env, fetchImpl: twinFetch, requestTimeoutMs: FETCH_MS }) : null));
         if (!mailbox) throw new Error("No mail service here");
         const { ref } = at.account;
-        const mails = (await withDeadline(LOOK_MS, () => mailbox.emailsById(ref, at.messageId, at.from ?? undefined))).flatMap((raw) => theirEmailOf(raw, at.inbox) ?? []);
-        // Anyone who was on an email knows its id and can send another under it, so it has to come from who wrote this one.
-        found = mails.find((mail) => (at.from ? mail.from.email.toLowerCase() === at.from : theirs.has(mail.from.email.toLowerCase()))) ?? null;
+        const mails = await withDeadline(LOOK_MS, () => mailbox.emailsById(ref, at.messageId, at.from ?? undefined));
+        found = writtenBy(mails, at.inbox, (address) => (at.from ? address === at.from : theirs.has(address)))?.mail ?? null;
         if (!found) problem = `Canon can’t find this email in ${at.inbox}. It may have been deleted.`;
       } catch (cause) {
         // What a mail service answers may hold the email, so none of it is passed on.

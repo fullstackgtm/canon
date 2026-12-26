@@ -59,7 +59,7 @@ const READ_ACTIONS = new Set([
   "activityTargets:forRecord", "buyerReplies:forHome", "renewals:forHome", "lostBuyers:forHome", "enquiries:forHome", "buyerReplies:named", "unanswered:forHome", "unanswered:last", "failedEmails:instead", "suppressions:mayContact", "suppressions:forPerson", "callList:forHome", "followUps:forHome", "associations:related", "audienceActions:campaigns", "audienceActions:exportViewCsv",
   "audienceActions:preview", "audienceActions:previewDefinition", "automations:preview", "canonEntities:findScoped",
   "canonGate:entityReceiptsScoped", "canonGate:myBatchStatusScoped", "canonGate:reviewQueueScoped", "companyPeople:read",
-  "conversationsApi:list", "conversationsApi:thread", "dealCommittee:forCompany", "dealCommittee:forDeal", "dealEmails:forDealScoped", "dealEmails:openFile",
+  "conversationsApi:list", "conversationsApi:thread", "dealCommittee:forCompany", "dealCommittee:forDeal", "dealEmails:forDealScoped", "dealEmails:openFile", "dealEmails:unconfirmedScoped",
   "dealPlays:get", "dealPlays:list", "dealQuarter:outlook", "outreach:answers", "dealReview:list", "duplicates:list", "emailHistory:language", "emailHistory:lastNote", "meetingBrief:forMeeting", "githubRecipes:repositories", "hygiene:auditWorkspace",
   "icpTree:counts", "icpWinners:read", "icps:rankingGaps", "icps:stats", "linkedinCadences:segments",
   "marketSources:read", "calendarFeedActions:free", "meetingInvitations:look", "meetings:about", "meetings:forHome", "modules:pacing", "modules:previewInstall", "modules:readiness", "modules:records",

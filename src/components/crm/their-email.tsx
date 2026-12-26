@@ -7,6 +7,7 @@ import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { HomeReply } from "../../../convex/buyerReplies";
 import { CC_MAX } from "../../../convex/lib/email/deal";
+import { answerSubject } from "../../../convex/lib/email/replies";
 import type { InCopy, LeftOut } from "../../../convex/lib/email/theirEmail";
 import type { ReadEmail } from "../../../convex/theirEmail";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
@@ -85,48 +86,61 @@ const WHY: Record<LeftOut["why"], string> = {
 };
 const called = ({ name, address }: InCopy) => (name === address ? address : `${name} (${address})`);
 
+/** Whether an answer from this mailbox under this subject goes on in the thread of their email, as the server decides it (convex/emailAccounts.ts parentOf). */
+export const answersInThread = (reply: HomeReply, sender: { address: string } | undefined, subject: string) =>
+  sender?.address === reply.inbox && [reply.subject, answerSubject(reply.subject)].includes(subject.trim());
+
+/** Under their email: which thread the answer goes out in. */
+export function AnswerThread({ reply, joins, found }: { reply: HomeReply; joins: boolean; /** Canon has their email open from the mailbox. */ found: boolean }) {
+  return <p className="break-words text-xs text-muted-foreground" data-testid="answer-thread">
+    {!joins ? `Your answer goes out as a new email, not in their thread. The same thread needs ${reply.inbox} and their subject.`
+      : found ? "Your answer goes out in the same email thread." : "If your mailbox can’t find their email when you send, your answer goes out as a new email."}
+  </p>;
+}
+
 /**
  * The reply the message box answers: its text beside the box (`email`), the draft's words (`shown`), and who the answer
- * goes to besides them (`cc`, with `copy` to see and change it). `held` says why it can't go yet.
+ * goes to besides them (`cc`, with `copy` to see and change it). An answer written `again` goes to whom it went to before,
+ * so nobody else on their email is in copy until the person says so. `held` says why it can't go yet.
  */
-export function useTheirEmail(reply: HomeReply | undefined, name: string): { email: ReactNode; copy: ReactNode; cc: string[]; opening: boolean; held: string | null; shown: { text: string; language: string | null } | null } {
+export function useTheirEmail(reply: HomeReply | undefined, name: string, again = false): { email: ReactNode; copy: ReactNode; cc: string[]; opening: boolean; /** Their email is there, in the mailbox. */ found: boolean; held: string | null; shown: { text: string; language: string | null } | null } {
   const { mine } = useViewerSnapshot();
   const id = mine.preview ? undefined : reply?.ids[0];
-  const [read, again] = useRead(id);
+  const [read, reopen] = useRead(id);
   const [wholeOf, setWholeOf] = useState<NoticeId | null>(null);
-  /** Who the person took out of this answer, or everyone, which needs no waiting for who there was. */
-  const [chosen, setOut] = useState<{ id: NoticeId; out: readonly string[] | "all" } | null>(null);
-  if (!reply || !id) return { email: null, copy: null, cc: [], opening: false, held: null, shown: null };
+  /** Who the person took out of this answer, or everyone, which needs no waiting for who there was. `unasked`: written again, and nobody of them was put in copy anew. */
+  const [chosen, setOut] = useState<{ id: NoticeId; out: readonly string[] | "all" | "unasked" } | null>(null);
+  if (!reply || !id) return { email: null, copy: null, cc: [], opening: false, found: false, held: null, shown: null };
 
-  const out = chosen?.id === id ? chosen.out : [];
+  const out = chosen?.id === id ? chosen.out : again ? "unasked" : [];
   // Without the email, whom Canon saw in copy when it came in.
   const seen = reply.colleagues.flatMap((c) => (c.how !== "named" && c.address ? [{ address: c.address, name: c.name, barred: c.barred }] : []));
   const open = seen.filter((c) => !c.barred);
   const { cc: on, left, more }: NonNullable<ReadEmail["answer"]> = !read ? { cc: [], left: [], more: 0 } : read.answer
     ?? { cc: open.slice(0, CC_MAX), left: [...seen.filter((c) => c.barred).map((c) => ({ ...c, why: "barred" as const })), ...open.slice(CC_MAX).map((c) => ({ ...c, why: "full" as const }))], more: 0 };
   // Their own other address stays in an answer to them alone: it may be the one they wrote from.
-  const cc = on.filter((p) => (out === "all" ? p.own : !out.includes(p.address))).map((p) => p.address);
+  const cc = on.filter((p) => (out === "unasked" ? false : out === "all" ? p.own : !out.includes(p.address))).map((p) => p.address);
   const others = cc.some((a) => !on.find((p) => p.address === a)?.own);
   const unseen = read !== null && !read.answer;
   const whole = wholeOf === id;
-  const waits = !read && out !== "all";
+  const waits = !read && Array.isArray(out);
   const first = firstName(name);
   return {
-    email: <div className="space-y-2 py-1"><Letter read={read} again={again} whole={whole} setWhole={(on) => setWholeOf(on ? id : null)} /><Others key={id} ids={reply.ids.slice(1)} /></div>,
+    email: <div className="space-y-2 py-1"><Letter read={read} again={reopen} whole={whole} setWhole={(on) => setWholeOf(on ? id : null)} /><Others key={id} ids={reply.ids.slice(1)} /></div>,
     copy: !waits && !unseen && !on.length && !left.length ? null : <>
       <span className="self-start pt-0.5 text-muted-foreground">Cc</span>
       <div className="min-w-0 space-y-1" data-testid="their-email-copy">
-        <CopyList cc={cc} nameOf={(address) => on.find((p) => p.address === address)?.name} onOut={(address) => setOut({ id, out: [...(out === "all" ? on.filter((p) => !p.own).map((p) => p.address) : out), address] })} />
+        <CopyList cc={cc} nameOf={(address) => on.find((p) => p.address === address)?.name} onOut={(address) => setOut({ id, out: [...on.filter((p) => !cc.includes(p.address)).map((p) => p.address), address] })} />
         <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-          {waits ? <span>Finding out who else was on their email…</span> : !others && <span>Only {first} gets this.</span>}
+          {waits ? <span>Finding out who else was on their email…</span> : !others && out !== "unasked" && <span>Only {first} gets this.</span>}
           {(waits || others) && <button type="button" className={link} onClick={() => setOut({ id, out: "all" })}>Answer only {first}</button>}
-          {!waits && cc.length < on.length && <button type="button" className={link} onClick={() => setOut(null)}>Put everyone back</button>}
+          {!waits && cc.length < on.length && <button type="button" className={link} onClick={() => setOut({ id, out: [] })}>{out === "unasked" ? "Copy everyone on their email" : "Put everyone back"}</button>}
         </p>
         {unseen && <p className="text-xs text-muted-foreground">Canon can’t see who was on this email, so there may have been others.</p>}
         {left.length > 0 && <p className="break-words text-xs text-muted-foreground">Left out: {left.map((p) => `${called(p)}, ${WHY[p.why]}`).join("; ")}{more > 0 && `; and ${more} more`}.</p>}
       </div>
     </>,
-    cc, opening: !read,
+    cc, opening: !read, found: Boolean(read?.email && !read.problem),
     held: waits ? "Canon is finding out who else was on their email." : null,
     shown: read?.email?.text.trim() ? { text: textShown(read.email, whole), language: read.email.language } : null,
   };

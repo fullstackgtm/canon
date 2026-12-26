@@ -443,7 +443,7 @@ export function DealFollowUp({ dealId, companyId, sections, page, context, stage
           before: writes && <button type="button" aria-expanded={Boolean(email?.open)} className={cn(btn, email?.open && "bg-muted")} data-testid="deal-email-open"
             onClick={() => setEmail((was) => (was ? { ...was, open: !was.open } : { open: true, n: 0 }))}><Mail className="h-3 w-3" /> Email</button> }} />
       {writes && <OfferedTimes to={{ dealId }} />}
-      {writes && <UnconfirmedEmails dealId={dealId} onAgain={(restored) => setEmail((was) => ({ open: true, n: (was?.n ?? 0) + 1, restored }))} />}
+      {writes && <UnconfirmedEmails on={{ dealId }} onAgain={(restored) => setEmail((was) => ({ open: true, n: (was?.n ?? 0) + 1, restored }))} />}
       {writes && email && <div ref={box} className="scroll-mt-20" hidden={!email.open}><DealEmail key={email.n} dealId={dealId} companyId={companyId} stages={stages} restored={email.restored} asked={email.asked} onWriting={onWriting} onClose={() => setEmail(null)} /></div>}
       {emails && <SentEmails emails={emails} />}
     </div>

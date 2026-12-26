@@ -12,7 +12,7 @@ const READS = [
   api.audienceActions.preview, api.audienceActions.previewDefinition, api.canonEntities.findScoped,
   api.calendarFeedActions.free, api.canonGate.entityReceiptsScoped, api.canonGate.myBatchStatusScoped, api.canonGate.reviewQueueScoped,
   api.companyPeople.read, api.companySystems.cachedForAccount, api.companyWebFacts.cachedForAccount,
-  api.conversationView.forRecord, api.dataHealth.read, api.dealCommittee.forCompany, api.dealCommittee.forDeal, api.dealEmails.forDealScoped, api.dealEmails.openFile, api.dealPlays.get,
+  api.conversationView.forRecord, api.dataHealth.read, api.dealCommittee.forCompany, api.dealCommittee.forDeal, api.dealEmails.forDealScoped, api.dealEmails.openFile, api.dealEmails.unconfirmedScoped, api.dealPlays.get,
   api.dealPlays.list, api.dealQuarter.outlook, api.deals.forCompanyScoped, api.deals.overview, api.deals.search, api.duplicates.list, api.icps.sizes, api.icpTree.counts,
   api.emailHistory.language, api.emailHistory.lastNote, api.employmentChecks.forPerson, api.employmentChecks.suggestions,
   api.icpWinners.read, api.linkedinWarmPaths.forContact, api.meetingBrief.forMeeting, api.meetingInvitations.look, api.marketSize.facets, api.marketSources.read,

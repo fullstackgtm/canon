@@ -25,7 +25,10 @@ import { bodyHtml, composeProblem } from "./lib/email/compose";
 import { readCc } from "./lib/email/deal";
 import { EMAIL_NOTIFY_PATH, EMAIL_STATE_TTL_MS, signEmailState, verifyEmailState } from "./lib/email/state";
 import { isOwnMailbox, MailboxError } from "./lib/email/ownMailbox";
-import { mailTransport } from "./lib/email/transport";
+import { withDeadline } from "./lib/deadline";
+import { writtenBy } from "./lib/email/theirEmail";
+import { mailTransport, type MailTransport } from "./lib/email/transport";
+import { answering, type Answers } from "./emailAccounts";
 import { intakeMailOf, sentMailOf, webhookEventOf } from "./lib/conversations/email";
 import { emailReplyOf, mailHeadersOf, receivedArgs, threadHeaders } from "./lib/linkedin/inbound";
 import { createUnipileClient, inThread, mailRefused, UnipileError, type UnipileClient } from "./lib/linkedin/unipile";
@@ -128,15 +131,35 @@ const deal = v.optional(v.object({ id: v.string(), cc: v.optional(v.array(v.stri
 
 /** The times the email offers, as its lines have them (lib/calendar/offers.ts). They are kept, so the one agreed is planned without typing it again. */
 const offer = v.optional(offerV);
-/** Who is in copy on an email that isn't written on a deal: the others on the email it answers. */
-const cc = v.optional(v.array(v.string()));
+/** Who is in copy on an email that isn't written on a deal, the others on the email it answers, and the caller's files on it. */
+const cc = v.optional(v.array(v.string())), files = v.optional(v.array(v.id("emailFiles")));
 
 /** Who is in copy, and what the server holds of the deal an email is written on, or a refusal. `to` is never also in copy. */
-function onDealOf(args: { deal?: Infer<typeof deal>; cc?: string[]; body: string }, to: string) {
+function onDealOf(args: { deal?: Infer<typeof deal>; cc?: string[]; files?: Id<"emailFiles">[]; body: string }, to: string) {
   const { cc, problem } = readCc((args.deal ? args.deal.cc : args.cc) ?? [], to);
   if (problem !== undefined) throw new ConvexError(problem);
-  return { cc, ...(args.deal ? { onDeal: { dealId: args.deal.id, cc, files: [...new Set(args.deal.files ?? [])], body: args.body } } : {}) };
+  const files = [...new Set((args.deal ? args.deal.files : args.files) ?? [])];
+  return { cc, ...(args.deal || files.length ? { onDeal: { ...(args.deal ? { dealId: args.deal.id } : {}), cc, files, body: args.body } } : {}) };
 }
+
+/** Someone waits on the send. */
+const PARENT_MS = 12_000;
+/**
+ * The mail service's id of the buyer's email this one answers, from the caller's own mailbox now: an id kept from when it
+ * came could be gone or another's. Null when it isn't there or can't be read, so the answer goes as a new email.
+ */
+async function parentIn(client: Pick<MailTransport, "emailsById">, account: { unipileAccountId: string; address: string; replyTo: string | null; answers: Answers | null }, theirs: () => Promise<string[]>): Promise<string | null> {
+  const { answers } = account;
+  if (account.replyTo || !answers) return account.replyTo;
+  const from = answers.from?.toLowerCase();
+  return withDeadline(PARENT_MS, async () => {
+    const [mails, wrote] = await Promise.all([client.emailsById(account.unipileAccountId, answers.messageId, from), from ? [from] : theirs()]);
+    return writtenBy(mails, account.address, (address) => wrote.includes(address))?.providerId ?? null;
+  }).catch(() => null);
+}
+/** Every address of theirs, for a notice that doesn't say which one they wrote from. */
+const addressesOf = (ctx: ActionCtx, caller: Awaited<ReturnType<typeof requireCaller>>, contactId: string) => async () =>
+  [...(await rowsById(callerClient(ctx, caller), caller.orgId, "contact", [contactId])).values()].flatMap(addressesOn);
 
 /** The stored files, as an email carries them. */
 const load = (ctx: ActionCtx, files: ReadonlyArray<{ storageId: Id<"_storage">; name: string }>) => Promise.all(files.map(async ({ storageId, name }) => {
@@ -151,15 +174,15 @@ const load = (ctx: ActionCtx, files: ReadonlyArray<{ storageId: Id<"_storage">; 
  */
 export async function deliver(ctx: ActionCtx, caller: Awaited<ReturnType<typeof requireCaller>>, mail: {
   accountId: Id<"emailAccounts">; contactId: string; name: string | null; to: string; subject: string; body: string;
-  after?: Id<"emailSends">; deal?: Infer<typeof deal>; cc?: string[]; offer?: OfferArgs;
+  after?: Id<"emailSends">; reply?: Infer<typeof answering>; deal?: Infer<typeof deal>; cc?: string[]; files?: Id<"emailFiles">[]; offer?: OfferArgs;
   /** The meeting it tells of, and its calendar message as the mailbox that sends it writes it. */
   invitation?: { version: number; of: Invitation; calendar: (organizer: string) => string };
 }): Promise<{ ok: true; threaded: boolean }> {
   const { to, subject, invitation } = mail;
   const body = mail.body.replace(/\r\n?/g, "\n").trim();
-  const { cc, onDeal } = onDealOf({ deal: mail.deal, cc: mail.cc, body }, to);
+  const { cc, onDeal } = onDealOf({ deal: mail.deal, cc: mail.cc, files: mail.files, body }, to);
   const offered = mail.offer ? { offer: mail.offer } : {};
-  const { sendId, account, replyTo, files } = await ctx.runMutation(internal.emailAccounts.claimSend, {
+  const { sendId, account, replyTo, answers, files } = await ctx.runMutation(internal.emailAccounts.claimSend, {
     userId: caller.userId as Id<"users">,
     orgId: caller.orgId as Id<"organizations">,
     accountId: mail.accountId,
@@ -168,6 +191,7 @@ export async function deliver(ctx: ActionCtx, caller: Awaited<ReturnType<typeof 
     subject,
     body,
     after: mail.after,
+    reply: mail.reply,
     cc,
     ...(onDeal ? { onDeal, access: caller.access } : {}),
     ...(invitation ? { invitation: invitation.of, meetingVersion: invitation.version } : {}),
@@ -183,13 +207,14 @@ export async function deliver(ctx: ActionCtx, caller: Awaited<ReturnType<typeof 
       // The seeded stand-in: a local stack records the send and nothing leaves Canon.
       if (!isLocalStack()) throw new ConvexError("A stand-in account can't send from a deployed site.");
       providerId = `local-${sendId}`;
-      threaded = replyTo !== null;
+      threaded = Boolean(replyTo ?? answers);
     } else {
       // A person's own mailbox is theirs to send from wherever Canon runs; a self-hosted install is often on localhost.
       if (!isOwnMailbox(account.unipileAccountId) && isLocalStack() && !twinsE2eMode()) throw new ConvexError("Local stacks never send real email.");
       const client = mailTransport(ctx, account.unipileAccountId, () => clientOrThrow().client);
+      const parent = await parentIn(client, { ...account, replyTo, answers }, addressesOf(ctx, caller, mail.contactId));
       posted = true;
-      ({ out: { providerId }, threaded } = await inThread(replyTo, (replyTo, attempt) => client.sendEmail(account.unipileAccountId, {
+      ({ out: { providerId }, threaded } = await inThread(parent, (replyTo, attempt) => client.sendEmail(account.unipileAccountId, {
         to: { address: to, ...(mail.name ? { name: mail.name } : {}) },
         subject,
         html: bodyHtml(body),
@@ -216,7 +241,7 @@ export async function deliver(ctx: ActionCtx, caller: Awaited<ReturnType<typeof 
  * from Canon, not taken from the client. `threaded` says whether it went out in the thread of the email it follows.
  */
 export const sendToContact = action({
-  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string(), after, deal, cc, offer },
+  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string(), after, reply: answering, deal, cc, files, offer },
   handler: async (ctx, args): Promise<{ ok: true; threaded: boolean }> => {
     const caller = await requireCaller(ctx);
     const contact = await callerClient(ctx, caller).getContact(caller.orgId, args.contactId);
@@ -231,11 +256,11 @@ export const sendToContact = action({
 
 /**
  * Save one email to the contact as a draft in the user's linked Gmail, to finish and send from Gmail. Nothing is
- * sent and nothing goes on the timeline until they send it there (`sent` below).
+ * sent and nothing goes on the timeline until they send it there (`sent` below). `threaded` as in sendToContact.
  */
 export const draftToContact = action({
-  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string(), after, deal, cc, offer },
-  handler: async (ctx, args): Promise<{ ok: true; address: string }> => {
+  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string(), after, reply: answering, deal, cc, files, offer },
+  handler: async (ctx, args): Promise<{ ok: true; address: string; threaded: boolean }> => {
     const caller = await requireCaller(ctx);
     const contact = await callerClient(ctx, caller).getContact(caller.orgId, args.contactId);
     if (!contact) throw new ConvexError("Contact not found");
@@ -245,7 +270,7 @@ export const draftToContact = action({
     if (problem || !to) throw new ConvexError(problem ?? "This contact has no email address.");
     const { cc, onDeal } = onDealOf(args, to);
     const account = await ctx.runQuery(internal.emailAccounts.draftAccount, {
-      userId: caller.userId as Id<"users">, orgId: caller.orgId as Id<"organizations">, accountId: args.accountId, contactId: args.contactId, to, subject, after: args.after, cc,
+      userId: caller.userId as Id<"users">, orgId: caller.orgId as Id<"organizations">, accountId: args.accountId, contactId: args.contactId, to, subject, after: args.after, reply: args.reply, cc,
       ...(onDeal ? { onDeal, access: caller.access } : {}),
     });
     const { offer } = args;
@@ -254,25 +279,26 @@ export const draftToContact = action({
       // The seeded stand-in: a local stack pretends the draft was saved and nothing leaves Canon.
       if (!isLocalStack()) throw new ConvexError("A stand-in account can't save drafts from a deployed site.");
       await kept();
-      return { ok: true, address: account.address };
+      return { ok: true, address: account.address, threaded: Boolean(account.replyTo ?? account.answers) };
     }
     if (!isOwnMailbox(account.unipileAccountId) && isLocalStack() && !twinsE2eMode()) throw new ConvexError("Local stacks never write to a real mailbox.");
+    let threaded = false;
     try {
       const client = mailTransport(ctx, account.unipileAccountId, () => clientOrThrow().client);
       const files = await load(ctx, account.files);
-      await inThread(account.replyTo, (replyTo) => client.createDraft(account.unipileAccountId, {
+      ({ threaded } = await inThread(await parentIn(client, account, addressesOf(ctx, caller, args.contactId)), (replyTo) => client.createDraft(account.unipileAccountId, {
         to: { address: to, ...(contact.fullName ? { name: contact.fullName } : {}) },
         subject,
         html: bodyHtml(args.body.replace(/\r\n?/g, "\n").trim()),
         replyTo,
         cc,
         files,
-      }));
+      })));
     } catch (cause) {
       throw new ConvexError(cause instanceof ConvexError ? String(cause.data) : sendError(cause));
     }
     await kept();
-    return { ok: true, address: account.address };
+    return { ok: true, address: account.address, threaded };
   },
 });
 
