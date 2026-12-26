@@ -39,7 +39,7 @@ import { FailedAddressBox, TypeAddress, useFailedAddress, useSaveAddress } from 
 import { FindContactInfo } from "./find-contact-info";
 import { LastNote } from "./last-note";
 import { LinkMailbox, mailProgram, useMailboxReturn } from "./link-mailbox";
-import { NotLinked } from "./link-microsoft";
+import { NotLinked } from "./link-sign-in";
 import { useOfferTimes } from "./offer-times";
 import { answersInThread, AnswerThread, useTheirEmail } from "./their-email";
 import { notRead, sentOn } from "./unanswered";

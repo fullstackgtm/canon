@@ -1,7 +1,7 @@
 /**
  * Mailboxes users link, and the emails they send from them (docs/gmail-sending.md):
  * Gmail and Outlook through Unipile's hosted login, or on a self-hosted install
- * their own, with an app password or by signing in with Microsoft (convex/ownMailbox.ts). A user may link several;
+ * their own, with an app password or by signing in with Google or Microsoft (convex/ownMailbox.ts). A user may link several;
  * only the owner sends from an account. The calls are in convex/emailActions.ts.
  */
 import { invitationV } from "./lib/calendar/invitations";
@@ -20,7 +20,7 @@ import { writerOf } from "./lib/email/colleagues";
 import { DAILY_SEND_CAP, SIGNATURE_MAX } from "./lib/email/compose";
 import { currentContact } from "./dealCommittee";
 import { dealPart, giveBackFiles, openToPerson, readFiles, takeFiles, writableDeal } from "./lib/email/dealMail";
-import { fixFor, isOwnMailbox, type AdminFix } from "./lib/email/ownMailbox";
+import { fixFor, isOwnMailbox, signedInWith, type AdminFix } from "./lib/email/ownMailbox";
 import { answerSubject } from "./lib/email/replies";
 import { readMailboxDailyCapacity } from "./lib/outbound/mailboxCapacity";
 import { sha256Hex } from "./lib/webCrypto";
@@ -54,6 +54,11 @@ async function ownAccounts(ctx: QueryCtx, userId: Id<"users">, orgId: Id<"organi
   return rows.filter((r) => r.orgId === orgId);
 }
 
+async function signInOf(ctx: QueryCtx, accountId: Id<"emailAccounts">) {
+  const credentials = await ctx.db.query("mailboxCredentials").withIndex("by_accountId", (q) => q.eq("accountId", accountId)).unique();
+  return credentials && signedInWith(credentials);
+}
+
 /** The caller's linked Gmail and Outlook accounts in this org. Never the Unipile id. */
 export const mine = query({
   args: {},
@@ -68,6 +73,8 @@ export const mine = query({
       provider: r.provider,
       // Linked directly and not through Unipile, whichever way a new mailbox is linked now.
       own: isOwnMailbox(r.unipileAccountId),
+      // Who the owner signed in to it with, on their own install; null for one linked with an app password or through Unipile.
+      signIn: isOwnMailbox(r.unipileAccountId) ? await signInOf(ctx, r._id) : null,
       displayName: r.displayName ?? null,
       signature: r.signature ?? null,
       status: r.status,

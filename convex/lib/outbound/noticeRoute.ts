@@ -1,6 +1,6 @@
 /**
  * How Canon emails a member their own notices (docs/modules.md, "Outbound"): from its transactional sender where one is
- * set up, else, on a self-hosted install, through the mailbox they linked themselves (an app password, or Microsoft's sign-in), to that
+ * set up, else, on a self-hosted install, through the mailbox they linked themselves (an app password, or a sign-in with Google or Microsoft), to that
  * mailbox's own address. Never through a teammate's.
  */
 import type { Doc, Id } from "../../_generated/dataModel";

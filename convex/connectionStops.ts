@@ -19,7 +19,7 @@ import { accessFor, orgRolesOf, workspaceMembers } from "./permissions";
 type Stop = Doc<"connectionStops">;
 const PAGE = { mailbox: "gmail", calendar: "calendar", chatgpt: "chatgpt", hubspot: "hubspot", salesforce: "salesforce" } as const;
 
-/** Everyone who can connect a CRM, or set up the workspace's app at Microsoft, with the workspace's own roles read. */
+/** Everyone who can connect a CRM, or set up the workspace's app at Google or Microsoft, with the workspace's own roles read. */
 export async function integrationManagers(ctx: QueryCtx, orgId: Id<"organizations">) {
   const own = new Map((await orgRolesOf(ctx, orgId)).map((r) => [r.key as string, r.capabilities]));
   return (await workspaceMembers(ctx, orgId)).filter((u) => can({ ...u, capabilities: own.get(u.role) }, "integrations.manage"));

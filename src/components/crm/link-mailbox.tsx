@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useQuery } from "convex/react";
 import { Loader2, Mail } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
-import { MAIL_PRESETS, serversFor } from "../../../convex/lib/email/ownMailbox";
+import { isGoogleWorkspace, MAIL_PRESETS, serversFor, type SignInProvider } from "../../../convex/lib/email/ownMailbox";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useNoticeEmail } from "@/components/shell/email-switch";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { viewerToast } from "@/lib/viewer-toast";
-import { LinkMicrosoft } from "./link-microsoft";
+import { LinkSignIn } from "./link-sign-in";
 
 export type MailboxProvider = "google" | "microsoft";
 
@@ -29,7 +29,7 @@ export function useLinkMailbox(contactId?: string, dealId?: string) {
   return { busy, link };
 }
 
-/** A sign-in returns to the page it started from with `?gmail=connected` or `failed` (emailActions.startConnect); Microsoft's on a person's own install with `why` as well (microsoftMailboxActions.finishLink). */
+/** A sign-in returns to the page it started from with `?gmail=connected` or `failed` (emailActions.startConnect); one on a person's own install with `why` as well (mailboxSignInActions.finishLink). */
 const returnedFromLink = () => new URLSearchParams(window.location.search).get("gmail");
 
 /** Whether a sign-in just came back to this page, whoever reads its answer. */
@@ -51,19 +51,21 @@ export function useMailboxReturn(): { returned: string | null; why: string | nul
   return { returned, why };
 }
 
-/** How to link a mailbox here: the hosted Google and Microsoft sign-ins, or on the person's own install Microsoft's, or an app password. */
-export function LinkMailbox({ contactId, dealId, disabled, again, onLinked }: { contactId?: string; dealId?: string; disabled?: boolean; /** The mailbox of their own to link again, the way it was. */ again?: { address: string; provider: MailboxProvider | "imap" }; /** After an app password was accepted. */ onLinked?: () => void }) {
+/** How to link a mailbox here: the hosted Google and Microsoft sign-ins, or on the person's own install its own, or an app password. */
+export function LinkMailbox({ contactId, dealId, disabled, again, onLinked }: { contactId?: string; dealId?: string; disabled?: boolean; /** The mailbox of their own to link again, the way it was. */ again?: { address: string; provider: MailboxProvider | "imap"; signIn: SignInProvider | null }; /** After an app password was accepted. */ onLinked?: () => void }) {
   const link = useQuery(api.emailAccounts.mine)?.link;
   if (!link) return null;
   // A mailbox linked directly is linked again that way, also after the install added Unipile.
-  if (again) return again.provider === "microsoft" ? <LinkMicrosoft contactId={contactId} dealId={dealId} address={again.address} /> : <LinkOwnMailbox key={again.address} address={again.address} onLinked={onLinked} />;
+  if (again?.signIn) return <LinkSignIn provider={again.signIn} contactId={contactId} dealId={dealId} address={again.address} />;
+  if (again) return <LinkOwnMailbox key={again.address} again={again} contactId={contactId} dealId={dealId} onLinked={onLinked} />;
   if (link === "hosted") return <LinkMailboxButtons contactId={contactId} dealId={dealId} disabled={disabled} />;
   return (
     <div className="space-y-6">
-      <LinkMicrosoft contactId={contactId} dealId={dealId} />
-      <section aria-label="Gmail and others" className="space-y-3">
-        <h3 className="text-sm font-medium text-foreground">Gmail and others</h3>
-        <LinkOwnMailbox onLinked={onLinked} />
+      <LinkSignIn provider="google" contactId={contactId} dealId={dealId} />
+      <LinkSignIn provider="microsoft" contactId={contactId} dealId={dealId} />
+      <section aria-label="With an app password" className="space-y-3">
+        <h3 className="text-sm font-medium text-foreground">With an app password: Gmail and others</h3>
+        <LinkOwnMailbox contactId={contactId} dealId={dealId} onLinked={onLinked} />
       </section>
     </div>
   );
@@ -71,15 +73,18 @@ export function LinkMailbox({ contactId, dealId, disabled, again, onLinked }: { 
 
 const OWN_WORKS = MAIL_PRESETS.map((p) => p.name).join(", ");
 
+/** The app password form is tall, so what to do instead, under it, is brought into view once. */
+const intoView = (at: HTMLElement | null) => at?.scrollIntoView({ block: "nearest" });
+
 /** Link the person's own mailbox with an app password (convex/ownMailboxActions.ts link). What went wrong shows beside its field. */
-function LinkOwnMailbox({ address: again, onLinked }: { address?: string; onLinked?: () => void }) {
+function LinkOwnMailbox({ again, contactId, dealId, onLinked }: { again?: { address: string; provider: MailboxProvider | "imap" }; contactId?: string; dealId?: string; onLinked?: () => void }) {
   const { busy, run, session } = useViewerTask();
-  const [address, setAddress] = useState(again ?? "");
+  const [address, setAddress] = useState(again?.address ?? "");
   const [password, setPassword] = useState("");
   const [servers, setServers] = useState(false);
   const [imapHost, setImapHost] = useState("");
   const [smtpHost, setSmtpHost] = useState("");
-  const [wrong, setWrong] = useState<{ field: "address" | "password" | "servers"; message: string } | null>(null);
+  const [wrong, setWrong] = useState<{ field: "address" | "password" | "servers"; message: string; /** The address it was, where signing in needs no app password and no mail port. */ signIn?: string } | null>(null);
   const reminders = useNoticeEmail()?.through === null;
   const found = serversFor(address.trim(), []);
   const error = (field: "address" | "password" | "servers") => wrong?.field === field && <p id={`own-mailbox-${field}-error`} role="alert" className="text-sm text-destructive">{wrong.message}</p>;
@@ -94,53 +99,60 @@ function LinkOwnMailbox({ address: again, onLinked }: { address?: string; onLink
         void viewerToast(session).success(`${address.trim()} linked. Canon sent it a test email.`);
         return;
       }
-      setWrong(result);
+      setWrong({ field: result.field, message: result.message, ...(result.signIn ? { signIn: address.trim().toLowerCase() } : {}) });
       if (result.field === "servers") setServers(true);
     });
   }
 
+  // Google's sign-in needs neither an app password nor a mail port, which is what stops these mailboxes.
+  const instead = (address: string) => <LinkSignIn provider="google" title="Sign in with Google instead" address={address} contactId={contactId} dealId={dealId} />;
+  const first = again?.provider === "google" && isGoogleWorkspace(again.address);
   return (
-    <form className="max-w-md space-y-3 text-foreground" data-testid="link-own-mailbox" onSubmit={(e) => { e.preventDefault(); submit(); }}>
-      <p className="text-sm text-muted-foreground">
-        Works with {OWN_WORKS}, and other mailboxes that offer IMAP and SMTP.
-      </p>
-      <div className="space-y-1.5">
-        <Label htmlFor="own-mailbox-address">Email address</Label>
-        <Input id="own-mailbox-address" type="email" autoComplete="email" required value={address} onChange={(e) => setAddress(e.target.value)} {...described("address")} />
-        {error("address")}
-      </div>
-      <div className="space-y-1.5">
-        <Label htmlFor="own-mailbox-password">App password</Label>
-        <Input id="own-mailbox-password" type="password" autoComplete="off" required value={password} onChange={(e) => setPassword(e.target.value)} {...described("password")} />
-        {error("password")}
-        <p className="text-xs text-muted-foreground">
-          {found.kind === "microsoft" ? "Microsoft takes no app password here. Use sign-in with Microsoft above." : found.kind === "preset" ? found.preset.how : "A password your email provider makes for one program. It isn't the one you sign in with."}
+    <div className="space-y-6">
+      {first && instead(again.address)}
+      <form className="max-w-md space-y-3 text-foreground" data-testid="link-own-mailbox" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+        <p className="text-sm text-muted-foreground">
+          Works with {OWN_WORKS}, and other mailboxes that offer IMAP and SMTP.
         </p>
-      </div>
-      {servers ? (
         <div className="space-y-1.5">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="own-mailbox-imap">Incoming server (IMAP)</Label>
-              <Input id="own-mailbox-imap" placeholder="imap.example.com" value={imapHost} onChange={(e) => setImapHost(e.target.value)} {...described("servers")} />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="own-mailbox-smtp">Outgoing server (SMTP)</Label>
-              <Input id="own-mailbox-smtp" placeholder="smtp.example.com" value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} {...described("servers")} />
-            </div>
-          </div>
-          {error("servers")}
+          <Label htmlFor="own-mailbox-address">Email address</Label>
+          <Input id="own-mailbox-address" type="email" autoComplete="email" required value={address} onChange={(e) => setAddress(e.target.value)} {...described("address")} />
+          {error("address")}
         </div>
-      ) : (
-        <button type="button" className="text-sm underline underline-offset-2" onClick={() => setServers(true)}>Enter the mail servers myself</button>
-      )}
-      <p className="text-xs text-muted-foreground">
-        Canon signs in and sends you one test email before it links the mailbox. It keeps the password encrypted on this install, reads new mail in your inbox to tell you who answered, {reminders && <>sends you your own reminders from it, such as tasks due that day, which you can turn off in My work, </>}and forgets the password when you unlink.
-      </p>
-      <Button type="submit" size="sm" disabled={busy}>
-        {busy ? <Loader2 className="animate-spin" /> : <Mail />} {busy ? "Testing the mailbox…" : "Test and link"}
-      </Button>
-    </form>
+        <div className="space-y-1.5">
+          <Label htmlFor="own-mailbox-password">App password</Label>
+          <Input id="own-mailbox-password" type="password" autoComplete="off" required value={password} onChange={(e) => setPassword(e.target.value)} {...described("password")} />
+          {error("password")}
+          <p className="text-xs text-muted-foreground">
+            {found.kind === "microsoft" ? "Microsoft takes no app password here. Use sign-in with Microsoft above." : found.kind === "preset" ? found.preset.how : "A password your email provider makes for one program. It isn't the one you sign in with."}
+          </p>
+        </div>
+        {servers ? (
+          <div className="space-y-1.5">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="own-mailbox-imap">Incoming server (IMAP)</Label>
+                <Input id="own-mailbox-imap" placeholder="imap.example.com" value={imapHost} onChange={(e) => setImapHost(e.target.value)} {...described("servers")} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="own-mailbox-smtp">Outgoing server (SMTP)</Label>
+                <Input id="own-mailbox-smtp" placeholder="smtp.example.com" value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} {...described("servers")} />
+              </div>
+            </div>
+            {error("servers")}
+          </div>
+        ) : (
+          <button type="button" className="text-sm underline underline-offset-2" onClick={() => setServers(true)}>Enter the mail servers myself</button>
+        )}
+        <p className="text-xs text-muted-foreground">
+          Canon signs in and sends you one test email before it links the mailbox. It keeps the password encrypted on this install, reads new mail in your inbox to tell you who answered, {reminders && <>sends you your own reminders from it, such as tasks due that day, which you can turn off in My work, </>}and forgets the password when you unlink.
+        </p>
+        <Button type="submit" size="sm" disabled={busy}>
+          {busy ? <Loader2 className="animate-spin" /> : <Mail />} {busy ? "Testing the mailbox…" : "Test and link"}
+        </Button>
+      </form>
+      {!first && wrong?.signIn && <div ref={intoView}>{instead(wrong.signIn)}</div>}
+    </div>
   );
 }
 
