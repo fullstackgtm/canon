@@ -64,7 +64,7 @@ function review() {
   };
   const ctx = { db, scheduler: { runAfter: later, runAt: later }, runQuery: call, runMutation: call };
   const stagePage = (accounts: unknown[], contacts: unknown[]) => (M["staging.ts"] as unknown as { stagePage: (...args: unknown[]) => Promise<unknown> }).stagePage(ctx, ORG, JOB, "quickenrich", accounts, contacts, undefined, { byName: true });
-  return { db, store, stagePage, call: (name: string, args: Record<string, unknown> = {}) => call(`internal.staging.${name}`, { jobId: JOB, ...args }), drain: async () => { while (queue.length) { const next = queue.shift()!; await call(next.ref, next.args); } } };
+  return { db, store, stagePage, queue, ready: () => (M["staging.ts"] as unknown as { readyRun: (...args: unknown[]) => Promise<unknown> }).readyRun(ctx, JOB), call: (name: string, args: Record<string, unknown> = {}) => call(`internal.staging.${name}`, { jobId: JOB, ...args }), drain: async () => { while (queue.length) { const next = queue.shift()!; await call(next.ref, next.args); } } };
 }
 
 test("a review adds exactly who was kept one by one, lists just them, and passes on the rest", async () => {
@@ -141,14 +141,44 @@ test("a company that only comes along with a person isn't counted, and an approv
   const selection = { existing: "new", accountsWithContacts: true };
   const approve = async () => { const { approvalJobId } = await w.call("approve", { selection, counted: { accounts: 0, contacts: 1 } }); return approvalJobId; };
   const lost = await approve();
+  const [late] = w.queue.splice(0);
   await w.db.patch(lost, { updatedAt: Date.now() - 3_600_000 });
-  await w.call("checkApproval", { approvalJobId: lost });
+  // The sweep finds it even when its own check is gone, and past the deadline there is still time to add again.
+  await w.db.patch("stagedRuns:one", { expiresAt: Date.now() - 1 });
+  await w.call("expire");
+  await w.drain();
   assert.equal((await w.call("run")).state, "ready");
-  await approve();
+  const current = await approve();
+  // A page and a failure left over from the first approval leave the second alone.
+  const [page, ...rest] = w.queue.splice(0);
+  await w.call("promote", late!.args as Record<string, unknown>);
+  await w.call("settleApproval", { approvalJobId: lost, added: 0, error: "late" });
+  // Nor does one from an older version, which can't say whose it is.
+  const { approvalJobId: _, ...old } = page!.args as Record<string, unknown>;
+  await w.call("promote", old);
+  await w.call("settleApproval", { added: 0, error: "late" });
+  assert.deepEqual([w.queue.length, (await w.call("run")).state, (await w.db.get(current))?.status], [0, "approving", "processing"]);
+  // Had that version begun this approval, it counted rows without noting where they landed: its next page starts the approval over, once.
+  await w.db.patch("stagedRuns:one", { approval: { ...(w.db.rows("stagedRuns")[0]!.approval as object), named: undefined } });
+  await w.db.patch(current, { counters: { added: 1 } });
+  await w.call("approvalProgress", { added: 1 });
+  await w.call("promote", { ...old, kind: "contact", added: 1 });
+  await w.call("settleApproval", { added: 1 });
+  assert.equal(w.queue.filter((q) => q.ref.endsWith(".promote")).length, 1);
+  w.queue.push(...rest);
   await w.drain();
   const { state, approval } = await w.call("run");
   assert.deepEqual([state, approval.added, approval.refused], ["approved", 1, 0]);
   assert.deepEqual([(await w.call("landedIds", { kind: "account" })).length, (await w.call("landedIds", { kind: "contact" })).length], [0, 1]);
+});
+
+test("numbers read while the search still ran don't approve what it found after them", async () => {
+  const w = review();
+  const { choices } = await w.call("run");
+  await w.call("addBatch", { source: "quickenrich", accounts: [{ domain: "one.test", name: "One", existing: false }], contacts: [] });
+  await w.ready();
+  await assert.rejects(w.call("approve", { selection: {}, choices }), /changed which records/);
+  await w.call("approve", { selection: {}, choices: (await w.call("run")).choices });
 });
 
 test("adding only the ones picked counts and adds those, whatever the groups list", () => {

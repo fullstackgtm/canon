@@ -215,7 +215,7 @@ test("a capped paid fill bills only new review contacts and survives interruptio
   assert.match(review.fill.detail, /2 companies and 2 people/);
   assert.match(review.fill.detail, new RegExp("Spent " + 2 * price + " credits"));
   assert.deepEqual(crm, []);
-  await staging.approve.handler(ctx, { jobId, selection: {} });
+  await staging.approve.handler(ctx, { jobId, selection: {}, choices: 1 });
   await next("promote");
   await next("promote");
   assert.deepEqual(crm.sort(), ["Amy Jones", "Bo Jones"]);

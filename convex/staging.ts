@@ -483,7 +483,8 @@ export const renameAccounts = internalMutation({
 export async function readyRun(ctx: MutationCtx, jobId: Id<"backgroundJobs">) {
   const run = await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", jobId)).unique();
   if (!run) return null;
-  if (run.state === "collecting") await ctx.db.patch(run._id, { state: "ready" });
+  // Numbers read while the search ran don't cover what it found after them.
+  if (run.state === "collecting") await ctx.db.patch(run._id, { state: "ready", choices: (run.choices ?? 0) + 1 });
   const totals = totalsOf((await readCells(ctx, jobId)).cells);
   const { accounts, contacts } = run.newRows ?? totals;
   const needsReview = (run.state === "collecting" || run.state === "ready") && accounts + contacts > 0;
@@ -845,12 +846,13 @@ export const approve = mutation({
     selection: selectionValidator,
     /** What the page counted for keywords or accountsWithContacts (countSelection), which cells can't: the job's label and progress total. */
     counted: v.optional(v.object({ accounts: v.number(), contacts: v.number() })),
-    /** The run's `choices` when the caller read its numbers: a tick since then refuses, so what is added is what was shown. Left out, there were none. */
+    /** The run's `choices` when the caller read its numbers: a tick or more search results since then refuse, so what is added is what was shown. */
     choices: v.optional(v.number()),
   },
   handler: async (ctx, a): Promise<{ approvalJobId: Id<"backgroundJobs"> }> => {
     const { user, run, access } = await reviewedRun(ctx, a.jobId);
-    if ((a.choices ?? 0) !== (run.choices ?? 0)) throw new ConvexError("Someone changed which records are kept. Check the new numbers, then add them.");
+    if (a.choices === undefined && run.choices) throw new ConvexError("Say which numbers you read: pass the choices that fill_status answers, read before counting.");
+    if ((a.choices ?? 0) !== (run.choices ?? 0)) throw new ConvexError("The search or a person changed which records are kept. Check the new numbers, then add them.");
     const selection = selectionOf(run, a.selection as Selection);
     const { cells, truncated } = await readCells(ctx, a.jobId);
     const totals = totalsOf(cells, selection as Selection);
@@ -869,9 +871,9 @@ export const approve = mutation({
     });
     await ctx.db.patch(run._id, {
       state: "approving", selection,
-      approval: { jobId: approvalJobId, selection, accounts: totals.accounts, contacts: totals.contacts, byUserId: user._id },
+      approval: { jobId: approvalJobId, selection, accounts: totals.accounts, contacts: totals.contacts, byUserId: user._id, named: true },
     });
-    await ctx.scheduler.runAfter(0, internal.staging.promote, { jobId: a.jobId, kind: "account", cursor: null, added: 0 });
+    await ctx.scheduler.runAfter(0, internal.staging.promote, { jobId: a.jobId, approvalJobId, kind: "account", cursor: null, added: 0 });
     await ctx.scheduler.runAfter(APPROVAL_QUIET_MS, internal.staging.checkApproval, { jobId: a.jobId, approvalJobId });
     return { approvalJobId };
   },
@@ -1040,6 +1042,8 @@ type Receipt = { added: number; refused: number };
 /** A kept row and the CRM record it became. */
 type Landed = { row: Id<"stagedRecords">; id: string };
 const receiptArgs = { added: v.number(), refused: v.optional(v.number()) };
+/** The approval a page belongs to, so a late one never touches a newer approval. Only a version before this one leaves it out (restartApproval). */
+const approvalArg = { approvalJobId: v.optional(v.id("backgroundJobs")) };
 const receiptText = (a: { added: number; refused?: number }) =>
   `${fmt(a.added)} record${a.added === 1 ? "" : "s"} added${a.refused ? `, ${fmt(a.refused)} refused` : ""}`;
 
@@ -1084,16 +1088,22 @@ export const approverAccess = internalQuery({
 });
 
 export const promote = internalAction({
-  args: { jobId: v.id("backgroundJobs"), kind: v.union(v.literal("account"), v.literal("contact")), cursor: v.union(v.string(), v.null()), ...receiptArgs, attempt: v.optional(v.number()) },
+  args: { jobId: v.id("backgroundJobs"), kind: v.union(v.literal("account"), v.literal("contact")), cursor: v.union(v.string(), v.null()), ...approvalArg, ...receiptArgs, attempt: v.optional(v.number()) },
   handler: async (ctx, a) => {
+    const { approvalJobId } = a;
     const receipt = { added: a.added, refused: a.refused ?? 0 };
     try {
       const page = await ctx.runQuery(internal.staging.promotePage, { jobId: a.jobId, kind: a.kind, cursor: a.cursor });
       const { run, rows, next } = page;
       if (!run?.approval || run.state !== "approving") return null;
+      if (!approvalJobId) {
+        await ctx.runMutation(internal.staging.restartApproval, { jobId: a.jobId });
+        return null;
+      }
+      if (run.approval.jobId !== approvalJobId) return null;
       const selection = run.approval.selection as Selection;
       if (a.kind === "account" && needsPeople(selection)) {
-        await ctx.scheduler.runAfter(0, internal.staging.promote, { ...a, kind: "contact", cursor: null });
+        await ctx.scheduler.runAfter(0, internal.staging.promote, { jobId: a.jobId, approvalJobId, ...receipt, kind: "contact", cursor: null });
         return null;
       }
       const companies = a.kind === "contact" && rows.length
@@ -1114,7 +1124,7 @@ export const promote = internalAction({
       // A company that comes along for its people, and that the selection itself doesn't keep, isn't one the person chose: it isn't counted.
       const counted = new Set(selected(accounts, accounts, selection).map(r => r._id));
       await ctx.runMutation(internal.staging.finishPage, {
-        jobId: a.jobId, approvalJobId: run.approval.jobId, kind: a.kind, next,
+        jobId: a.jobId, approvalJobId, kind: a.kind, next,
         refused: receipt.refused + peopleWritten.refused.length + companiesWritten.refused.filter(id => counted.has(id)).length,
         refusedRows: peopleWritten.refused,
         landed: [...companiesWritten.landed.filter(l => counted.has(l.row)), ...peopleWritten.landed],
@@ -1129,7 +1139,7 @@ export const promote = internalAction({
         await ctx.scheduler.runAfter(5_000 * attempt, internal.staging.promote, { ...a, attempt });
         return null;
       }
-      await ctx.runMutation(internal.staging.settleApproval, { jobId: a.jobId, ...receipt, error: message });
+      await ctx.runMutation(internal.staging.settleApproval, { jobId: a.jobId, approvalJobId, ...receipt, error: message });
       return null;
     }
     return null;
@@ -1160,7 +1170,7 @@ export const finishPage = internalMutation({
     for (const row of a.refusedRows) if (await ctx.db.get(row)) await ctx.db.patch(row, { refused: true });
     const receipt = { added, refused: a.refused };
     if (!a.next && a.kind === "contact") {
-      await settle(ctx, { jobId: a.jobId, ...receipt });
+      await settle(ctx, { jobId: a.jobId, approvalJobId: a.approvalJobId, ...receipt });
       return null;
     }
     const phase = job.phases[0];
@@ -1170,10 +1180,36 @@ export const finishPage = internalMutation({
       phases: run.newRows ? job.phases : [{ ...phase, count: added, done: added }],
       updatedAt: Date.now(),
     });
-    await ctx.scheduler.runAfter(0, internal.staging.promote, { jobId: a.jobId, ...receipt, kind: a.next ? a.kind : "contact", cursor: a.next });
+    await ctx.scheduler.runAfter(0, internal.staging.promote, { jobId: a.jobId, approvalJobId: a.approvalJobId, ...receipt, kind: a.next ? a.kind : "contact", cursor: a.next });
     return null;
   },
 });
+
+/**
+ * A page or an ending from a version before approvalJobId (a deploy came in between) can't say which approval it belongs to,
+ * and may have written rows without noting where they landed. An approval that version began starts over, once, with pages that name it:
+ * rows already written replay and are noted. Any other approval has pages of its own and ignores it.
+ */
+async function restart(ctx: MutationCtx, jobId: Id<"backgroundJobs">) {
+  const run = await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", jobId)).unique();
+  const job = run?.state === "approving" && run.approval && !run.approval.named ? await ctx.db.get(run.approval.jobId) : null;
+  if (!run?.approval || !job) return null;
+  await ctx.db.patch(run._id, { approval: { ...run.approval, named: true } });
+  // finishPage counts a row once, when it notes where it landed: a count without such rows would count them all again.
+  const noted = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_landedIn_and_kind", (q) => q.eq("jobId", jobId).eq("landedIn", job._id)).first();
+  await ctx.db.patch(job._id, { updatedAt: Date.now(), ...(noted ? {} : { counters: undefined }) });
+  await ctx.scheduler.runAfter(0, internal.staging.promote, { jobId, approvalJobId: job._id, kind: "account", cursor: null, added: 0 });
+  await ctx.scheduler.runAfter(APPROVAL_QUIET_MS, internal.staging.checkApproval, { jobId, approvalJobId: job._id });
+  return null;
+}
+
+export const restartApproval = internalMutation({
+  args: { jobId: v.id("backgroundJobs") },
+  handler: (ctx, a) => restart(ctx, a.jobId),
+});
+
+/** Only a page of the version before finishPage calls this, between its writes and queueing the next page, which restarts the approval. Gone, that page dies first. */
+export const approvalProgress = internalMutation({ args: { jobId: v.id("backgroundJobs"), ...receiptArgs }, handler: async () => null });
 
 /** What the latest approval of a run added, for the list it lands on: the person who may not see the review sees nothing. */
 export const landed = query({
@@ -1210,8 +1246,8 @@ export const landedIds = internalQuery({
 });
 
 export const settleApproval = internalMutation({
-  args: { jobId: v.id("backgroundJobs"), ...receiptArgs, error: v.optional(v.string()) },
-  handler: settle,
+  args: { jobId: v.id("backgroundJobs"), ...approvalArg, ...receiptArgs, error: v.optional(v.string()) },
+  handler: async (ctx, { approvalJobId, ...a }) => approvalJobId ? settle(ctx, { ...a, approvalJobId }) : restart(ctx, a.jobId),
 });
 
 /** Hand an approval that lost its action back to the review page, where adding again continues it. Looks again while pages keep coming in. */
@@ -1223,14 +1259,14 @@ export const checkApproval = internalMutation({
     if (!job) return null;
     const quietUntil = job.updatedAt + APPROVAL_QUIET_MS;
     if (Date.now() < quietUntil) await ctx.scheduler.runAt(quietUntil, internal.staging.checkApproval, a);
-    else await settle(ctx, { jobId: a.jobId, added: job.counters?.added ?? 0, refused: job.counters?.refused, error: "It took too long. Add them again to finish." });
+    else await settle(ctx, { ...a, added: job.counters?.added ?? 0, refused: job.counters?.refused, error: "It took too long. Add them again to finish." });
     return null;
   },
 });
 
-async function settle(ctx: MutationCtx, a: { jobId: Id<"backgroundJobs">; added: number; refused?: number; error?: string }) {
+async function settle(ctx: MutationCtx, a: { jobId: Id<"backgroundJobs">; approvalJobId: Id<"backgroundJobs">; added: number; refused?: number; error?: string }) {
   const run = await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", a.jobId)).unique();
-  if (!run?.approval || run.state !== "approving") return null;
+  if (!run?.approval || run.state !== "approving" || run.approval.jobId !== a.approvalJobId) return null;
   const now = Date.now();
   const status = a.error ? "failed" : "completed";
   const job = await ctx.db.get(run.approval.jobId);
@@ -1248,8 +1284,8 @@ async function settle(ctx: MutationCtx, a: { jobId: Id<"backgroundJobs">; added:
   // A failed approval can be retried from the review page: the pages already written are no-ops.
   // Keep the last receipt on the reviewable run until a retry replaces it.
   // History waits for success: people whose approval failed aren't in the CRM and must not stay out of the next import.
-  // It is read from the staged rows, so an approval that ends at the deadline keeps them another day.
-  const expiresAt = a.error ? run.expiresAt : Math.max(run.expiresAt, now + 86_400_000);
+  // It is read from the staged rows, and a failed approval is added again from them, so one that ends at the deadline keeps them another day.
+  const expiresAt = Math.max(run.expiresAt, now + 86_400_000);
   await ctx.db.patch(run._id, { state: a.error ? "ready" : "approved", expiresAt });
   if (a.added) await markOnboardingStep(ctx, run.orgId, "add_records");
   if (!a.error) await rememberReview(ctx, { ...run, expiresAt });
@@ -1301,6 +1337,12 @@ export const expire = internalMutation({
     const overdue = await ctx.db.query("backgroundJobs").withIndex("by_retryAt", q =>
       q.gte("fillPlan.retryAt", 0).lte("fillPlan.retryAt", now - FILL_GRACE_MS)).take(20);
     for (const job of overdue) await ctx.scheduler.runAfter(0, internal.populateActions.finishJob, { jobId: job._id });
+    // An approval whose own check was lost, or that began before checkApproval existed.
+    const adding = await ctx.db.query("stagedRuns").withIndex("by_state_and_expiresAt", (q) => q.eq("state", "approving")).take(100);
+    for (const { jobId, approval } of adding) {
+      const job = approval && await ctx.db.get(approval.jobId);
+      if (job && job.updatedAt + APPROVAL_QUIET_MS <= now) await ctx.scheduler.runAfter(0, internal.staging.checkApproval, { jobId, approvalJobId: job._id });
+    }
     for (const state of ["ready", "approved"] as const) {
       const due = await ctx.db.query("stagedRuns").withIndex("by_state_and_expiresAt", (q) => q.eq("state", state).lt("expiresAt", now)).take(20);
       for (const run of due) {
