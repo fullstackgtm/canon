@@ -8069,7 +8069,8 @@
                 "undoMerge",
                 "activities",
                 "findEmail",
-                "findPhone"
+                "findPhone",
+                "reach"
               ]
             }
           },
@@ -9760,7 +9761,8 @@
                 "setAutomaticMerges",
                 "duplicates",
                 "previewMerge",
-                "dismissDuplicates"
+                "dismissDuplicates",
+                "findWays"
               ]
             }
           },
@@ -11573,8 +11575,7 @@
               "string",
               "null"
             ],
-            "title": "Phone",
-            "readOnly": true
+            "title": "Phone"
           },
           "city": {
             "type": [
@@ -11784,6 +11785,13 @@
             ],
             "format": "date",
             "title": "Renewal date"
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Phone"
           }
         },
         "additionalProperties": false

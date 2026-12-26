@@ -41,10 +41,12 @@ import { LastNote } from "./last-note";
 import { LinkMailbox, mailProgram, useMailboxReturn } from "./link-mailbox";
 import { NotLinked } from "./link-sign-in";
 import { useOfferTimes } from "./offer-times";
+import { CallWays, LookForWays, useReach, type Reaching } from "./reach-person";
+import { PhoneLink } from "@/components/records/fields";
 import { answersInThread, AnswerThread, useTheirEmail } from "./their-email";
 import { notRead, sentOn } from "./unanswered";
 import { useMayWrite, useTextWay } from "./use-may-write";
-import { ANSWER_HASH, LINKEDIN_HASH, TEXT_HASH, useAskedToWrite, WRITE_HASH } from "./write-to";
+import { ANSWER_HASH, LINKEDIN_HASH, nextWayLabel, TEXT_HASH, useAskedToWrite, WRITE_HASH } from "./write-to";
 import type { Context } from "../../../recipes";
 import { offered, type PageAction } from "../../../recipes/actions";
 
@@ -149,17 +151,24 @@ function useCopies(deal: OnDeal | undefined, reply: HomeReply | undefined, name:
   };
 }
 
-/** Someone with no address: what to do about it. `written`: they can be written to on LinkedIn or by text, in the box above. */
-function NoAddress({ contactId, name, accountId, mayFillEmail, onFound, title = "Email", written = false }: Pick<React.ComponentProps<typeof ComposeEmailEnabled>, "contactId" | "name" | "accountId" | "mayFillEmail" | "onFound" | "title"> & { written?: boolean }) {
+/** Someone with no address: whom to call instead, and what to do about it. `written`: they can be written to on LinkedIn or by text, in the box above. */
+function NoAddress({ contactId, name, accountId, mayFillEmail, onFound, title = "Email", written = false, deal, reaching }: Pick<React.ComponentProps<typeof ComposeEmailEnabled>, "contactId" | "name" | "accountId" | "mayFillEmail" | "onFound" | "title" | "deal" | "reaching"> & { written?: boolean }) {
   const canLookUp = useCapability("email.find") === true;
+  const own = useReach(contactId, 0, !reaching), { reach, look, failed, read } = reaching ?? own;
   const { busy, save } = useSaveAddress(contactId, onFound);
   return (
     <section {...(written ? {} : { ref: arrive, id: ANSWER_HASH.slice(1) })} className="border border-border bg-card p-4 text-sm" data-testid="compose-email-no-address">
       <h2 className="mb-2 text-xs font-medium text-muted-foreground">{title}</h2>
       <p className="text-muted-foreground">
-        {written ? "No email address yet." : <>{name} has no email address yet, so you can&apos;t write to them.</>} {!mayFillEmail ? "Ask someone who can edit this person to add one."
+        {written ? "No email address yet." : <>{name} has no email address yet, so you can&apos;t write to them.</>} {reach?.alone ? "They are on your workspace’s do-not-contact list." : !mayFillEmail ? "Ask someone who can edit this person to add one."
           : canLookUp && !accountId ? "Add their company under Companies so Canon can look it up." : null}
       </p>
+      {reach && <div className="mt-3 space-y-3 empty:hidden">
+        <CallWays name={name} reach={reach} />
+        {/* What it finds goes on their record, which a deal's box doesn't show. */}
+        {!deal && <LookForWays contactId={contactId} name={name} reach={reach} look={look} onFound={onFound} />}
+      </div>}
+      {failed && <p role="alert" className="mt-3">Couldn’t read how else to reach {name}. <button type="button" className={btn} onClick={read}>Try again</button></p>}
       {mayFillEmail && <div className="mt-3 space-y-3">
         {canLookUp && accountId && <FindContactInfo kind="email" accountId={accountId} contactId={contactId} name={name} className="py-1.5" onFound={onFound} />}
         <TypeAddress contactId={contactId} busy={busy} save={save} />
@@ -199,6 +208,8 @@ function ComposeEmailEnabled(props: {
   onSent?: () => void;
   /** Goes up each time someone asks on this page to write to them. */
   asked?: number;
+  /** How to reach them without an address, where the page read it already. */
+  reaching?: Reaching;
 }) {
   const { contactId, name, accountId, email, onFound, actions, ctx, title = "Email", reply: waiting, enquiry, deal, start, restored, about, lost, asked = 0, onSent } = props;
   const mine = useQuery(api.emailAccounts.mine);
@@ -597,18 +608,33 @@ function writableProfile(linkedinUrl: string | null | undefined, actions: readon
   return slug && `https://www.linkedin.com/in/${encodeURIComponent(slug)}`;
 }
 
-/** At the top of the page of someone with only a profile or a number: the box itself is under the details, far down on a phone. */
-export function WriteLead({ contactId, name, linkedinUrl, phone, version, actions, ctx }: { contactId: string; name: string; linkedinUrl: string | null; phone: string | null; version: number; actions: readonly PageAction[]; ctx: Context }) {
+/** At the top of the page of someone with no address: the best way to reach them. The boxes themselves are under the details, far down on a phone. */
+export function WriteLead({ contactId, name, linkedinUrl, phone, version, actions, ctx, reach }: { contactId: string; name: string; linkedinUrl: string | null; phone: string | null; version: number; actions: readonly PageAction[]; ctx: Context; reach: Reaching["reach"] }) {
   const profile = writableProfile(linkedinUrl, actions, ctx);
   const [may] = useMayWrite(contactId, profile, version);
   const [text] = useTextWay(contactId, writable(actions, ctx) ? phone : null, version);
   const onLinkedin = profile !== null && may !== null && may !== "barred", byText = texts(text);
-  if (!onLinkedin && !byText) return null;
+  const boxed = writable(actions, ctx);
+  if (!onLinkedin && !byText) {
+    const { next } = reach ?? {};
+    if (!reach || !next || next === "email" || next === "linkedin" || next === "text") return null;
+    const calls = next === "phone" ? reach.phone : next === "office" ? reach.office!.number : null;
+    if (!calls && !boxed) return null;
+    return (
+      <div className="mb-6 flex flex-wrap items-center gap-3 border border-border bg-card p-4 text-sm" data-testid="reach-lead">
+        <p className="min-w-0 flex-1 basis-64">{next === "phone" ? <>No email address for {name} yet, but you can call them.</> : next === "office" ? <>No way to reach {name} directly yet, but you can call {reach.office!.company} and ask for them.</>
+          : reach.office ? <>No email address for {name} yet. Canon can look for one, or you can call {reach.office.company} and ask for them.</> : <>Canon {reach.last?.state === "done" && "looked and "}has no way to reach {name} yet.</>}</p>
+        {calls ? <PhoneLink number={calls} className="view-action view-action-primary no-underline" /> : <a className="view-action view-action-primary" href={ANSWER_HASH}>{nextWayLabel(next, name)}</a>}
+        {calls && boxed && reach.look && <a className="underline underline-offset-2" href={ANSWER_HASH}>Look for another way</a>}
+      </div>
+    );
+  }
   return (
     <div className="mb-6 flex flex-wrap items-center gap-3 border border-border bg-card p-4 text-sm">
-      <p className="min-w-0 flex-1 basis-64">No email address for {name} yet, but you can {[onLinkedin && "write to them on LinkedIn", byText && "text them from your own phone"].filter(Boolean).join(" or ")}.</p>
+      <p className="min-w-0 flex-1 basis-64">No email address for {name} yet, but you can {[onLinkedin && "write to them on LinkedIn", byText && "text them from your own phone", !onLinkedin && reach?.phone && "call them"].filter(Boolean).join(" or ")}.</p>
       {onLinkedin && <a className="view-action view-action-primary" href={LINKEDIN_HASH}>Write on LinkedIn</a>}
-      {byText && <a className={`view-action ${onLinkedin ? "" : "view-action-primary"}`} href={TEXT_HASH}>Text or WhatsApp</a>}
+      {!onLinkedin && reach?.phone && <PhoneLink number={reach.phone} className="view-action view-action-primary no-underline" />}
+      {byText && <a className={`view-action ${onLinkedin || reach?.phone ? "" : "view-action-primary"}`} href={TEXT_HASH}>Text or WhatsApp</a>}
     </div>
   );
 }

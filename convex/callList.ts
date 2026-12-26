@@ -13,13 +13,14 @@ import type { Id } from "./_generated/dataModel";
 import { asListError, loadDef, readStore } from "./objects";
 import { companiesSeen, contactedOutside, contactHistory, inBatches, latestOf, peopleOnDeals, whoToCall } from "./contactHistory";
 import { companyRef } from "./buyerReplies";
+import { FILLED, looksWith, mayEditPerson, mayFill, nextWay } from "./reach";
 import { callerClient, requireCaller } from "./records";
 import { asksForCall, HANDLED_MS, overdueFrom, rankCalls, waits, type CallFacts, type CallReason, type RankedCall } from "./lib/callList";
 import { currentContact } from "./dealCommittee";
-import { hiddenFields, may } from "./lib/access";
+import { hiddenFields, may, mayWriteField } from "./lib/access";
 import { SILENT_DAYS } from "./lib/email/silence";
 import { isPersonFact, winningFact } from "./lib/canon/personHold";
-import { callRules, reachOf, waysToWrite, type Reachable, type WriteBy } from "./lib/contactRules";
+import { barredChannels, callRules, reachOf, waysToWrite, type Reachable, type WriteBy } from "./lib/contactRules";
 import { atCustomer, NOT_CUSTOMERS, seesCustomers } from "./lib/customers";
 import { publicIdentifierOf } from "./lib/linkedin/cadence";
 import { LIST_LIMIT_MAX, ListRequestError, type ListFilter, type ListRow, type ListSort, type RegisterListRow, type ProjectedThrough } from "./lib/objects/listSpec";
@@ -81,8 +82,8 @@ export type CallList = {
   rows: CallRow[];
   /** Only with nobody waiting, what the caller can go on from: people without a number, companies with no people yet, or customers and nobody left to win. */
   startFrom?: "people" | "companies" | "customers";
-  /** Under `people`: the first of them to write to, whom nobody was in touch with yet. */
-  writeTo?: { id: string; name: string; by: WriteBy };
+  /** Under `people`: the first of them to write to, whom nobody was in touch with yet. Where nobody can be written to, the first to ask for at their company, by its name, or to find a way to reach. */
+  writeTo?: { id: string; name: string; by: WriteBy | "office" | "lookup" | "look"; company?: string };
   /** What is listed: open deals, or people with a number when no open deal the caller sees is one to call now. */
   of: "deals" | "people";
   /** Whose they are: the caller's and unowned ones, or everyone's the caller sees when none are theirs. */
@@ -377,24 +378,55 @@ export const forHome = action({
     /** The first of the caller's people someone could write to now: nobody was in touch with them yet, they are at no customer, and nothing says not to. */
     async function firstToWrite(): Promise<CallList["writeTo"]> {
       const { rows } = await asListError(() => theirsFirst((filter) => peoplePage(filter), memberId, hiddenOnPeople.has("ownerId")));
-      const written = (rows as RegisterListRow[]).filter((r) => text(r.values.email) || publicIdentifierOf(text(r.values.linkedinUrl)));
-      const companies = await companiesSeen(caller, client, written.flatMap((r) => text(r.accountId) ?? []));
+      const hasWay = (r: RegisterListRow) => Boolean(text(r.values.email) || publicIdentifierOf(text(r.values.linkedinUrl)));
+      const companies = await companiesSeen(caller, client, (rows as RegisterListRow[]).flatMap((r) => text(r.accountId) ?? []));
       const companyFor = (accountId: string | null) => (accountId ? companies.get(accountId) : undefined);
-      const reachable = written.filter((r) => { const company = companyFor(text(r.accountId))?.values; return company?.status !== "disqualified" && (!knowsCustomers || !atCustomer(r.values, company)); });
-      for (const batch of inBatches(reachable, WRITE_READ).slice(0, WRITE_READS)) {
+      const reachable = (rows as RegisterListRow[]).filter((r) => { const company = companyFor(text(r.accountId))?.values; return company?.status !== "disqualified" && (!knowsCustomers || !atCustomer(r.values, company)); });
+      type Open = { id: string; name: string; accountId: string | null } & Pick<NonNullable<CallList["writeTo"]>, "by" | "company">;
+      const written = await firstFresh(reachable.filter(hasWay), async (batch) => {
         const ways = await waysToWrite(ctx, orgId, batch, true);
-        const open = batch.flatMap((r, i) => (ways[i]!.write ? [{ id: r.id, name: r.title || r.id, by: ways[i]!.write!, accountId: text(r.accountId) }] : []));
-        if (!open.length) continue;
-        const history = await contactHistory(ctx, caller, client, { dealIds: [], contactIds: open.map((p) => p.id), companyIds: [], rows: batch }, now);
-        const planned = new Set((await tasksOn("contactId", open.map((p) => p.id))).flatMap((page) => page.rows).flatMap((t) => (text(t.values.dueDate) && text(t.values.contactId)) || []));
-        const fresh = open.filter((p) => !dealt.at.has(p.id) && !planned.has(p.id) && !history.last.has(p.id) && !history.ahead.get(p.id)?.length);
-        const lostAt = fresh.length ? await ctx.runQuery(internal.dealCommittee.lostAtOf, {
-          orgId, access: caller.access, people: fresh.map((p) => { const company = companyFor(p.accountId); return { contactId: p.id, ...(company ? { company: companyRef(company) } : {}) }; }),
-        }) : [];
-        const first = fresh.find((_, i) => !lostAt[i]);
-        if (first) return { id: first.id, name: first.name, by: first.by };
+        return batch.flatMap((r, i): Open[] => (ways[i]!.write ? [{ id: r.id, name: r.title || r.id, by: ways[i]!.write!, accountId: text(r.accountId) }] : []));
+      });
+      // A role that can't see a way isn't told that there is none.
+      if (written || ["email", "linkedinUrl", "phone", "accountId"].some((f) => hiddenOnPeople.has(f))) return written;
+      // A company with an open deal is no place to ask for a stranger: the deal says whom to call there.
+      const onDeals = new Set((deals?.rows ?? []).flatMap((d) => text(d.values.companyId) ?? []));
+      const left = reachable.filter((r) => !hasWay(r) && !text(r.values.phone) && !onDeals.has(text(r.accountId) ?? "") && companyFor(text(r.accountId))?.title);
+      if (!left.length) return undefined;
+      const fills = FILLED.filter((kind) => mayFill(caller.access, kind)), looksOn = fills.length ? await looksWith(ctx, orgId) : null;
+      const here = looksOn === "lookup" && !fills.includes("email") ? null : looksOn;
+      return firstFresh(left, async (batch) => {
+        const officeOf = (r: RegisterListRow) => text(companyFor(text(r.accountId))!.values.phone);
+        const [barred, rules, looked] = await Promise.all([
+          barredChannels(ctx, orgId, batch),
+          callRules(ctx, orgId, batch.map((r) => r.id), () => null, batch.map(officeOf)),
+          here === "plan" ? ctx.runQuery(internal.reach.looked, { orgId, contactIds: batch.map((r) => r.id) }) : [] as string[],
+        ]);
+        return batch.flatMap((r): Open[] => {
+          if (barred.has(r.id) || rules.person.get(r.id) !== "open") return [];
+          const office = officeOf(r), company = companyFor(text(r.accountId))!;
+          const look = !mayEditPerson(caller.access, { ownerId: text(r.values.ownerId) ?? undefined }) ? null : here === "lookup" ? (text(r.values.emailStatus) ? null : "lookup") : here === "plan" && !looked.includes(r.id) && r.title.trim().includes(" ") ? "ready" : null;
+          const by = nextWay({ email: false, linkedin: false, phone: false, text: false, office: office !== null && rules.office.get(office) === "open", look });
+          return by === "office" || by === "lookup" || by === "look" ? [{ id: r.id, name: r.title || r.id, by, company: company.title, accountId: text(r.accountId) }] : [];
+        });
+      });
+
+      /** The first of these someone could start with, whom nobody is in touch with or has lost a deal with. */
+      async function firstFresh(from: RegisterListRow[], openOf: (batch: RegisterListRow[]) => Promise<Open[]>): Promise<CallList["writeTo"]> {
+        for (const batch of inBatches(from, WRITE_READ).slice(0, WRITE_READS)) {
+          const open = await openOf(batch);
+          if (!open.length) continue;
+          const history = await contactHistory(ctx, caller, client, { dealIds: [], contactIds: open.map((p) => p.id), companyIds: [], rows: batch }, now);
+          const planned = new Set((await tasksOn("contactId", open.map((p) => p.id))).flatMap((page) => page.rows).flatMap((t) => (text(t.values.dueDate) && text(t.values.contactId)) || []));
+          const fresh = open.filter((p) => !dealt.at.has(p.id) && !planned.has(p.id) && !history.last.has(p.id) && !history.ahead.get(p.id)?.length);
+          const lostAt = fresh.length ? await ctx.runQuery(internal.dealCommittee.lostAtOf, {
+            orgId, access: caller.access, people: fresh.map((p) => { const company = companyFor(p.accountId); return { contactId: p.id, ...(company ? { company: companyRef(company) } : {}) }; }),
+          }) : [];
+          const first = fresh.find((_, i) => !lostAt[i]);
+          if (first) return { id: first.id, name: first.name, by: first.by, ...(first.company ? { company: first.company } : {}) };
+        }
+        return undefined;
       }
-      return undefined;
     }
 
     const ofDeals = deals && await listOf(deals, false);

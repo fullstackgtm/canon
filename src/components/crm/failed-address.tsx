@@ -14,6 +14,7 @@ import { getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
 import { BuyersAtAccounts } from "./buyers-at-accounts";
 import { FindContactInfo } from "./find-contact-info";
+import { CallWays, LookForWays, useReach } from "./reach-person";
 import { announceContactRules, useContactRulesChanged } from "./use-may-write";
 
 /** Null while their address is not known to have failed, and what to call once someone said whether it works: every box on the page asks again. */
@@ -110,6 +111,8 @@ function Ways({ failed, missed, contactId, name, onFixed, onWorks }: Fix & { fai
   const canLookUp = useCapability("email.find");
   const { busy, run, session, say, save } = useSaveAddress(contactId, onFixed);
   const { company, people, more } = failed;
+  // Where an email lookup is set up, that is what looks for another address.
+  const { reach, look } = useReach(contactId, failed.address, canLookUp === false);
   function use(email: string) {
     if (email.trim().toLowerCase() === failed.address.toLowerCase()) { say(new Error("That is the address that failed. Type another one.")); return; }
     save(email);
@@ -119,16 +122,18 @@ function Ways({ failed, missed, contactId, name, onFixed, onWorks }: Fix & { fai
       <p className="text-muted-foreground">
         {!failed.mayFix ? "Ask someone who can edit this person for another address."
           : missed ? `Canon looked and found no other address for ${name}.`
-            : canLookUp === false ? "Canon can’t look up another address here, because no email lookup is set up."
+            : canLookUp === false ? null
               : canLookUp && !company ? "Add their company so Canon can look for another address." : null}
         {" "}What you can still do:
       </p>
       <ul className="space-y-3">
-        {failed.phone && <li>Call them on <PhoneLink number={failed.phone} className="font-medium tabular-nums" /></li>}
+        {reach?.linkedinUrl && <li>Write to them on <a href={reach.linkedinUrl} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">LinkedIn</a></li>}
+        {reach?.phone || reach?.office ? <li><CallWays name={name} reach={reach} /></li> : failed.phone && <li>Call them on <PhoneLink number={failed.phone} className="font-medium tabular-nums" /></li>}
         {failed.mayFix && failed.others.map((email) => (
           <li key={email} className="flex flex-wrap items-center gap-2"><span className="min-w-0 break-all">Their record also has {email}</span>
             <button type="button" className="view-action" disabled={busy} onClick={() => use(email)}>Use this one</button></li>
         ))}
+        {failed.mayFix && reach && (reach.guess || reach.look || look) && <li className="space-y-3"><LookForWays contactId={contactId} name={name} reach={reach} look={look} onFound={onFixed} /></li>}
         {failed.mayFix && <li><TypeAddress contactId={contactId} busy={busy} save={use} /></li>}
         {company && <li className="space-y-2">
           <p>{people.length ? `Others at ${company.name}` : `Canon has nobody else at ${company.name} you can write to or call.`}</p>

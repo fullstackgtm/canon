@@ -31,3 +31,6 @@ export const traceValidator = v.object({
   model: v.string(),
   promptVersion: v.string(),
 });
+
+/** A way to reach a person that a look finds (lib/research/reachPerson.ts WAY_KINDS). */
+export const wayKind = v.union(v.literal("email"), v.literal("linkedin"), v.literal("phone"), v.literal("office"));

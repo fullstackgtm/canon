@@ -18,6 +18,8 @@ export const MAX_TARGET_ACCOUNTS = 1000;
 export const MAX_CHOSEN_ACCOUNTS = 100;
 /** Companies one search on a person's ChatGPT plan offers, or finds buyers at: each takes several pages and model calls. */
 export const MAX_PLAN_COMPANIES = 10;
+/** People one press may look for ways to reach (convex/reach.ts), and one member may have waiting at a time: each takes a few searches of their plan. */
+export const LOOK_MAX = 10;
 /** Domains per root search (a saturated Leadsforge search halves its list). */
 export const DOMAINS_PER_SEARCH = 100;
 

@@ -52,6 +52,13 @@ function international(raw: string): { to: string; mobile: boolean } | null {
   return { to: `+${dial}${own}`, mobile: !mobile || mobile.test(own) };
 }
 
+/** Any number in full, a desk's too, as a do-not-call list may have it: to compare with, never to send to. Null where nothing says its country. */
+export function inFullAnywhere(raw: string, country: string | null): string | null {
+  if (/^\s*\(?(?:\+|00)/.test(raw)) return international(raw)?.to ?? null;
+  const [dial, , trunk = "0"] = COUNTRIES[country ?? ""] ?? [], digits = raw.replace(/\D/g, "");
+  return dial ? `+${dial}${trunk && digits.startsWith(trunk) ? digits.slice(trunk.length) : digits}` : null;
+}
+
 /** This number in full if it is a mobile of that country. */
 export function inCountry(raw: string, country: string): string | null {
   const [dial, mobile, trunk = "0"] = COUNTRIES[country] ?? [];

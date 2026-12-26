@@ -698,6 +698,7 @@ import type * as lib_research_piProtocol from "../lib/research/piProtocol.js";
 import type * as lib_research_piRoute from "../lib/research/piRoute.js";
 import type * as lib_research_piTypes from "../lib/research/piTypes.js";
 import type * as lib_research_probe from "../lib/research/probe.js";
+import type * as lib_research_reachPerson from "../lib/research/reachPerson.js";
 import type * as lib_research_recordPool from "../lib/research/recordPool.js";
 import type * as lib_research_runPlan from "../lib/research/runPlan.js";
 import type * as lib_research_runVisibility from "../lib/research/runVisibility.js";
@@ -894,6 +895,8 @@ import type * as programmaticOnboardingActions from "../programmaticOnboardingAc
 import type * as prospectResearch from "../prospectResearch.js";
 import type * as providerTests from "../providerTests.js";
 import type * as providers from "../providers.js";
+import type * as reach from "../reach.js";
+import type * as reachActions from "../reachActions.js";
 import type * as recipeAgent from "../recipeAgent.js";
 import type * as recipeViews from "../recipeViews.js";
 import type * as recipes from "../recipes.js";
@@ -1657,6 +1660,7 @@ declare const fullApi: ApiFromModules<{
   "lib/research/piRoute": typeof lib_research_piRoute;
   "lib/research/piTypes": typeof lib_research_piTypes;
   "lib/research/probe": typeof lib_research_probe;
+  "lib/research/reachPerson": typeof lib_research_reachPerson;
   "lib/research/recordPool": typeof lib_research_recordPool;
   "lib/research/runPlan": typeof lib_research_runPlan;
   "lib/research/runVisibility": typeof lib_research_runVisibility;
@@ -1853,6 +1857,8 @@ declare const fullApi: ApiFromModules<{
   prospectResearch: typeof prospectResearch;
   providerTests: typeof providerTests;
   providers: typeof providers;
+  reach: typeof reach;
+  reachActions: typeof reachActions;
   recipeAgent: typeof recipeAgent;
   recipeViews: typeof recipeViews;
   recipes: typeof recipes;

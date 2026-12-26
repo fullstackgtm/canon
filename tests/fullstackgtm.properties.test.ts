@@ -1,6 +1,7 @@
 import { ownWords, readReceived } from "../convex/lib/email/replies.ts";
 import { countriesNamed, statesHeadcount } from "../convex/lib/research/companyBasics.ts";
 import { personFrom } from "../convex/lib/research/webProspects.ts";
+import { guessAddress } from "../convex/lib/research/reachPerson.ts";
 import { COUNTRY_NAME_BY_ISO } from "../modules/kernel/dimensions.ts";
 import { createSalesforceConnector } from "../engine/src/connectors/salesforce.ts";
 import { automaticMerge } from "../convex/lib/objects/automaticMerge.ts";
@@ -1743,6 +1744,18 @@ test("only Salesforce's own refusal says that nothing was made: after any other 
     if (body === list && status >= 400 && status < 500 && status !== 408 && errorCode !== "UNKNOWN_EXCEPTION") assert.ok(of.answer === "later" || of.answer === "refused");
     if (of.answer === "written") assert.ok(status <= 201);
     if (of.answer === "refused") assert.ok((of.said ?? "").length <= 200);
+  }, settings);
+});
+
+test("a guessed address is written as every address known at the company is, and one that differs leaves none", () => {
+  const people = ["Anna Berg", "Jan Roth", "Mia Kern", "Tom Falk"], written = (name: string, pattern: string) => emailGuesses(name, "kestrel.test").find((guess) => guess.pattern === pattern)!.email;
+  const patterns = gs.sampledFrom([...EMAIL_PATTERNS]);
+  hegel.test((tc) => {
+    const colleagues = people.slice(0, tc.draw(gs.integers({ minValue: 0, maxValue: people.length }))).map((name) => { const pattern = tc.draw(patterns); return { name, pattern, email: written(name, pattern) }; });
+    const got = guessAddress("Lena Vogt", tc.draw(gs.sampledFrom(["kestrel.test", null])), colleagues, null), used = new Set(colleagues.map((one) => one.pattern));
+    if (used.size === 1) assert.equal(got?.address, written("Lena Vogt", [...used][0]!));
+    else assert.equal(got, null);
+    assert.equal(guessAddress("Lena Vogt", "other.test", colleagues, null), null);
   }, settings);
 });
 

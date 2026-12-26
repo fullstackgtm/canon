@@ -435,7 +435,13 @@ test("someone with only a LinkedIn profile is who to write to, unless they were 
   assert.equal(await first({ profiles: { p26: { linkedinUrl } }, customers: ["birch"] }), undefined);
   // On the do-not-call list under a number: LinkedIn is no way round it, and the next person comes up.
   assert.deepEqual(await first({ profiles: { p26: { linkedinUrl, phone: "+1 415 555 0177" }, ...alan }, doNotCall: ["+14155550177"] }), next);
-  assert.equal(await first({ profiles: { p26: { linkedinUrl: "https://www.linkedin.com/company/acme" } } }), undefined);
+  // A company's page is nobody's profile. With no way to write to anyone, their company is called and asked for them.
+  const ask = { id: "p25", name: "Person 25", by: "office", company: "birch inc" };
+  assert.deepEqual(await first({ profiles: { p25: { linkedinUrl: "https://www.linkedin.com/company/acme" } } }), ask);
+  assert.deepEqual(await first({ contacted: ["p25"] }), { ...ask, id: "p26", name: "Person 26" });
+  assert.deepEqual(await first({ alone: ["p25"] }), { ...ask, id: "p26", name: "Person 26" });
+  assert.equal(await first({ doNotCall: ["+14155550100"] }), undefined);
+  assert.equal(await first({ customers: ["birch"] }), undefined);
   // A deal whose person has no number says how else to reach them.
   const deal = { deals: [{ id: "small", companyId: "birch", amount: 100 }], people: 1, phone: "", office: "" };
   assert.equal((await home({ ...deal, profiles: { p29: { linkedinUrl } } })).rows[0].write, "linkedin");
