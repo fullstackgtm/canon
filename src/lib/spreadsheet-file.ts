@@ -4,18 +4,22 @@
  * out is a CSV with its header first. Its rows keep the numbers they have in the person's file: the lines left out are
  * blank, which every import skips. Runs in the browser; the server only ever gets the CSV.
  */
+import { isCards } from "./sheet-accept.ts";
 import { toCsv } from "../../convex/lib/addEntry.ts";
 import { decodeCsvWithEncoding, delimiterOf, IMPORT_ROWS_MAX, parseCsv, READ_AS_WINDOWS } from "../../convex/lib/objects/csvImport.ts";
 import type { XlsxRow, XlsxTab } from "./xlsx-read.ts";
 
 const SAVE_AS = "Open it, choose Save As, pick Excel Workbook (.xlsx), and choose that file.";
-/** Why a file can't be imported, from its name alone, or null when it may be one that can. */
-export function refusedByName(file: Pick<File, "name" | "type">): string | null {
+/** Why a file can't be imported, from its name alone, or null when it may be one that can. `people`: contact cards are taken too (contacts-file.ts). */
+export function refusedByName(file: Pick<File, "name" | "type">, people = false): string | null {
   const ext = /\.([a-z0-9]+)$/i.exec(file.name)?.[1].toLowerCase();
+  const cards = isCards(file);
+  if (cards && people) return null;
   if (ext === "xls") return `${file.name} is in Excel's old .xls format, which Canon can't read. ${SAVE_AS}`;
   if (ext === "xlsb" || ext === "ods") return `Canon can't read .${ext} files. ${SAVE_AS}`;
   if (ext === "numbers") return `Canon can't read Numbers files. In Numbers, choose File, Export To, Excel, and choose that file.`;
   if (ext === "csv" || ext === "xlsx" || ext === "xlsm" || file.type === "text/csv") return null;
+  if (cards) return `${file.name} holds contacts. Choose it where you add people: open People and press Add.`;
   return `Canon can't read ${file.name} as a spreadsheet. Choose an Excel workbook (.xlsx) or a CSV file.`;
 }
 

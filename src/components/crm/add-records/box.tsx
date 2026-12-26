@@ -17,7 +17,8 @@ import { emptySpec } from "../../../../convex/lib/icps";
 import { industryLabel } from "../../../../modules/kernel/industries";
 import type { IcpSpec } from "../../../../modules/kernel/icpSpec";
 import { canSearch, mayTurnOnSearch, onPlan, WHO_CAN_SEARCH } from "@/lib/fill-prefill";
-import { SHEET_ACCEPT } from "@/lib/sheet-accept";
+import { PEOPLE_ACCEPT } from "@/lib/sheet-accept";
+import { ContactsHelp } from "@/components/records/contacts-help";
 import { refusedByName } from "@/lib/spreadsheet-file";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { DialogClose } from "@/components/ui/dialog";
@@ -123,7 +124,7 @@ export function AddBox({ text, onSearch, onDone, ...rest }: Omit<AddProps, "impo
   const lines = text.split("\n").length;
   const take = (file: File | undefined) => {
     if (!file || !importable) return;
-    const refusal = refusedByName(file);
+    const refusal = refusedByName(file, true);
     if (refusal) void viewerToast(session).error(refusal);
     else onImport(file);
   };
@@ -150,7 +151,7 @@ export function AddBox({ text, onSearch, onDone, ...rest }: Omit<AddProps, "impo
               {!rest.picker && <DialogClose asChild><Link href="/dashboard/imports" className={textLink}>Past imports</Link></DialogClose>}
               <button type="button" onClick={() => files.current?.click()} className={textLink}>Choose a file</button>
             </span>}
-          <input ref={files} type="file" accept={SHEET_ACCEPT} aria-label="Spreadsheet file" className="hidden" onChange={(e) => { take(e.target.files?.[0]); e.target.value = ""; }} />
+          <input ref={files} type="file" accept={PEOPLE_ACCEPT} aria-label="Spreadsheet or contacts file" className="hidden" onChange={(e) => { take(e.target.files?.[0]); e.target.value = ""; }} />
         </div>
       </div>
       {rest.picker && entry.kind !== "empty" && (size !== 1 || ("unread" in entry && entry.unread.length > 0) || (object === "contact" && entry.kind !== "people")) ? (
@@ -160,6 +161,7 @@ export function AddBox({ text, onSearch, onDone, ...rest }: Omit<AddProps, "impo
           <div className={pad}>
             {object === "contact" && ctx.canAddPerson === false && <p className={`${quiet} mb-3`}>{CANT_ADD}</p>}
             {importable && <p className={`${quiet} mb-3`}>A file can be Excel or CSV. From Google Sheets, copy the cells and paste them above, or download the sheet as Excel.</p>}
+            {importable && <ContactsHelp className="mb-3" />}
             {ctx.mayConnectCrm && <p className={`${quiet} mb-3`}>Use HubSpot or Salesforce now? <DialogClose asChild><Link href="/dashboard/integrations" className={textLink}>Connect it</Link></DialogClose> and Canon brings in what is there.</p>}
             {importable && <p className={`${quiet} mb-3`}>Leaving another CRM? <DialogClose asChild><Link href="/dashboard/integrations/move" className={textLink}>Bring in the files it exports</Link></DialogClose></p>}
             <FindMore object={object} ctx={ctx} importable={importable} onSearch={onSearch} />

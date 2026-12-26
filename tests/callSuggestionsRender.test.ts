@@ -11,9 +11,10 @@ type Props = {
   type?: string; checked?: boolean; disabled?: boolean;
   onClick?: () => void; onChange?: () => void; ref?: (input: { indeterminate: boolean }) => void;
 };
-const source = ts.transpileModule(readFileSync("src/components/crm/call-suggestions.tsx", "utf8"), {
+const compiled = (path: string) => ts.transpileModule(readFileSync(path, "utf8"), {
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
+const source = compiled("src/components/crm/call-suggestions.tsx"), pickList = compiled("src/components/ui/pick-list.tsx");
 
 function harness() {
   const states: unknown[] = [];
@@ -67,10 +68,12 @@ function harness() {
     "lucide-react": new Proxy({}, { get: () => empty }),
   };
   const exports = {} as { CallSuggestions: (props: { kind: string }) => unknown };
-  runInNewContext(source, { exports, require: (name: string) => {
+  const load = (name: string) => {
     assert.ok(Object.hasOwn(modules, name), name);
     return modules[name];
-  } });
+  };
+  runInNewContext(pickList, { exports: modules["@/components/ui/pick-list"] = {}, require: load });
+  runInNewContext(source, { exports, require: load });
   const render = () => { index = 0; controls.length = 0; exports.CallSuggestions({ kind: "contact" }); };
   const find = (pattern: RegExp) => controls.find((p) => pattern.test(p["aria-label"] ?? ""));
   const checkbox = (pattern: RegExp) => { const control = find(pattern); assert.ok(control, String(pattern)); return control; };

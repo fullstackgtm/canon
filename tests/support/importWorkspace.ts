@@ -101,8 +101,9 @@ export function importWorkspace(base: { account?: Record<string, Values>; contac
       listObjects: async (_org: string, object: string, req: { filter: [{ field: string; value: string[] }] }) => ({
         rows: activities.filter((a) => a.object === object && a.field === req.filter[0].field && req.filter[0].value.includes(a.about)).map((a) => ({ id: a.id, values: { [a.field]: a.about } })), nextCursor: null,
       }),
-      listRegister: async (_org: string, object: "account" | "contact", req: { filter: { field: string; value: string[] }[] }) => {
+      listRegister: async (_org: string, object: "account" | "contact", req: { filter: { field: string; op?: string; value: string[] }[] }) => {
         const { field, value } = req.filter[0];
+        if (req.filter[0].op === "startsWith") return { rows: register(object).filter((r) => req.filter.some((f) => String(r.values[f.field] ?? "").toLowerCase().startsWith(String(f.value).toLowerCase()))) };
         return { rows: register(object).filter((r) => value.includes(String(field === "id" ? r.id : r.values[field])) || (field === "email" && ((r.values.additionalEmails as string[] | undefined) ?? []).some((e) => value.includes(e)))) };
       },
     },

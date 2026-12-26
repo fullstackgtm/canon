@@ -3,7 +3,7 @@
 /** What every file import starts with: the box a file is dropped on, and the steps above it. */
 import { useRef, useState } from "react";
 import { Check, Upload } from "lucide-react";
-import { SHEET_ACCEPT } from "@/lib/sheet-accept";
+import { PEOPLE_ACCEPT, SHEET_ACCEPT } from "@/lib/sheet-accept";
 import { cn } from "@/lib/utils";
 
 /** The dialog's steps, in order; the step it shows is derived from what it holds (no file, mapping, review, started). */
@@ -29,9 +29,10 @@ export function Steps({ at, labels = STEPS }: { at: number; labels?: readonly st
 }
 
 /** The file step: drop a spreadsheet on it or click (or press Enter) to browse. openSpreadsheet refuses one Canon can't read. */
-export function DropZone({ busy, onFile }: { busy: boolean; onFile: (file: File) => void }) {
+export function DropZone({ busy, onFile, people = false }: { busy: boolean; onFile: (file: File) => void; /** Contacts from a phone, Google or Outlook are read here too. */ people?: boolean }) {
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const kinds = people ? "an Excel, CSV or contacts file" : "an Excel or CSV file";
   const take = (picked: File | null | undefined) => {
     if (picked) onFile(picked);
   };
@@ -41,7 +42,7 @@ export function DropZone({ busy, onFile }: { busy: boolean; onFile: (file: File)
       role="button"
       tabIndex={0}
       aria-disabled={busy}
-      aria-label="Drop an Excel or CSV file here, or press Enter to choose one"
+      aria-label={`Drop ${kinds} here, or press Enter to choose one`}
       onClick={browse}
       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); browse(); } }}
       onDragOver={(e) => { e.preventDefault(); if (!busy) setOver(true); }}
@@ -54,10 +55,10 @@ export function DropZone({ busy, onFile }: { busy: boolean; onFile: (file: File)
       )}
     >
       <Upload className="size-5 text-muted-foreground" aria-hidden />
-      <span className="font-medium">{busy ? "Reading your file…" : over ? "Drop to upload" : "Drop an Excel or CSV file here, or click to browse"}</span>
+      <span className="font-medium">{busy ? "Reading your file…" : over ? "Drop to upload" : `Drop ${kinds} here, or click to browse`}</span>
       <span className="text-xs text-muted-foreground">You&apos;ll match columns and review every row before anything is written.</span>
       <span className="text-xs text-muted-foreground">From Google Sheets: choose File, Download, Microsoft Excel (.xlsx).</span>
-      <input ref={input} type="file" accept={SHEET_ACCEPT} aria-label="Spreadsheet file" className="sr-only" tabIndex={-1} disabled={busy}
+      <input ref={input} type="file" accept={people ? PEOPLE_ACCEPT : SHEET_ACCEPT} aria-label="Spreadsheet file" className="sr-only" tabIndex={-1} disabled={busy}
         onChange={(e) => { take(e.target.files?.[0]); e.target.value = ""; }} />
     </div>
   );
