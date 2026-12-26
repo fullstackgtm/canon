@@ -57,6 +57,7 @@ import { resolveProvider } from "../modules/kernel/interfaces.ts";
 import { resolvePipelines } from "../convex/lib/pipelines.ts";
 import { classifyDeals, cleanCell, normalizeDay, parseCsv, plainRecords, readRows } from "../convex/lib/objects/csvImport.ts";
 import { cellCurrencies, columnFormats, numberFromSheet, typedMoney, unsettled } from "../convex/lib/objects/cellFormats.ts";
+import { readCards } from "../src/lib/contacts-file.ts";
 import { listCsv } from "../src/lib/list-csv.ts";
 import { crmSays, joinFields, splitFields } from "../convex/lib/canon/dealJoin.ts";
 import { groupFields, groupOf, isPersonFact, winningFact, type FieldClaim } from "../convex/lib/canon/personHold.ts";
@@ -1680,6 +1681,36 @@ test("what stands below a quote marker never changes how a reply is read", () =>
       return { said: ownWords(body), kind: got.kind, class: got.kind === "reply" ? got.class : null };
     };
     assert.deepEqual(read(tc.draw(gs.arrays(below, { maxSize: 5 }))), read([]));
+  }, settings);
+});
+
+test("a contact card reads back as it was written, in every version, and a broken card never loses its neighbours", () => {
+  const piece = gs.sampledFrom(["Zoë", "Müller", "Łukasz", "山田太郎", "😀", "a", "\\", "\\n", ";", ",", ":", "=", "=C3", " ", "\n", '"', "END", "."]);
+  const words = (tc: Parameters<Parameters<typeof hegel.test>[0]>[0]) => `x${tc.draw(gs.arrays(piece, { maxSize: 6 })).join("")}`;
+  hegel.test((tc) => {
+    const eol = tc.draw(gs.sampledFrom(["\r\n", "\n"]));
+    const write = (version: string, name: string, params: string, text: string) => {
+      const old = version === "2.1", escaped = text.replace(/[\\;,]/g, (c) => (old && c === "," ? c : `\\${c}`));
+      const width = tc.draw(gs.integers({ minValue: 1, maxValue: 75 }));
+      const wrap = (units: string[], join: string) => units.map((u, i) => (i && i % width === 0 ? join + u : u)).join("");
+      if (!old) return wrap([...`${name}${params}:${escaped.replace(/\n/g, "\\n")}`], `${eol} `);
+      const latin = [...escaped].every((c) => c.charCodeAt(0) < 256 && c.length === 1) && tc.draw(gs.booleans());
+      const bytes = [...(latin ? Buffer.from(escaped.replace(/\n/g, "\r\n"), "latin1") : new TextEncoder().encode(escaped.replace(/\n/g, "\r\n")))];
+      const units = bytes.map((b) => (b > 32 && b < 127 && b !== 61 ? String.fromCharCode(b) : `=${b.toString(16).toUpperCase().padStart(2, "0")}`));
+      return `${name}${params};CHARSET=${latin ? "ISO-8859-1" : "UTF-8"};ENCODING=QUOTED-PRINTABLE:${wrap(units, `=${eol}`)}`;
+    };
+    const parts = Array.from({ length: tc.draw(gs.integers({ minValue: 1, maxValue: 4 })) }, (_, i) => {
+      const version = tc.draw(gs.sampledFrom(["2.1", "3.0", "4.0"]));
+      const said = { name: words(tc), company: words(tc), title: words(tc), note: words(tc) };
+      const card = ["BEGIN:VCARD", `VERSION:${version}`, write(version, "FN", "", said.name), write(version, "ORG", "", said.company), write(version, "TITLE", "", said.title),
+        `EMAIL;TYPE=WORK:p${i}@acme.test`, version === "4.0" ? `TEL;VALUE=uri;TYPE="voice,cell":tel:+1555010${i}` : `item1.TEL;CELL:+1555010${i}`, write(version, "NOTE", "", said.note), "END:VCARD"].join(eol);
+      return { card, want: { ...said, emails: [`p${i}@acme.test`], phones: [`+1555010${i}`] } };
+    });
+    const broken = () => tc.draw(gs.sampledFrom(["", "BEGIN:VCARD", "BEGIN:VCARD\nVERSION:3.0\nTITLE:Cut sh", "BEGIN:VCARD\nVERSION:2.1\nTITLE;ENCODING=QUOTED-PRINTABLE:Cut=C3=", "END:VCARD", "BEGIN:VCARD\nPHOTO;BASE64:AAAA\nBBBB\n CCCC", "\u0000;;:\"\n :"]));
+    const file = parts.map((p) => [broken(), p.card].filter(Boolean).join(eol)).join(eol) + eol + broken();
+    const read = readCards(file).filter((c) => c.emails.length);
+    const plain = (s: string) => s.replace(/\r\n/g, "\n");
+    assert.deepEqual(read.map((c) => ({ name: plain(c.name), company: plain(c.company), title: plain(c.title), note: plain(c.notes[0]), emails: c.emails, phones: c.phones.map((p) => p.value) })), parts.map((p) => p.want));
   }, settings);
 });
 

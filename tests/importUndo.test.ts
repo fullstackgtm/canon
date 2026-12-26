@@ -231,6 +231,25 @@ Dan,https://www.linkedin.com/in/dan/,dan@home.test,,,`;
   assert.deepEqual(await skips("Full name,LinkedIn,Company\nJo,https://linkedin.com/in/ann,north.test\nJo,https://linkedin.com/in/jo,north.test"), [], "one name at one company can be two people");
 });
 
+test("someone known by a name and a number alone comes in once, with their company, and comes back out", async () => {
+  const w = importWorkspace({ ...BASE, contact: { ...BASE.contact, con_ann: { fullName: "Ann Ash", phone: "+1 555 010 0100", additionalPhones: ["+1 555 010 0101"] } } });
+  const before = w.seen();
+  const file = `Full name,Company,Email,Phone
+ann ash,,,(555) 010-0101
+Ann Lee,,,+1 555 010 0999
+Bo Birch,Birch Roofing,,+1 555 010 0200`;
+  const { jobId } = await w.load("contact", file, { createCompanies: true });
+  const people = Object.values(w.seen().contact);
+  assert.deepEqual(people.map((p) => p.fullName).sort(), ["Ann Ash", "Ann Lee", "Bo Birch", "Lee"]);
+  const bo = people.find((p) => p.fullName === "Bo Birch")!;
+  assert.deepEqual([bo.phone, w.seen().account[String(bo.at)]?.name], ["+1 555 010 0200", "Birch Roofing"]);
+  const after = w.seen();
+  await w.load("contact", `${file}\nBo Birch,Birch Roofing,bo@birch.test,555 010 0200`, { createCompanies: true });
+  assert.deepEqual(w.seen(), after, "the same people again, one now with an email, add nobody");
+  await w.takeBack(jobId);
+  assert.deepEqual(w.seen(), before);
+});
+
 const CODES = ["account", "deal", "product"].map((apiName) => ({ apiName, customFields: [{ fieldId: "custom.code", apiName: "custom.code", label: "Code", type: "text", unique: true }] }));
 
 test("what an undone record holds is free for the corrected file: an address checked since, and a unique value", async () => {

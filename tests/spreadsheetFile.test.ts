@@ -7,6 +7,7 @@ import { autoMap, cleanCell, parseCsv, plainRecords } from "../convex/lib/object
 import { columnFormats } from "../convex/lib/objects/cellFormats.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import { crc32, zipStore } from "../modules/kernel/xlsx.ts";
+import { contactsCsv, readContacts } from "../src/lib/contacts-file.ts";
 import { openSpreadsheet, tableOf } from "../src/lib/spreadsheet-file.ts";
 import { readXlsx, shownNumber, XLSX_LIMITS, XlsxError } from "../src/lib/xlsx-read.ts";
 
@@ -136,4 +137,33 @@ test("a file that is too much, locked, damaged or no workbook is refused before 
   await assert.rejects(openSpreadsheet(asFile(old, "old.xlsx")), /old \.xls format/);
   await assert.rejects(openSpreadsheet(asFile(new Uint8Array([...old, ...[..."EncryptedPackage"].flatMap((c) => [c.charCodeAt(0), 0])]), "locked.xlsx")), /locked with a password/);
   await assert.rejects(openSpreadsheet(asFile("Name,Domain\nAcme,acme.com", "renamed.xlsx")), /damaged or isn't an Excel workbook/);
+});
+
+test("an address book from a phone, Google or Outlook is read without matching a column, and only who is picked is in the file made of it", async () => {
+  const cards = `BEGIN:VCARD\nVERSION:3.0\nN:Ruiz;Ana;;;\nFN:Ana Ruiz\nORG:Kestrel Roofing;Sales\nTEL;type=WORK:+1 555 010 0100\nTEL;type=CELL:+1 555 010 0101\nTEL;type=WORK,FAX:+1 555 010 0109\nitem1.EMAIL:ana.ruiz.test@gmail.com\nEMAIL;type=WORK:ana@kestrel.test\nBDAY:1990-01-01\nADR;type=HOME:;;1 Elm St;Reno;NV;;\nPHOTO;ENCODING=b:AAAA\n BBBB\nEND:VCARD
+BEGIN:VCARD\nVERSION:3.0\nFN:Bo\nTEL:555-010-0200\nEND:VCARD\nBEGIN:VCARD\nVERSION:3.0\nFN:Bo\nTEL;CELL:(555) 010-0200\nNOTE:Met at the fair\nEND:VCARD\nBEGIN:VCARD\nVERSION:3.0\nTEL:555-010-0300\nEND:VCARD`;
+  const google = `First Name,Middle Name,Last Name,Organization Name,Organization Title,Birthday,Notes,Labels,E-mail 1 - Label,E-mail 1 - Value,Phone 1 - Label,Phone 1 - Value,Phone 2 - Label,Phone 2 - Value,Address 1 - Street,Website 1 - Value
+Ana,,Ruiz,Kestrel Roofing,,1990-01-01,,* myContacts,Work,ana@kestrel.test ::: ana.ruiz.test@gmail.com,Work,+1 555 010 0100,Mobile,+1 555 010 0101,1 Elm St,
+Bo,,,,,,Met at the fair,,,,Mobile,555-010-0200,,,,`;
+  const outlook = `Title,First Name,Last Name,Company,Job Title,Home Street,Business Fax,Business Phone,Home Phone,Mobile Phone,Birthday,E-mail Address,E-mail 2 Address,Notes,Web Page
+Ms,Ana,Ruiz,Kestrel Roofing,,1 Elm St,+1 555 010 0109,+1 555 010 0100,,+1 555 010 0101,1/1/1990,ana@kestrel.test,ana.ruiz.test@gmail.com,,
+,Bo,,,,,,,,555-010-0200,0/0/00,,,Met at the fair,`;
+  for (const [name, text, left] of [["All.vcf", cards, 1], ["contacts.csv", google, 0], ["Outlook.csv", outlook, 0]] as const) {
+    const book = (await readContacts(asFile(text, name)))!;
+    assert.deepEqual([book.contacts.map((c) => c.name), book.atWork, book.left], [["Ana Ruiz", "Bo"], 1, left], name);
+    const [ana, bo] = book.contacts;
+    assert.deepEqual([ana.company, ana.title, ana.emails, ana.phones], ["Kestrel Roofing", "", ["ana@kestrel.test", "ana.ruiz.test@gmail.com"], ["+1 555 010 0101", "+1 555 010 0100"]], name);
+    assert.equal(bo.note, "Met at the fair", name);
+    const [header, ...rows] = parseCsv(contactsCsv([ana], [{ id: "con_1", fullName: "Ana Ruiz", emails: ["ana.ruiz.test@gmail.com"] }]).csv);
+    assert.deepEqual(Object.fromEntries(header.map((h, i) => [h, rows[0][i].replace(/^'/, "")])), { "Full name": "Ana Ruiz", Company: "Kestrel Roofing", Email: "ana.ruiz.test@gmail.com", "Additional emails": "ana@kestrel.test", Phone: "+1 555 010 0101", "Additional phones": "+1 555 010 0100" }, name);
+    assert.equal(rows.length, 1);
+  }
+  // Canon has the address under a name that can't be told to be theirs: neither renamed nor added again.
+  const [bob] = (await readContacts(asFile("BEGIN:VCARD\nVERSION:3.0\nFN:Bob Jones\nEMAIL:jones@kestrel.test\nTEL:555-010-0400\nEND:VCARD", "Bob.vcf")))!.contacts;
+  assert.deepEqual(contactsCsv([bob], [{ id: "con_2", fullName: "Robert Jones", emails: ["jones@kestrel.test"] }]), { csv: contactsCsv([]).csv, people: 0, unsure: [{ name: "Bob Jones", as: "Robert Jones" }] });
+  // Nor when the card of the person Canon knows takes the address first.
+  assert.deepEqual(contactsCsv([{ ...bob, name: "Robert Jones", phones: [] }, bob], [{ id: "con_2", fullName: "Robert Jones", emails: ["jones@kestrel.test"] }]).unsure.map((p) => p.name), ["Bob Jones"]);
+  // Another tool's list of people has columns only the matching step can take.
+  assert.equal(await readContacts(asFile("First Name,Last Name,Company,Title,Email Address,Mobile Phone,Lead Status\nAna,Ruiz,Kestrel,CEO,ana@kestrel.test,1,New", "leads.csv")), null);
+  assert.equal(await readContacts(asFile("Name,Email,Phone\nAna,ana@kestrel.test,1", "list.csv")), null);
 });

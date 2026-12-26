@@ -15,6 +15,7 @@ import { useViewerSession } from "@/components/shell/viewer-session";
 import { announceDealStage } from "@/components/records/record-context";
 import { typedMoney } from "../../../convex/lib/objects/cellFormats";
 import { viewerToast } from "@/lib/viewer-toast";
+import { PickBar, PICK_PAGE, ShowMore } from "@/components/ui/pick-list";
 import { cn, formatCurrency, getErrorMessage } from "@/lib/utils";
 import { SafeExternalLink } from "@/components/ui/safe-external-link";
 import { safeHttpUrl } from "@/lib/safeUrl";
@@ -41,8 +42,6 @@ const SOURCES: Array<{ value: Source; label: string }> = [
 ];
 const sourceOf = (g: Group): Source | null => g.source;
 
-/** Suggestions the list renders at a time; "Show more" adds this many. */
-const PAGE = 40;
 /** Suggestions one create takes (convex/callSuggestions.ts CREATE_MAX) and one dismiss takes (DISMISS_MAX). */
 const CREATE_CHUNK = 25;
 const DISMISS_CHUNK = 250;
@@ -109,7 +108,7 @@ export function CallSuggestions({ kind: initialKind, className, defaultOpen = fa
   const [open, setOpen] = useState(defaultOpen);
   const [kind, setKind] = useState<Kind | "all">(initialKind ?? "all");
   const [source, setSource] = useState<Source | "all">("all");
-  const [shown, setShown] = useState(PAGE);
+  const [shown, setShown] = useState(PICK_PAGE);
   const [chosen, setPicked] = useState<Set<string> | null>(null);
   const [websites, setWebsites] = useState<Record<string, string>>({});
   const [deals, setDeals] = useState<Record<string, DealEdit>>({});
@@ -148,7 +147,6 @@ export function CallSuggestions({ kind: initialKind, className, defaultOpen = fa
     budget -= g.suggestions.length;
   }
   const rows = groups.reduce((n, g) => n + g.suggestions.length, 0);
-  const allPicked = onScreen.length > 0 && selected.length === onScreen.length;
 
   const pick = (change: (held: Set<string>) => Set<string>) => setPicked((held) => change(held ?? picked));
   const toggle = (id: string) => pick((p) => {
@@ -289,25 +287,19 @@ export function CallSuggestions({ kind: initialKind, className, defaultOpen = fa
         <div className={cn(!callId && "border-t border-border")}>
           {!callId && <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-4 py-2" data-testid="call-suggestions-filters">
             <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Source">
-              <button type="button" className={chip(source === "all")} aria-pressed={source === "all"} onClick={() => { setSource("all"); setShown(PAGE); }}>All sources · {total}</button>
+              <button type="button" className={chip(source === "all")} aria-pressed={source === "all"} onClick={() => { setSource("all"); setShown(PICK_PAGE); }}>All sources · {total}</button>
               {SOURCES.map((src) => bySource(src.value) > 0 && (
-                <button key={src.value} type="button" className={chip(source === src.value)} aria-pressed={source === src.value} onClick={() => { setSource(src.value); setShown(PAGE); }}>{src.label} · {bySource(src.value)}</button>
+                <button key={src.value} type="button" className={chip(source === src.value)} aria-pressed={source === src.value} onClick={() => { setSource(src.value); setShown(PICK_PAGE); }}>{src.label} · {bySource(src.value)}</button>
               ))}
             </div>
             <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Kind">
-              <button type="button" className={chip(kind === "all")} aria-pressed={kind === "all"} onClick={() => { setKind("all"); setShown(PAGE); }}>Everything</button>
+              <button type="button" className={chip(kind === "all")} aria-pressed={kind === "all"} onClick={() => { setKind("all"); setShown(PICK_PAGE); }}>Everything</button>
               {KINDS.map((k) => count(k.value) > 0 && (
-                <button key={k.value} type="button" className={chip(kind === k.value)} aria-pressed={kind === k.value} onClick={() => { setKind(k.value); setShown(PAGE); }}>{k.label} · {count(k.value)}</button>
+                <button key={k.value} type="button" className={chip(kind === k.value)} aria-pressed={kind === k.value} onClick={() => { setKind(k.value); setShown(PICK_PAGE); }}>{k.label} · {count(k.value)}</button>
               ))}
             </div>
           </div>}
-          <div className="flex flex-wrap items-center gap-2 border-b border-border bg-muted/30 px-4 py-2 text-sm" data-testid="call-suggestions-bulk">
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={allPicked} disabled={Boolean(busy) || !onScreen.length} aria-label="Select all in this filter"
-                onChange={() => pick((p) => (allPicked ? new Set([...p].filter((id) => !live.has(id))) : new Set([...p, ...onScreen])))} />
-              {selected.length ? `${selected.length} selected` : `Select all ${onScreen.length}`}
-            </label>
-            <span className="flex-1" />
+          <PickBar onScreen={onScreen} picked={picked} count={selected.length} label="Select all in this filter" disabled={Boolean(busy)} onPick={setPicked}>
             {busy && <span className="flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" /> {busy}</span>}
             <button type="button" disabled={Boolean(busy) || !selected.length} onClick={() => accept(selected)}
               className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
@@ -317,7 +309,7 @@ export function CallSuggestions({ kind: initialKind, className, defaultOpen = fa
               className="inline-flex items-center gap-1.5 rounded-lg border border-input px-3 py-1.5 text-sm hover:bg-muted disabled:opacity-50">
               <X className="h-4 w-4" /> Dismiss selected
             </button>
-          </div>
+          </PickBar>
           {page.length ? page.map(({ group: g, displayed }) => (
             <MeetingSuggestions key={g.key} group={g} displayed={displayed} canCreateDeals={canCreateDeals} canResearch={data.canResearch} busy={Boolean(busy)} picked={picked} toggle={toggle}
               toggleGroup={() => toggleGroup(displayed)}
@@ -325,11 +317,7 @@ export function CallSuggestions({ kind: initialKind, className, defaultOpen = fa
               deal={dealEdit(g)} setDeal={(d) => setDeals((all) => ({ ...all, [g.key]: d }))}
               onFound={(id) => pick((p) => new Set(p).add(id))} />
           )) : <p className="px-4 py-3 text-sm text-muted-foreground">Nothing in this filter.</p>}
-          {rows > shown && (
-            <button type="button" onClick={() => setShown((n) => n + PAGE)} className="w-full border-t border-border px-4 py-2 text-sm text-muted-foreground hover:bg-muted/50">
-              Show {Math.min(PAGE, rows - shown)} more ({rows - shown} not shown)
-            </button>
-          )}
+          <ShowMore hidden={rows - shown} onMore={() => setShown((n) => n + PICK_PAGE)} />
         </div>
       )}
     </section>

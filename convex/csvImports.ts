@@ -49,7 +49,8 @@ import {
   type ImportWrite, type RegisterCompany, type RowOutcome,
 } from "./lib/objects/csvImport";
 import { companyColumnOf, knownHeaders, planNewFields, proposeColumns, type ColumnProposal, type NewColumn, type PlannedField } from "./lib/objects/csvNewFields";
-import { isCustomField } from "./lib/objects/listSpec";
+import { FILTERS_MAX, isCustomField, type ListFilter } from "./lib/objects/listSpec";
+import { samePhone } from "./lib/dialer/telnyx";
 import { newColumnArg, openNewFields, plannedFieldArg } from "./lib/csvNewFieldStore";
 import { researchFieldSlugs } from "./dataModel";
 import {
@@ -79,6 +80,8 @@ import type { RecordClient } from "./lib/recordClient";
 const WRITE_BATCH = 20;
 /** Dedupe keys per register lookup: the list's `in` filter takes up to 500 values and returns up to 200 rows. */
 const LOOKUP_BATCH = 100;
+/** The most names looked up in any case. */
+const ANY_CASE_NAMES = 2_000;
 /** Company cells per register lookup, by domain and by name: a name may match several companies. */
 const COMPANY_LOOKUP_BATCH = 50;
 /** Canon deals one name may match; the same name past this many is not looked at. */
@@ -487,6 +490,20 @@ export const claimUpload = mutation({
   },
 });
 
+/** Take back an uploaded file no import was started from: someone went back to pick other people. */
+export const discardUpload = mutation({
+  args: { storageId: v.id("_storage") },
+  handler: async (ctx, args) => {
+    const user = await requireUser(ctx);
+    if (!can(user, "imports.run")) throw new ConvexError(refusal("imports.run"));
+    const claim = await ctx.db.query("csvUploads").withIndex("by_storageId", (q) => q.eq("storageId", args.storageId)).unique();
+    if (!claim || claim.orgId !== user.orgId || claim.jobId) return null;
+    await ctx.db.delete(claim._id);
+    await ctx.storage.delete(args.storageId);
+    return null;
+  },
+});
+
 export const uploadOwner = internalQuery({
   args: { storageId: v.id("_storage") },
   handler: async (ctx, args) => (await ctx.db.query("csvUploads").withIndex("by_storageId", (q) => q.eq("storageId", args.storageId)).unique())?.orgId ?? null,
@@ -518,11 +535,14 @@ const matchOf = (object: PartyObject, r: RegisterListRow): ImportMatch => ({
 });
 
 /** One value can match several rows. Don't miss a conflicting alias or a company name on the next page. */
-async function matchingRows(client: RecordClient, ws: string, object: PartyObject, field: string, value: readonly string[]) {
+const matchingRows = (client: RecordClient, ws: string, object: PartyObject, field: string, value: readonly string[]) =>
+  rowsWhere(client, ws, object, [{ field, op: "in", value }]);
+
+async function rowsWhere(client: RecordClient, ws: string, object: PartyObject, filter: ListFilter[]) {
   const rows: RegisterListRow[] = [];
   let cursor: string | undefined;
   do {
-    const page = await client.listRegister(ws, object, { filter: [{ field, op: "in", value }], limit: 200, cursor });
+    const page = await client.listRegister(ws, object, { filter, limit: 200, cursor });
     rows.push(...page.rows);
     cursor = page.nextCursor ?? undefined;
   } while (cursor);
@@ -1212,8 +1232,22 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
     });
     const known = unkeyed.length ? (await lookupNamed(client, a.orgId, unkeyed.map(r => r.name))).at : new Set<string>();
     const repeats = new Set(unkeyed.flatMap(r => r.at.some(id => known.has(nameAt(r.name, id))) ? [r.row] : []));
-    if (repeats.size) read = read.map((r): ReadRow => repeats.has(r.row)
-      ? { kind: "skip", row: r.row, reason: `Already at this company. ${CHANGE_IN_CANON}` } : r);
+    // Nor does anything but a name and a number say who someone from an address book is, even once the card has an email.
+    const numbered = move ? [] : read.flatMap(r => r.kind === "read" && !r.identityError && !(r.key && matches.has(r.key)) && !again.has(r.row) && !profiled.has(r.row) && !repeats.has(r.row)
+      && typeof r.values.fullName === "string" && allValuesOf(r.values.phone, r.values.additionalPhones).length ? [{ row: r.row, name: r.values.fullName, phones: allValuesOf(r.values.phone, r.values.additionalPhones) }] : []);
+    const names = [...new Set(numbered.map(r => r.name))];
+    const namesakes = new Map<string, RegisterListRow[]>();
+    // Whatever the case it is written in, which takes smaller questions: past an address book's size, only as written.
+    const size = names.length > ANY_CASE_NAMES ? LOOKUP_BATCH : FILTERS_MAX;
+    for (let i = 0; i < names.length; i += size) for (const p of await rowsWhere(client, a.orgId, "contact", size === LOOKUP_BATCH ? [{ field: "fullName", op: "in", value: names.slice(i, i + size) }]
+      : names.slice(i, i + size).map((value, g) => ({ field: "fullName", op: "startsWith", value, orGroup: g + 1 })))) {
+      const name = String(p.values.fullName ?? "").toLowerCase();
+      namesakes.set(name, [...(namesakes.get(name) ?? []), p]);
+    }
+    const reached = new Set(numbered.flatMap(r => (namesakes.get(r.name.toLowerCase()) ?? [])
+      .some(p => allValuesOf(p.values.phone, p.values.additionalPhones).some(known => r.phones.some(phone => samePhone(known, phone)))) ? [r.row] : []));
+    if (repeats.size || reached.size) read = read.map((r): ReadRow => repeats.has(r.row) || reached.has(r.row)
+      ? { kind: "skip", row: r.row, reason: `Already ${repeats.has(r.row) ? "at this company" : "in Canon with this name and number"}. ${CHANGE_IN_CANON}` } : r);
   }
   if (target.kind === "party" && target.object === "account") {
     // The same for a company with no website: its name is all an edited copy of the file has to find it by.

@@ -3,7 +3,10 @@
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { applyCsvStages, chooseCsvFile } from "./csv-operations";
 import { openSpreadsheet, tableOf, type SheetChoice, type SheetTable, type Spreadsheet } from "@/lib/spreadsheet-file";
+import { contactsCsv, KEPT_COLUMNS, readContacts, type Contact, type ContactsFile, type HeldPerson } from "@/lib/contacts-file";
 import { SheetReading, TabChoice } from "./sheet-choices";
+import { ContactsHelp } from "./contacts-help";
+import { ContactsPick, pickedOf } from "./contacts-pick";
 
 import Link from "next/link";
 import { Fragment, useEffect, useRef, useState } from "react";
@@ -49,6 +52,13 @@ const REQUIRED: Record<string, readonly string[]> = { account: ["name"], contact
 const ORDER = ["account", "contact", "deal"];
 /** How far ahead a new deal closes when the file has no close date and nobody picks one. */
 const CLOSE_DAYS = 90;
+/** The steps of an address book: its columns are Canon's to match, and who comes in is the person's to say. */
+/** Who was left out because their address is someone else's in Canon, the first few by name. */
+const notSure = (people: ReadonlyArray<{ name: string; as: string }>) =>
+  `Left out, because Canon has their email under another name: ${people.slice(0, 5).map((p) => `${p.name} (${p.as})`).join(", ")}${people.length > 5 ? ` and ${n(people.length - 5)} more` : ""}.`;
+const PEOPLE_STEPS = ["Upload", "Pick people", "Review", "Import"] as const;
+/** Addresses one lookup takes (addRecords.lookup). */
+const LOOKUP = 1000;
 /** What a deal row whose Owner names no member does: the importer owns it, the owner is added first, or it is skipped. */
 type UnknownOwners = "mine" | "add" | "skip";
 
@@ -114,6 +124,11 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
   const [table, setTable] = useState<SheetTable | null>(start?.table ?? null);
   const [asking, setAsking] = useState<Spreadsheet | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
+  /** An address book, and who in it was picked, by place. Only they go into the file the import reads. */
+  const [book, setBook] = useState<{ file: File; read: ContactsFile } | null>(null);
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  /** Those picked whose address Canon has under another name. They stay out of the file. */
+  const [unsure, setUnsure] = useState<Array<{ name: string; as: string }>>([]);
   const job = useQuery(api.csvImports.job, jobId && file ? { jobId, storageId: file.storageId } : "skip");
   const [result, setResult] = useState<Preview | null>(null);
   // The first values of each column, read from the file here, so a mapping can be checked against what it holds.
@@ -166,6 +181,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
   const eitherName = object === "deal" && !move && has("company") ? nameOrPerson(result?.header ?? [])[0] : undefined;
   const readAs = eitherName === undefined ? null : mapping[eitherName] === "contactName" && !has("name") ? "person" : mapping[eitherName] === "name" && !has("contactName") ? "deal" : null;
   const isActivity = object === "activity";
+  const takesPeople = !move && ORDER.includes(object);
   const companyMapped = !isActivity && (has("company") || has("companies"));
   // What else the file holds: imports to run before this one, and the one to go on to.
   const also = (result?.also ?? []).filter((o) => !imported.includes(o.object));
@@ -209,14 +225,15 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
     setBusy(false);
     setRefusal(getErrorMessage(cause));
   };
-  const read = (sheet: SheetTable, next: "map" | "review" = "map") => chooseCsvFile(session, sheet.file, { ...options, valueMap: [...valueMap] }, ({ file, preview, samples }) => {
+  const read = (sheet: SheetTable, next: "map" | "review" = "map") => chooseCsvFile(session, sheet.file, { ...options, valueMap: [...valueMap], ...(book ? { createCompanies: true } : {}) }, ({ file, preview, samples, newFields: asNew }) => {
     setTable(sheet);
     setAsking(null);
     setSamples(samples);
     setFile(file);
     setFields(preview.fields);
     setFormats([]);
-    showPreview(preview, { ...options, mapping: [...preview.mapping], valueMap: [...valueMap], newFields: [] });
+    showPreview(preview, { ...options, ...(book ? { createCompanies: true } : {}), mapping: [...preview.mapping], valueMap: [...valueMap], newFields: asNew });
+    if (asNew.length) onKeep(Object.fromEntries(asNew.map(({ column, label, type }) => [columnKey(preview.header, column), { object, label, type }])));
     const known = new Set(preview.header.flatMap((h) => kept.current.get(h) ?? []));
     setStep(next);
     const again = table?.sheet === sheet.sheet;
@@ -225,7 +242,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
     const taken = new Set(chosen.current.values());
     found.current = preview.header.map((h, i) => (kept.current.has(h) ? kept.current.get(h)! : known.has(preview.mapping[i] ?? "") ? null : preview.mapping[i]));
     setMapping(found.current.map((m, i) => (chosen.current.has(i) ? chosen.current.get(i)! : m && taken.has(m) && !JOINED.has(m) ? null : m)));
-  }, refused);
+  }, refused, book && permissions?.canCreateFields ? ({ header, mapping, columns }) => header.flatMap((name, column) => (KEPT_COLUMNS.includes(name) && !mapping[column] ? [{ column, label: columns.find((c) => c.column === column)?.labels.contact ?? name, type: "text" as const }] : [])) : undefined);
   const take = (sheet: Spreadsheet, choice: SheetChoice, next?: "map" | "review"): undefined => {
     let table: SheetTable;
     try { table = tableOf(sheet, choice); } catch (cause) { return refused(cause); }
@@ -237,10 +254,43 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
     if (!session.isActive()) return;
     setBusy(true);
     setRefusal(null);
-    void session.run((client) => client.step(() => openSpreadsheet(chosen)), (sheet) => {
+    void session.run((client) => client.step(async () => {
+      const people = takesPeople ? await readContacts(chosen) : null;
+      return people ?? await openSpreadsheet(chosen);
+    }), (sheet) => {
+      if ("contacts" in sheet) {
+        // An address book holds people, whichever import it was dropped on.
+        if (object !== "contact") {
+          onGo({ object: "contact", label: plural("contact"), start: { file: chosen }, imported: false });
+          return;
+        }
+        setBusy(false);
+        setBook({ file: chosen, read: sheet });
+        setPicked(new Set());
+        return;
+      }
       if (sheet.tabs.length === 1) return take(sheet, { tab: 0 }, next);
       setBusy(false);
       setAsking(sheet);
+    }, refused);
+  };
+  /** On to the review with who was picked. Only their addresses are looked up, to find each by the one Canon has. */
+  const reviewPicked = (people: Contact[]) => {
+    if (!book || !session.isActive()) return;
+    setBusy(true);
+    setRefusal(null);
+    const addresses = [...new Set(people.flatMap((p) => p.emails))];
+    void session.run(async (client) => {
+      const held: HeldPerson[] = [];
+      for (let i = 0; i < addresses.length; i += LOOKUP) held.push(...(await client.action(api.addRecords.lookup, { domains: [], names: [], emails: addresses.slice(i, i + LOOKUP), linkedinUrls: [] })).people);
+      const made = contactsCsv(people, held);
+      if (!made.people) throw new Error(`${notSure(made.unsure)} Pick someone else, or change them in Canon.`);
+      const file = new File([made.csv], `${book.file.name}, ${made.people} picked`, { type: "text/csv" });
+      return { sheet: await client.step(() => openSpreadsheet(file)), unsure: made.unsure };
+    }, ({ sheet, unsure }) => {
+      setUnsure(unsure);
+      setCreateCompanies(true);
+      void read(tableOf(sheet, { tab: 0 }), "review");
     }, refused);
   };
   /** Read the same file another way. Its columns keep the choices made for them. */
@@ -265,6 +315,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
 
   const close = () => {
     if (job?.status === "completed") announceRecordsSaved(session, []);
+    discard();
     onClose();
   };
 
@@ -275,10 +326,17 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
     onGo({ object: next, label: plural(next), start: { file: table.sheet.file, table }, imported: held });
   };
 
+  /** Picked people nobody imports don't stay on the server. */
+  const discard = () => {
+    if (book && file && !jobId) void session.run((client) => client.mutation(api.csvImports.discardUpload, { storageId: file.storageId }), () => undefined, () => undefined);
+  };
+
   /** Back to the drop zone to pick another file, or a corrected copy of this one: the choices made so far stay. */
   const replace = () => {
     // Only what someone chose: another file's columns are matched for what they are there.
     result?.header.forEach((h, i) => { if (mapping[i] !== found.current[i]) kept.current.set(h, mapping[i]); });
+    if (book) { discard(); onKeep({}); }
+    setBook(null);
     setFile(null);
     setTable(null);
     setRefusal(null);
@@ -288,6 +346,15 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
     setStep("map");
     setChoices({});
     setFormats([]);
+  };
+
+  /** Back to who is picked, with the same people ticked. */
+  const repick = () => {
+    discard();
+    setFile(null);
+    setTable(null);
+    setResult(null);
+    setStep("map");
   };
 
   const check = (asked: Request, then?: () => void) => {
@@ -368,13 +435,20 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl [&>*]:min-w-0">
         <DialogHeader>
           <DialogTitle ref={title} tabIndex={-1} className="outline-none">Import {label}{move && ` from ${move.label}`}</DialogTitle>
-          <DialogDescription className="max-w-none!">{move ? `The IDs in ${move.label}'s files say which rows are the same record and which belong together. Importing a file again adds nothing twice.` : MATCH_RULES[object] ?? RECORD_RULE} Empty cells never clear a value.</DialogDescription>
+          <DialogDescription className="max-w-none!">{move ? `The IDs in ${move.label}'s files say which rows are the same record and which belong together. Importing a file again adds nothing twice.` : book ? "Someone already in Canon, by email or by the same name and number, isn't added again." : MATCH_RULES[object] ?? RECORD_RULE} Empty cells never clear a value.</DialogDescription>
         </DialogHeader>
-        <Steps at={at} />
+        <Steps at={book && at === 1 ? 2 : at} labels={book ? PEOPLE_STEPS : undefined} />
 
-        {at === 1 && (
+        {at === 1 && book && (
+          <>
+            <ContactsPick book={book.read} fileName={book.file.name} picked={picked} disabled={busy} mayAddFields={permissions?.canCreateFields !== false} onPick={setPicked} />
+            {refusal && <p role="alert" className="border-l-2 border-destructive bg-destructive/5 px-2 py-1 text-xs">{refusal}</p>}
+          </>
+        )}
+        {at === 1 && !book && (
           <div className="space-y-2">
-            {asking ? <TabChoice sheet={asking} disabled={busy} onPick={(tab) => take(asking, { tab })} /> : <DropZone busy={busy} onFile={choose} />}
+            {asking ? <TabChoice sheet={asking} disabled={busy} onPick={(tab) => take(asking, { tab })} /> : <DropZone busy={busy} onFile={choose} people={takesPeople} />}
+            {!asking && takesPeople && <ContactsHelp />}
             {refusal && <p role="alert" className="border-l-2 border-destructive bg-destructive/5 px-2 py-1 text-xs">{refusal}</p>}
             <p className="flex flex-wrap gap-x-4 text-xs">
               {asking && <button type="button" className="underline" disabled={busy} onClick={() => { setAsking(null); setRefusal(null); }}>Choose another file</button>}
@@ -396,6 +470,8 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
 
         {(at === 2 || at === 3) && table && <SheetReading table={table} disabled={busy} onChange={at === 2 ? reread : undefined} />}
         {(at === 2 || at === 3) && refusal && <p role="alert" className="border-l-2 border-destructive bg-destructive/5 px-2 py-1 text-xs">{refusal}</p>}
+
+        {at === 3 && book && unsure.length > 0 && <p role="status" className="border-l-2 border-border bg-muted/50 px-2 py-1 text-xs">{notSure(unsure)}</p>}
 
         {(at === 2 || at === 3) && result?.encodingWarning && (
           <p role="status" className="text-sm">{result.encodingWarning}</p>
@@ -710,11 +786,12 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
             {done && result && <LeftOut result={result} mapping={mapping} kept={keptColumns} object={object} imported={imported} plural={plural} />}
             {toBuyers && <p>{search.mayRun ? "Next: the people to contact at these companies. Canon can look for them, and you choose who to add."
               : search.on ? `Next: the people to contact at these companies. ${WHO_CAN_SEARCH}` : "Next: add the people you know at these companies, by hand or from a file."}</p>}
+            {done && book && <p>Next: Home says who to call first, with the number to call.</p>}
             {done && after && <p>Next in this file: {plural(after.object)} ({columnNames([...new Set([...after.columns, ...keptFor(after.object)])])}).</p>}
           </div>
         )}
 
-        <DialogFooter className="max-sm:[&>button]:min-h-11 max-sm:[&>button]:text-sm">
+        <DialogFooter className={cn("max-sm:[&>button]:min-h-11 max-sm:[&>button]:text-sm", at === 1 && book && "sticky -bottom-6 z-10 -mx-6 -mb-6 border-t border-border bg-background px-6 py-3")}>
           {at === 4 ? (
             <>
               {object === "deal" && job?.status === "failed" && (
@@ -724,7 +801,10 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
               {toBuyers && (search.mayRun || (!search.on && search.mayAdd)) && (
                 <button type="button" onClick={() => { close(); router.push(FIND_BUYERS_HREF); }} className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")}>{search.mayRun ? "Find their buyers" : "Add their people"}</button>
               )}
-              {done && !after && !toBuyers && madeHere.length > 0 && (
+              {done && book && (
+                <button type="button" onClick={() => { close(); router.push("/dashboard/home"); }} className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")}>See who to call first</button>
+              )}
+              {done && !book && !after && !toBuyers && madeHere.length > 0 && (
                 <button type="button" onClick={() => { close(); router.push(customColumnsHref(object, madeHere.map((c) => c.apiName))); }} className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")}>See {madeHere.length === 1 ? "it" : "them"} in {plural(object)}</button>
               )}
               {done && after && (
@@ -733,7 +813,15 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
             </>
           ) : (
             <>
-              {at === 3 ? <button type="button" disabled={busy} onClick={() => setStep("map")} className={btn}>Back</button> : <button type="button" onClick={close} className={btn}>Cancel</button>}
+              {at === 3 ? <button type="button" disabled={busy} onClick={book ? repick : () => setStep("map")} className={btn}>Back</button> : <button type="button" onClick={close} className={cn(btn, book && "max-sm:hidden")}>Cancel</button>}
+              {at === 1 && book && (
+                <>
+                  <button type="button" disabled={busy} onClick={replace} className={btn}>Choose another file</button>
+                  <button type="button" disabled={busy || !picked.size} onClick={() => reviewPicked(pickedOf(book.read, picked))} className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")}>
+                    {busy ? "Checking…" : picked.size ? `Next: review ${n(picked.size)} ${picked.size === 1 ? "person" : "people"}` : "Pick who you sell to"}
+                  </button>
+                </>
+              )}
               {at === 2 && (
                 <button
                   type="button"

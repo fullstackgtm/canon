@@ -101,6 +101,17 @@ test("revocation aborts a pending CSV upload and prevents the claim or preview",
   assert.deepEqual(f.trace, ["csvImports:generateUploadUrl", "post"]);
 });
 
+test("a file whose preview fails does not stay on the server", async (t) => {
+  const f = fixture(async (name) => {
+    await f.step(name, null);
+    if (name === "csvImports:preview") throw new Error("preview unavailable");
+    return "https://upload.invalid";
+  });
+  t.mock.method(globalThis, "fetch", async () => Response.json({ storageId: "file" }));
+  assert.equal(await chooseCsvFile(f.session, new File(["Name\nAlice"], "data.csv"), { object: "contact" }, f.publish, f.fail), "failed");
+  assert.deepEqual(f.trace, ["csvImports:generateUploadUrl", "csvImports:claimUpload", "csvImports:preview", "csvImports:discardUpload", "failed"]);
+});
+
 test("a committed stage mapping survives preview failure, but a late save cannot start a preview", async () => {
   for (const stop of [undefined, "pipelines:save", "csvImports:preview"]) {
     const f = fixture(async (name) => {

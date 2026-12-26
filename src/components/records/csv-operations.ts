@@ -10,7 +10,8 @@ import type { CsvFormatChoice } from "./csv-formats";
 
 type Preview = FunctionReturnType<typeof api.csvImports.preview>;
 type PreviewArgs = FunctionArgs<typeof api.csvImports.preview>;
-type SelectedFile = { file: { name: string; storageId: Id<"_storage"> }; preview: Preview; samples: string[][] };
+type NewFields = NonNullable<PreviewArgs["newFields"]>;
+type SelectedFile = { newFields: NewFields; file: { name: string; storageId: Id<"_storage"> }; preview: Preview; samples: string[][] };
 const SAMPLE_ROWS = 5;
 
 export function chooseCsvFile(
@@ -19,6 +20,8 @@ export function chooseCsvFile(
   options: Omit<PreviewArgs, "storageId" | "mapping" | "stageMap">,
   publish: (selection: SelectedFile) => undefined,
   onError: (cause: unknown) => undefined,
+  /** The columns to keep as new fields, once it is known which of the file's columns Canon has none for. */
+  keep?: (first: Preview) => NewFields,
 ) {
   return session.run(async (client) => {
     const url = await client.mutation(api.csvImports.generateUploadUrl, {});
@@ -30,9 +33,17 @@ export function chooseCsvFile(
     const bytes = await client.step(() => picked.arrayBuffer());
     const digest = await client.step(() => crypto.subtle.digest("SHA-256", bytes));
     await client.mutation(api.csvImports.claimUpload, { storageId, sha256: btoa(String.fromCharCode(...new Uint8Array(digest))) });
-    const preview = await client.action(api.csvImports.preview, { ...options, storageId });
+    const { preview, newFields } = await (async () => {
+      const first = await client.action(api.csvImports.preview, { ...options, storageId });
+      const newFields = keep?.(first) ?? [];
+      return { newFields, preview: newFields.length ? await client.action(api.csvImports.preview, { ...options, storageId, mapping: [...first.mapping], newFields }) : first };
+    })().catch(async (cause: unknown) => {
+      // Nobody is given this file to import or take back, so it doesn't stay.
+      await client.mutation(api.csvImports.discardUpload, { storageId }).catch(() => undefined);
+      throw cause;
+    });
     const sample = decodeCsv(bytes).slice(0, 65536);
-    return { file: { name: picked.name, storageId }, preview, samples: parseCsv(sample).slice(1).filter((row) => row.some((cell) => cell.trim())).slice(0, SAMPLE_ROWS) };
+    return { file: { name: picked.name, storageId }, newFields, preview, samples: parseCsv(sample).slice(1).filter((row) => row.some((cell) => cell.trim())).slice(0, SAMPLE_ROWS) };
   }, publish, onError);
 }
 
