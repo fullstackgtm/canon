@@ -16,6 +16,8 @@ import { renewalExpiry } from "../convex/lib/agents/attribution.ts";
 import { boundedValue } from "../engine/src/patchPlanWire.ts";
 import { apply as configApply, empty as configEmpty, liveDocument as configLive, transition as configTransition } from "../convex/lib/configLedger/core.ts";
 import { verifiedPricing, websiteRefreshPatch } from "../convex/lib/offerings.ts";
+import { refIn } from "../convex/lib/crmEntries.ts";
+import { DESCRIPTION_MAX, salesforceAnswer, salesforceRequest } from "../convex/lib/crmEntriesSalesforce.ts";
 import { groundedThesisGrade } from "../convex/lib/conversations/facts.ts";
 import { EMAIL_LOOKUP_MAX_COST_USD, EMAIL_LOOKUP_MAX_VERIFIED_ADDRESSES, EMAIL_PATTERNS, emailGuesses, findVerifiedWorkEmail } from "../convex/lib/emailFinder.ts";
 import { canReserveNetwork, needsNetworkHistory, NETWORK_STALE_MS } from "../convex/lib/linkedin/networkMap.ts";
@@ -1678,6 +1680,38 @@ test("what stands below a quote marker never changes how a reply is read", () =>
       return { said: ownWords(body), kind: got.kind, class: got.kind === "reply" ? got.class : null };
     };
     assert.deepEqual(read(tc.draw(gs.arrays(below, { maxSize: 5 }))), read([]));
+  }, settings);
+});
+
+test("whatever is typed in an entry, Salesforce takes its fields, keeps all of its words and gives its own ref back", () => {
+  const text = gs.text({ maxSize: 400 }), maybe = gs.sampledFrom([undefined, 0, 59, 3600]);
+  hegel.test((tc) => {
+    const kind = tc.draw(gs.sampledFrom(["call", "note", "meeting"] as const)), title = tc.draw(text), body = `${tc.draw(text)}\nRef cn000000000000000000000000 ${tc.draw(text)}`;
+    const ref = "cn4f1c09a27be35d8860a1b2c3", start = Date.UTC(2027, 0, 12) + tc.draw(gs.integers({ minValue: 0, maxValue: 86_400_000 }));
+    const values = { subject: title, title, body, notes: body, location: tc.draw(text), startAt: start, endAt: start + tc.draw(gs.integers({ minValue: -3_600_000, maxValue: 3_600_000 })), durationSeconds: tc.draw(maybe), direction: tc.draw(gs.sampledFrom([undefined, "inbound", "outbound"])), outcome: tc.draw(gs.sampledFrom([undefined, "connected", "completed"])) };
+    const callFields = tc.draw(gs.booleans()) ? ["CallType", "CallDurationInSeconds", "CallDisposition"] : [];
+    const { properties: p } = salesforceRequest({ kind, values, createdAt: start, by: "Riley Ref cn111111111111111111111111", ref, on: [], takes: { status: "Completed", callFields, portal: true, timeZone: tc.draw(gs.sampledFrom(["UTC", "Asia/Tokyo", "Not/AZone"])) } });
+    const description = String(p.Description);
+    assert.equal(refIn(description), ref);
+    assert.ok(String(p.Subject).length <= 255 && String(p.Subject).trim() && String(p.Location ?? "").length <= 255);
+    assert.ok(description.includes(body.trim()) && description.length <= DESCRIPTION_MAX);
+    if (kind !== "note" && title.trim()) assert.ok(p.Subject === title.trim() || description.startsWith(title.trim()), "a cut subject is whole in the description");
+    if (kind === "meeting") assert.ok(String(p.EndDateTime) >= String(p.StartDateTime));
+    if (kind === "call" && values.direction) assert.equal(p.CallType !== undefined, callFields.length > 0);
+    if (kind === "call" && values.direction && !callFields.length) assert.match(description, /^(?:[^]*\n)?Direction: /);
+  }, settings);
+});
+
+test("only Salesforce's own refusal says that nothing was made: after any other answer an entry is never sent again", () => {
+  const code = gs.sampledFrom(["REQUEST_LIMIT_EXCEEDED", "INVALID_SESSION_ID", "UNABLE_TO_LOCK_ROW", "REQUIRED_FIELD_MISSING", "FIELD_CUSTOM_VALIDATION_EXCEPTION", "UNKNOWN_EXCEPTION", "SOMETHING_NEW"]);
+  hegel.test((tc) => {
+    const status = tc.draw(gs.integers({ minValue: 200, maxValue: 599 })), errorCode = tc.draw(code), list = [{ errorCode, message: tc.draw(gs.text({ maxSize: 400 })) }];
+    const body = tc.draw(gs.sampledFrom<unknown>([list, null, "<html>", {}, [], [null], list[0], { id: "00TSm0000000001AAA", success: true }, { id: "x" }]));
+    const got = salesforceAnswer(tc.draw(gs.booleans()) ? status : null, body), of = salesforceAnswer(status, body);
+    if (got.answer === "later" || got.answer === "refused") assert.ok(body === list && status >= 400 && status < 500 && status !== 408 && errorCode !== "UNKNOWN_EXCEPTION");
+    if (body === list && status >= 400 && status < 500 && status !== 408 && errorCode !== "UNKNOWN_EXCEPTION") assert.ok(of.answer === "later" || of.answer === "refused");
+    if (of.answer === "written") assert.ok(status <= 201);
+    if (of.answer === "refused") assert.ok((of.said ?? "").length <= 200);
   }, settings);
 });
 

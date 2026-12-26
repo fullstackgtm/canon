@@ -119,15 +119,18 @@ const STANDARD: Record<string, { label: string; prefix: string; fields: F[] }> =
   User: {
     label: "User", prefix: "005",
     fields: [...SYSTEM, ["Username", "string"], ["FirstName", "string"], ["LastName", "string"], ["Name", "string", { ro: true }], ["Email", "email"], ["IsActive", "boolean"],
-      ["Title", "string"], ["UserRoleId", "reference", { ref: ["UserRole"] }], ["ProfileId", "reference", { ref: ["Profile"] }]],
+      ["Title", "string"], ["UserRoleId", "reference", { ref: ["UserRole"] }], ["ProfileId", "reference", { ref: ["Profile"] }],
+      ["UserType", "picklist", { pick: ["Standard", "PowerCustomerSuccess", "CspLitePortal"] }], ["TimeZoneSidKey", "picklist", { pick: ["America/Los_Angeles", "Europe/London"] }]],
   },
   Task: {
     label: "Task", prefix: "00T",
     fields: [...SYSTEM, ["WhoId", "reference", { ref: ["Contact", "Lead"] }], ["WhatId", "reference", { ref: ["Account", "Opportunity"] }], ["Subject", "string"], ["ActivityDate", "date"],
       ["Status", "picklist", { pick: ["Not Started", "In Progress", "Completed", "Waiting on someone else", "Deferred"] }], ["Priority", "picklist", { pick: ["High", "Normal", "Low"] }],
       ["TaskSubtype", "picklist", { pick: ["Task", "Call", "Email"] }], ["CallType", "picklist", { pick: ["Inbound", "Outbound", "Internal"] }], ["CallDurationInSeconds", "int"],
-      ["CallDisposition", "string"], ["Description", "textarea"], ["IsClosed", "boolean", { ro: true }], OWNER],
+      ["CallDisposition", "string"], ["Description", "textarea"], ["IsClosed", "boolean", { ro: true }], ["IsVisibleInSelfService", "boolean"], OWNER],
   },
+  Organization: { label: "Organization", prefix: "00D", fields: [...SYSTEM, ["Name", "string"], ["TimeZoneSidKey", "picklist", { pick: ["America/Los_Angeles", "Europe/London"] }]] },
+  TaskStatus: { label: "Task Status Value", prefix: "01T", fields: [...SYSTEM, ["MasterLabel", "string"], ["ApiName", "string"], ["IsClosed", "boolean"], ["IsDefault", "boolean"], ["SortOrder", "int"]] },
   // Enhanced Email: the message behind a Task of subtype Email (ActivityId).
   EmailMessage: {
     label: "Email Message", prefix: "02s",
@@ -136,7 +139,7 @@ const STANDARD: Record<string, { label: string; prefix: string; fields: F[] }> =
   Event: {
     label: "Event", prefix: "00U",
     fields: [...SYSTEM, ["WhoId", "reference", { ref: ["Contact", "Lead"] }], ["WhatId", "reference", { ref: ["Account", "Opportunity"] }], ["Subject", "string"],
-      ["StartDateTime", "datetime"], ["EndDateTime", "datetime"], ["Location", "string"], ["Description", "textarea"], OWNER],
+      ["StartDateTime", "datetime"], ["EndDateTime", "datetime"], ["Location", "string"], ["Description", "textarea"], ["IsVisibleInSelfService", "boolean"], OWNER],
   },
   Note: { label: "Note", prefix: "002", fields: [...SYSTEM, ["ParentId", "reference", { ref: ["Account", "Contact", "Opportunity"] }], ["Title", "string"], ["Body", "textarea"], OWNER] },
   ContentDocument: {
@@ -213,6 +216,7 @@ export type SeedOptions = {
   customRecords: number;
   /** Emails for the first users, in order (the rest keep sim.user<i>@sim.example). */
   userEmails?: string[];
+  organizationId?: string;
 };
 
 type Stage = { name: string; probability: number; forecast: string; closed: boolean; won: boolean };
@@ -265,9 +269,11 @@ export function seedRecords(schema: Map<string, SfObject>, o: SeedOptions, now: 
   }
   for (let i = 0; i < o.users; i++) {
     const email = o.userEmails?.[i] ?? `sim.user${i}@sim.example`;
-    const r = { ...sys("User", i), Username: `sim.user${i}@sim.example`, FirstName: "Sim", LastName: `User ${i}`, Name: `Sim User ${i}`, Email: email, IsActive: true, Title: "AE" };
+    const r = { ...sys("User", i), Username: `sim.user${i}@sim.example`, FirstName: "Sim", LastName: `User ${i}`, Name: `Sim User ${i}`, Email: email, IsActive: true, Title: "AE", UserType: "Standard", TimeZoneSidKey: "America/Los_Angeles" };
     data.get("User")!.set(r.Id, r);
   }
+  const org = o.organizationId ?? makeId("00D", 0);
+  data.get("Organization")!.set(org, { Id: org, IsDeleted: false, CreatedDate: sfDateTime(base), LastModifiedDate: sfDateTime(base), SystemModstamp: sfDateTime(base), Name: "Sim Org", TimeZoneSidKey: "America/Los_Angeles" });
   const accountIds: string[] = [];
   for (let i = 0; i < o.accounts; i++) {
     // ~3% of accounts have no website; ~1% reuse an earlier account's website (duplicate domain).
@@ -453,6 +459,10 @@ function seedSalesProcesses(data: Map<string, Map<string, Record<string, unknown
   const created = sfDateTime(now - 500 * 86_400_000);
   const system = (Id: string) => ({
     Id, IsDeleted: false, CreatedDate: created, LastModifiedDate: created, SystemModstamp: created, CreatedById: users[0] ?? null, LastModifiedById: users[0] ?? null,
+  });
+  ["Not Started", "In Progress", "Completed", "Waiting on someone else", "Deferred"].forEach((name, i) => {
+    const Id = makeId("01T", i);
+    data.get("TaskStatus")!.set(Id, { ...system(Id), MasterLabel: name, ApiName: name, IsClosed: name === "Completed", IsDefault: i === 0, SortOrder: i + 1 });
   });
   STAGES.forEach((s, i) => {
     const Id = makeId("01J", i);

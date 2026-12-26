@@ -383,6 +383,7 @@ const PURGE_BY_ORG_PREFIX: Record<string, OrgRows> = {
   ledgerEntries: (db, orgId, n) => db.query("ledgerEntries").withIndex("by_orgId_shard_seq", (q) => q.eq("orgId", orgId)).take(n),
   ledgerShardHeads: (db, orgId, n) => db.query("ledgerShardHeads").withIndex("by_orgId_shard", (q) => q.eq("orgId", orgId)).take(n),
   recordRows: (db, orgId, n) => db.query("recordRows").withIndex("by_orgId_streamId", (q) => q.eq("orgId", orgId)).take(n),
+  crmEntryGrants: (db, orgId, n) => db.query("crmEntryGrants").withIndex("by_orgId_and_provider", (q) => q.eq("orgId", orgId)).take(n),
   crmEntryWrites: (db, orgId, n) => db.query("crmEntryWrites").withIndex("by_orgId_and_ref", (q) => q.eq("orgId", orgId)).take(n),
   associations: (db, orgId, n) => db.query("associations").withIndex("by_orgId_association_fromId_toId", (q) => q.eq("orgId", orgId)).take(n),
   proposalQueue: (db, orgId, n) => db.query("proposalQueue").withIndex("by_orgId_observedAt", (q) => q.eq("orgId", orgId)).take(n),

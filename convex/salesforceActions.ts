@@ -3,6 +3,7 @@
 import { archiveArgs, ownsCleanup, salesforceConnection, sameSalesforceConnection } from "./salesforce";
 import { goneDealsMax } from "./lib/hubspotImport";
 import { salesforceUrl } from "./lib/salesforceUrl.ts";
+import { normalizeSfId } from "../engine/src/sync/salesforceImport/mapping.ts";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v, type Infer } from "convex/values";
 import { action, internalAction } from "./_generated/server";
@@ -83,7 +84,7 @@ function salesforceConnectionMetadata(
   const orgId = identity?.organization_id;
   return {
     displayName: `Salesforce — ${host || orgId || "connected org"}`,
-    externalOrgId: orgId,
+    externalOrgId: normalizeSfId(orgId) ?? orgId,
     externalOrgDomain: host,
   };
 }
@@ -93,19 +94,25 @@ async function fetchSalesforceIdentity(
   identityUrl?: string,
   instanceUrl?: string,
 ): Promise<SalesforceIdentity | null> {
-  const url = identityUrl ?? (instanceUrl ? `${instanceUrl.replace(/\/$/, "")}/services/oauth2/userinfo` : null);
-  if (!url) return null;
-  try {
-    const response = await twinFetch(salesforceUrl(url), {
-      redirect: "manual",
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-    if (!response.ok) return null;
-    return (await response.json()) as SalesforceIdentity;
-  } catch (error) {
-    console.warn("Salesforce identity metadata fetch failed", error);
-    return null;
-  }
+  const read = async (url: string) => {
+    try {
+      const response = await twinFetch(salesforceUrl(url), {
+        redirect: "manual",
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      return response.ok ? await response.json() : null;
+    } catch (error) {
+      console.warn("Salesforce identity metadata fetch failed", error);
+      return null;
+    }
+  };
+  const base = instanceUrl?.replace(/\/$/, "");
+  const url = identityUrl ?? (base ? `${base}/services/oauth2/userinfo` : null);
+  const identity: SalesforceIdentity | null = url ? await read(url) : null;
+  if (identity?.organization_id || !base) return identity;
+  // The identity service can want a scope Canon doesn't ask for. Without the organization, signing in again would look like a new connection.
+  const id = (await read(`${base}/services/data/v60.0/query?q=${encodeURIComponent("SELECT Id FROM Organization")}`))?.records?.[0]?.Id;
+  return typeof id === "string" ? { ...identity, organization_id: id } : identity;
 }
 
 function requiredEnv(name: string): string {
@@ -185,6 +192,8 @@ export async function credentialsForOrg(ctx: any, orgId: Id<"organizations">) {
   return {
     accessToken,
     integrationId: integration._id, connectedAt: integration.connectedAt, externalOrgId: integration.externalOrgId,
+    /** Connected with an app's consumer key and secret, not by someone signing in. */
+    key: Boolean(integration.clientCredentials),
     instanceUrl: integration.instanceUrl as string,
     fieldMappings: integration.fieldMappings as FieldMappings | undefined,
   };

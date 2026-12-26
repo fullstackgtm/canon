@@ -13,7 +13,7 @@ import { can } from "./lib/capabilities";
 import { crmConnection, crmProvider } from "./lib/crmHistory";
 import { asCanon, DEAL_FIELDS, dealField, mappedDealFields, saidIn, type DealIntent } from "./lib/crmDeals";
 import { dealRowOf, dealValue, intentOf, stillSays } from "./lib/crmDealQueue";
-import { newRef, REASON_TEXT, roleKeeping, SENT_FIELDS, type EntryReason } from "./lib/crmEntries";
+import { newRef, reasonText, roleKeeping, SENT_FIELDS, type EntryReason } from "./lib/crmEntries";
 import { fieldClaimsOf } from "./lib/fieldClaimStore";
 import { groupOf } from "./lib/canon/personHold";
 import { grantStop, latestGrant, roleRulesOf } from "./lib/crmEntryGrants";
@@ -33,7 +33,7 @@ const optionsOf = async (ctx: QueryCtx, orgId: Id<"organizations">) => {
 
 /** The approval that lets deals go now, or why none does. */
 async function dealGrant(ctx: QueryCtx, orgId: Id<"organizations">): Promise<Doc<"crmEntryGrants"> | EntryReason> {
-  const grant = await latestGrant(ctx, orgId);
+  const grant = await latestGrant(ctx, orgId, "hubspot");
   if (!grant?.kinds.includes("deal")) return "off";
   return await grantStop(ctx, grant) ?? (roleKeeping(await roleRulesOf(ctx, orgId), "deal") ? "role" : grant);
 }
@@ -91,10 +91,10 @@ export const status = query({
     const replaced = (line?.replaced ?? []).map((r) => ({ field: r.field, value: asCanon(options, r.field, r.value) }));
     const maySend = typeof grant !== "string" && !access.preview && can(user, "deals.write") && DEAL_FIELDS.every((f) => mayWriteField(access, "deal", f)) && await agentClientOf(ctx) === null;
     if (mine.length || row?.state === "sending") {
-      if (typeof grant === "string" && row!.state !== "sending") return { state: "out" as const, reason: REASON_TEXT[grant], apart: differs, replaced, unsent: false, choose: false, maySend: false };
+      if (typeof grant === "string" && row!.state !== "sending") return { state: "out" as const, reason: reasonText(grant, "hubspot"), apart: differs, replaced, unsent: false, choose: false, maySend: false };
       if (row!.state !== "refused") return { state: "waiting" as const, apart: differs, replaced, unsent: false, choose: false, maySend: false };
       const reason = row!.reason === "needs" ? `HubSpot wants ${new Intl.ListFormat("en").format(line!.asks ?? [])} filled in first. Fill it in there, then try again`
-        : row!.reason === "refused" ? "HubSpot refused it. Try the change in HubSpot to see why" : REASON_TEXT[row!.reason ?? "refused"];
+        : row!.reason === "refused" ? "HubSpot refused it. Try the change in HubSpot to see why" : reasonText(row!.reason ?? "refused", "hubspot");
       return { state: "out" as const, reason, apart: differs, replaced, unsent: false, choose: row!.reason === "changed_there" && differs.length > 0, maySend: maySend && row!.reason !== "mapped" && row!.reason !== "currency" };
     }
     if (differs.length) return { state: "out" as const, apart: differs, replaced, unsent: true, choose: false, maySend };
@@ -127,9 +127,9 @@ export const staysHere = query({
     if (crm === "salesforce") return { crm, since: null, stopped: null, mayAllow: false, admins: [] };
     const stop = await dealGrant(ctx, user.orgId);
     if (typeof stop !== "string") return null;
-    const last = await ctx.db.query("crmEntryGrants").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).order("desc").first();
+    const last = await ctx.db.query("crmEntryGrants").withIndex("by_orgId_and_provider", (q) => q.eq("orgId", user.orgId).eq("provider", "hubspot")).order("desc").first();
     const members = await ctx.db.query("users").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(ADMINS_MAX);
-    return { crm, since: last?.kinds.includes("deal") ? last._id : null, stopped: stop === "off" ? null : REASON_TEXT[stop], mayAllow: user.role === "admin", admins: members.filter((m) => m.role === "admin" && m.isActive !== false).slice(0, ADMINS_NAMED).map((m) => m.name) };
+    return { crm, since: last?.kinds.includes("deal") ? last._id : null, stopped: stop === "off" ? null : reasonText(stop, "hubspot"), mayAllow: user.role === "admin", admins: members.filter((m) => m.role === "admin" && m.isActive !== false).slice(0, ADMINS_NAMED).map((m) => m.name) };
   },
 });
 
@@ -152,13 +152,13 @@ export const send = mutation({
     await requireWritable(ctx, user, access, "deal", "edit", streamId as Id<"canonEntities">, Object.fromEntries(fields.map((f) => [f, dealValue(deal, f)])));
     if (!can(user, "deals.write")) throw new ConvexError("Your role can’t change deals.");
     const grant = await dealGrant(ctx, user.orgId);
-    if (typeof grant === "string") throw new ConvexError(grant === "off" ? "An admin hasn’t allowed deal changes to be written to HubSpot." : `Not written to HubSpot: ${REASON_TEXT[grant]}.`);
+    if (typeof grant === "string") throw new ConvexError(grant === "off" ? "An admin hasn’t allowed deal changes to be written to HubSpot." : `Not written to HubSpot: ${reasonText(grant, "hubspot")}.`);
     if (deal.crmProvider !== "hubspot" || !deal.crmId || deal.archivedAt !== undefined) throw new ConvexError("This deal isn’t in HubSpot.");
     if (!fields.length) return null;
     if (row?.state === "sending") throw new ConvexError("It is on its way to HubSpot. Look again in a minute.");
     const follows = await followed(ctx, user.orgId), mapped = mappedDealFields((await crmConnection(ctx, user.orgId, "hubspot"))?.fieldMappings);
     if (over?.some((o) => follows.includes(o.field))) throw new ConvexError("An admin set this to always follow HubSpot. Change it there.");
-    if (over?.some((o) => mapped.includes(o.field))) throw new ConvexError(`Not written to HubSpot: ${REASON_TEXT.mapped}.`);
+    if (over?.some((o) => mapped.includes(o.field))) throw new ConvexError(`Not written to HubSpot: ${reasonText("mapped", "hubspot")}.`);
     const said = saidIn(deal.rawData);
     const options = await optionsOf(ctx, user.orgId);
     const shown = (await fieldClaimsOf(ctx, user.orgId, streamId)).find((c) => c.provider === "hubspot" && c.field === "closeDate")?.value;

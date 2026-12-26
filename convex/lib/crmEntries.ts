@@ -1,9 +1,11 @@
 /**
- * The calls, notes and meetings a person logs in Canon, written to HubSpot under an admin's standing approval
- * (docs/crm-activity-writeback.md). Pure: what is written, whose roles keep an entry here, and the approval's signature.
+ * The calls, notes and meetings a person logs in Canon, written to HubSpot or Salesforce under an admin's standing approval
+ * (docs/crm-activity-writeback.md). Pure: whose roles keep an entry here, the approval's signature, and what HubSpot gets.
+ * What Salesforce gets is lib/crmEntriesSalesforce.ts.
  * The admin's example (src/components/crm/crm-writing.tsx) and the real request are made by the same `entryRequest`.
  */
 import { v, type Infer } from "convex/values";
+import type { CrmProvider } from "./crmHistory.ts";
 import { hmacHex } from "./agents/grants.ts";
 import { permissionOf, accessOf, type ObjectRule } from "./access.ts";
 import { CALL_OUTCOMES } from "./hubspotImport.ts";
@@ -19,13 +21,15 @@ export const KIND_PLURAL: Record<EntryKind, string> = { call: "calls", note: "no
 export const GRANT_KINDS = [...ENTRY_KINDS, "deal"] as const;
 export type GrantKind = (typeof GRANT_KINDS)[number];
 export const grantKind = v.union(entryKind, v.literal("deal"));
+/** What each CRM can be allowed. Opportunities are not changed in Salesforce. */
+export const grantable = (crm: CrmProvider): readonly GrantKind[] => (crm === "hubspot" ? GRANT_KINDS : ENTRY_KINDS);
 
-/** Raise it whenever `entryRequest` or `dealRequest` writes something else than before: an admin then sees the new example and approves again. */
-export const WORDING = 1;
+/** Raise a CRM's whenever `entryRequest`, `dealRequest` or `salesforceRequest` writes something else than before: an admin then sees the new example and approves again. */
+export const WORDING: Record<CrmProvider, number> = { hubspot: 1, salesforce: 1 };
 
 // The approval -----------------------------------------------------------------
 
-export type EntryGrantTerms = { grantId: string; orgId: string; provider: "hubspot"; portal: string; kinds: readonly GrantKind[]; wording: number; createdBy: string; createdAt: number };
+export type EntryGrantTerms = { grantId: string; orgId: string; provider: CrmProvider; portal: string; kinds: readonly GrantKind[]; wording: number; createdBy: string; createdAt: number };
 
 export const signEntryGrant = (t: EntryGrantTerms, key: string) => hmacHex(key, JSON.stringify([
   "canon.crm_entry_grant.v1", t.grantId, t.orgId, t.provider, t.portal, [...t.kinds].sort(), t.wording, t.createdBy, t.createdAt,
@@ -40,50 +44,61 @@ export async function entryGrantSigned(t: EntryGrantTerms, signature: string, ke
 }
 
 /** Binds one request, whole, to the approval it is sent under. */
-export const requestDigest = (key: string, signature: string, portal: string, streamId: string, request: EntryRequest) =>
+export const requestDigest = (key: string, signature: string, portal: string, streamId: string, request: { object: string; properties: Record<string, string | number | boolean>; on: ReadonlyArray<{ id: string; typeId: number }> }) =>
   hmacHex(key, JSON.stringify(["canon.crm_entry.v1", signature, portal, streamId, request.object, Object.entries(request.properties).sort(([a], [b]) => (a < b ? -1 : 1)), request.on]));
 
 // Why an entry is not in the CRM -----------------------------------------------
 
 export const entryReason = v.union(
-  v.literal("off"), v.literal("approver_left"), v.literal("reapprove"), v.literal("portal"), v.literal("salesforce"),
+  v.literal("off"), v.literal("approver_left"), v.literal("reapprove"), v.literal("portal"), v.literal("salesforce"), v.literal("hubspot"),
   v.literal("role"), v.literal("agent"), v.literal("deleted"), v.literal("only_canon"), v.literal("no_match"), v.literal("too_long"),
   v.literal("not_allowed"), v.literal("refused"), v.literal("unreachable"),
+  v.literal("required"), v.literal("rule"), v.literal("no_access"), v.literal("owner"),
   // A deal's.
   v.literal("changed_there"), v.literal("gone"), v.literal("no_stage"), v.literal("currency"), v.literal("mapped"), v.literal("needs"),
 );
 export type EntryReason = Infer<typeof entryReason>;
 
-/** The end of "Not in HubSpot: …" on the entry's row. */
-export const REASON_TEXT: Record<EntryReason, string> = {
-  off: "an admin turned this off before it was sent",
-  approver_left: "the admin who allowed it is no longer an admin here. An admin can allow it again on the HubSpot page",
-  reapprove: "an admin has to allow it again on the HubSpot page",
-  portal: "HubSpot was disconnected, or connected again, after an admin allowed it. An admin can allow it again on the HubSpot page",
-  salesforce: "Salesforce is connected too, and HubSpot may copy it there",
-  role: "not everyone in Canon may see it, so it stays here",
-  agent: "an agent, a rule or a note taker changed it before it was sent",
-  deleted: "it was deleted before it was sent",
-  only_canon: "it is about something that is only in Canon",
-  no_match: "the company, person or deal it is about isn’t in HubSpot",
-  too_long: "it is too long for HubSpot",
-  not_allowed: "HubSpot doesn’t let this connection write it. An admin can check its permissions on the HubSpot page",
-  refused: "HubSpot refused it",
-  unreachable: "HubSpot couldn’t be reached",
-  changed_there: "someone changed it in HubSpot too",
-  gone: "HubSpot has no such deal any more",
-  no_stage: "HubSpot doesn’t have this stage. Pick one of its stages, or add it there",
-  currency: "the deal is in another currency in HubSpot. Change the amount there",
-  mapped: "a field is read from another HubSpot property here, and Canon doesn’t write to that one",
-  needs: "HubSpot wants more filled in first",
-};
+/** The end of "Not in Salesforce: …" on the entry's row. `said` are the CRM's own words. */
+export function reasonText(reason: EntryReason, provider: CrmProvider, said?: string): string {
+  const crm = provider === "hubspot" ? "HubSpot" : "Salesforce";
+  const quoted = said ? `: “${said.replace(/\.$/, "")}”` : "";
+  const texts: Record<EntryReason, string> = {
+    off: "an admin turned this off before it was sent",
+    approver_left: `the admin who allowed it is no longer an admin here. An admin can allow it again on the ${crm} page`,
+    reapprove: `an admin has to allow it again on the ${crm} page`,
+    portal: `${crm} was disconnected, or connected again, after an admin allowed it. An admin can allow it again on the ${crm} page`,
+    salesforce: "Salesforce is connected too, and HubSpot may copy it there",
+    hubspot: "HubSpot is connected too, and may copy it from there",
+    role: "not everyone in Canon may see it, so it stays here",
+    agent: "an agent, a rule or a note taker changed it before it was sent",
+    deleted: "it was deleted before it was sent",
+    only_canon: "it is about something that is only in Canon",
+    no_match: provider === "hubspot" ? "the company, person or deal it is about isn’t in HubSpot" : "what it is about isn’t an account, contact or opportunity in Salesforce",
+    too_long: `it is too long for ${crm}`,
+    not_allowed: `${crm} doesn’t let this connection write it. An admin can check its permissions on the ${crm} page`,
+    refused: `${crm} refused it${quoted}`,
+    unreachable: `${crm} couldn’t be reached`,
+    required: `${crm} wants ${said || "another field"} filled in, which Canon doesn’t send. An admin there can make it optional for the user Canon connects as`,
+    rule: `a rule in ${crm} refused it${quoted}. Change the entry here if that settles it, or ask an admin there to let the user Canon connects as past the rule`,
+    no_access: `the ${crm} user Canon connects as may not add to this record. An admin there can give them access`,
+    owner: `its owner’s ${crm} user is inactive, or may not see what it is about there. Give the entry another owner here, or have an admin there change that`,
+    changed_there: `someone changed it in ${crm} too`,
+    gone: `${crm} has no such deal any more`,
+    no_stage: `${crm} doesn’t have this stage. Pick one of its stages, or add it there`,
+    currency: `the deal is in another currency in ${crm}. Change the amount there`,
+    mapped: `a field is read from another ${crm} property here, and Canon doesn’t write to that one`,
+    needs: `${crm} wants more filled in first`,
+  };
+  return texts[reason];
+}
 
 /** Trying again changes nothing about these. */
 export const FINAL: ReadonlySet<EntryReason> = new Set(["agent", "deleted"]);
 
 // Who may see it ----------------------------------------------------------------
 
-/** Everything of an entry that HubSpot gets or can tell from what it gets. */
+/** Everything of an entry that a CRM gets or can tell from what it gets. */
 export const SENT_FIELDS: Record<GrantKind, readonly string[]> = {
   call: ["subject", "callAt", "direction", "durationSeconds", "outcome", "notes"],
   meeting: ["title", "startAt", "endAt", "location", "outcome", "notes"],
@@ -95,7 +110,7 @@ const LINKS = ["accountId", "contactId", "dealId", "ownerId"] as const;
 export type RoleRules = { role: string; rules: readonly ObjectRule[] };
 
 /**
- * The first role that may not see every entry of `kind` whole, or every record of an object the entry is about. HubSpot
+ * The first role that may not see every entry of `kind` whole, or every record of an object the entry is about. A CRM
  * knows nothing of Canon's roles, so what one of them may not see is not written there. Null when all may.
  */
 export function roleKeeping(roles: readonly RoleRules[], kind: GrantKind, about: readonly string[] = []): string | null {

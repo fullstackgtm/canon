@@ -14,7 +14,7 @@ export default function HubspotPage() {
     <div>
       {stop && <HubspotConnectPanel since={stop.since} />}
       <CrmBothWays provider="hubspot" />
-      <CrmWriting />
+      <CrmWriting provider="hubspot" />
       <CrmSyncPanel provider="hubspot" canDisconnect />
       <CrmSyncRunsPanel provider="hubspot" />
     </div>

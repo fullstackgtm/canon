@@ -64,6 +64,7 @@ export type SalesforceSeed = {
   opportunities?: number;
   users?: number;
   userEmails?: string[];
+  organizationId?: string;
   domain?: string;
   validAuthCodes?: string[];
   clientId?: string;

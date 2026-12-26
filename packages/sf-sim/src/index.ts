@@ -26,6 +26,10 @@ export type SfSimOptions = {
   customRecords?: number;
   /** Emails for the first users, so an import can map them to members. */
   userEmails?: string[];
+  /** Whose org this is. The same in every stand-in unless given. */
+  organizationId?: string;
+  /** The org's clock, for the records made in it. */
+  clock?: () => number;
   /** Serve /sim/cdc (true) or 404 it so clients fall back to polling (false). Default true. */
   cdc?: boolean;
   /** Fraction of API requests answered 503 SERVER_UNAVAILABLE (deterministic). */
@@ -99,7 +103,7 @@ export async function startSfSim(opts: SfSimOptions = {}): Promise<SfSim> {
   const schema = buildSchema(opts.customObjects ?? []);
   const data = seedRecords(schema, {
     seed: opts.seed ?? 1, accounts: opts.accounts ?? 50, contacts: opts.contacts ?? 150, leads: opts.leads ?? 20, opportunities: opts.opportunities ?? 20,
-    users: opts.users ?? 5, customRecords: opts.customRecords ?? 25, userEmails: opts.userEmails,
+    users: opts.users ?? 5, customRecords: opts.customRecords ?? 25, userEmails: opts.userEmails, organizationId: opts.organizationId,
   }, now);
   const counters = new Map<string, number>();
   for (const [name, m] of data) counters.set(name, m.size + 1_000_000);
@@ -131,6 +135,12 @@ export async function startSfSim(opts: SfSimOptions = {}): Promise<SfSim> {
     if (!hit) throw new ApiError(400, "INVALID_FIELD", `No such column '${f}' on entity '${o.name}'.`);
     return hit.name;
   };
+  /** A long text can be read, not filtered on. */
+  const filterable = (o: SfObject) => (f: string) => {
+    const name = canonical(o)(f);
+    if (o.fields.find((x) => x.name === name)!.type === "textarea") throw new ApiError(400, "INVALID_FIELD", `field '${name}' can not be filtered in a query call`);
+    return name;
+  };
   const store = (o: SfObject) => {
     if (!o.queryable) throw new ApiError(400, "INVALID_TYPE", `sObject type '${o.name}' is not supported.`);
     return data.get(o.name)!;
@@ -156,6 +166,7 @@ export async function startSfSim(opts: SfSimOptions = {}): Promise<SfSim> {
       if (k === "attributes" || k === "Id" || k === "id") continue;
       const f = o.fields.find((x) => x.name.toLowerCase() === k.toLowerCase());
       if (!f) throw new ApiError(400, "INVALID_FIELD", `No such column '${k}' on sobject of type ${o.name}`);
+      if (typeof v === "string" && f.length && v.length > f.length) throw new ApiError(400, "STRING_TOO_LONG", `${f.label}: data value too large (max length=${f.length})`);
       if (creating ? !f.createable : !f.updateable) throw new ApiError(400, "INVALID_FIELD_FOR_INSERT_UPDATE", `Unable to create/update fields: ${f.name}.`);
       out[f.name] = v === "" ? null : f.type === "int" || f.type === "double" || f.type === "currency" || f.type === "percent" ? (v === null ? null : Number(v))
         : f.type === "boolean" ? v === true || v === "true" : v;
@@ -175,16 +186,38 @@ export async function startSfSim(opts: SfSimOptions = {}): Promise<SfSim> {
     if (Object.keys(changed).length) emit(o.name, "UPDATE", id, { ...changed, LastModifiedDate: rec.LastModifiedDate }, origin, ts);
     return rec;
   };
+  /** The user the connection signs in as. */
+  const API_USER = () => [...data.get("User")!.keys()][0] ?? null;
+  const ORG = () => [...data.get("Organization")!.keys()][0]!;
+  const isClosed = (status: unknown) => [...data.get("TaskStatus")!.values()].some((s) => s.ApiName === status && s.IsClosed === true);
+  /** What Salesforce checks of a task's or event's links, owner and times. */
+  const checkActivity = (o: SfObject, vals: Record<string, unknown>) => {
+    const who = typeof vals.WhoId === "string" ? vals.WhoId : null;
+    const what = typeof vals.WhatId === "string" ? vals.WhatId : null;
+    for (const [field, id] of [["WhoId", who], ["WhatId", what]] as const) {
+      const of = id && o.fields.find((f) => f.name === field)!.referenceTo.find((name) => schema.get(name)!.keyPrefix === id.slice(0, 3));
+      if (id && !(of && data.get(of)!.has(id))) throw new ApiError(400, "INVALID_CROSS_REFERENCE_KEY", "invalid cross reference id");
+    }
+    if (who?.startsWith("00Q") && what) throw new ApiError(400, "FIELD_INTEGRITY_EXCEPTION", "You cannot specify a related record for a lead.");
+    const owner = typeof vals.OwnerId === "string" ? data.get("User")!.get(vals.OwnerId) : undefined;
+    if (vals.OwnerId && !owner) throw new ApiError(400, "INVALID_CROSS_REFERENCE_KEY", "Assigned To ID: id value of incorrect type");
+    if (owner?.IsActive === false) throw new ApiError(400, "INACTIVE_OWNER_OR_USER", "operation performed with inactive user");
+    if (o.name === "Event" && (!vals.StartDateTime || !vals.EndDateTime)) throw new ApiError(400, "REQUIRED_FIELD_MISSING", "Required fields are missing: [DurationInMinutes, ActivityDateTime]");
+    if (o.name === "Event" && Date.parse(String(vals.EndDateTime)) < Date.parse(String(vals.StartDateTime))) throw new ApiError(400, "FIELD_INTEGRITY_EXCEPTION", "The end date of an event cannot be earlier than the start date.");
+  };
   const create = (o: SfObject, fields: Record<string, unknown>, origin: string) => {
     const vals = validateWrite(o, fields, true);
     if (o.fields.some((f) => f.name === "Name") && !o.fields.find((f) => f.name === "Name")!.nillable && !vals.Name && o.name !== "Contact" && o.name !== "Lead")
       throw new ApiError(400, "REQUIRED_FIELD_MISSING", "Required fields are missing: [Name]");
     if ((o.name === "Contact" || o.name === "Lead") && !vals.LastName) throw new ApiError(400, "REQUIRED_FIELD_MISSING", "Required fields are missing: [LastName]");
+    if (o.name === "Task" || o.name === "Event") checkActivity(o, vals);
     const n = counters.get(o.name)! + 1;
     counters.set(o.name, n);
-    const ts = Date.now();
+    const ts = (opts.clock ?? Date.now)();
     const id = makeId(o.keyPrefix!, n);
     const rec: Record<string, unknown> = { Id: id, IsDeleted: false, CreatedDate: sfDateTime(ts), LastModifiedDate: sfDateTime(ts), SystemModstamp: sfDateTime(ts), ...vals };
+    if (o.name === "Task") Object.assign(rec, { Status: rec.Status ?? "Not Started", IsClosed: isClosed(rec.Status), CreatedById: API_USER(), OwnerId: rec.OwnerId ?? API_USER() });
+    if (o.name === "Event") Object.assign(rec, { CreatedById: API_USER(), OwnerId: rec.OwnerId ?? API_USER() });
     if ((o.name === "Contact" || o.name === "Lead") && !("Name" in vals)) rec.Name = [rec.FirstName, rec.LastName].filter(Boolean).join(" ");
     store(o).set(id, rec);
     emit(o.name, "CREATE", id, vals, origin, ts);
@@ -239,7 +272,7 @@ export async function startSfSim(opts: SfSimOptions = {}): Promise<SfSim> {
     }
     const auth = /^Bearer (.+)$/.exec(String(req.headers.authorization ?? ""));
     if (!auth || auth[1] !== token) return { status: 401, body: [{ message: "Session expired or invalid", errorCode: "INVALID_SESSION_ID" }], write: false };
-    if (p === "/services/oauth2/userinfo") return { status: 200, body: { organization_id: "00DSm0000000SIMAAA", username: "sim@sim.example" }, write: false };
+    if (p === "/services/oauth2/userinfo") return { status: 200, body: { organization_id: ORG(), username: "sim@sim.example" }, write: false };
     const m = API_RE.exec(p);
     if (!m) throw new ApiError(404, "NOT_FOUND", "The requested resource does not exist");
     const rest = m[2] ?? "/";
@@ -291,7 +324,7 @@ export async function startSfSim(opts: SfSimOptions = {}): Promise<SfSim> {
       const q = url.searchParams.get("q") ?? "";
       const parsed = parseSoql(q);
       const o = sobj(parsed.object);
-      const r = runQuery(parsed, store(o).values(), canonical(o));
+      const r = runQuery(parsed, store(o).values(), canonical(o), filterable(o));
       if (parsed.count) return { status: 200, body: { totalSize: r.total, done: true, records: [] }, write: false };
       return { status: 200, body: page({ rows: r.rows, fields: r.fields, object: o.name, offset: 0, total: r.rows.length }), write: false };
     }

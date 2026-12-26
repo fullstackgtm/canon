@@ -30,6 +30,8 @@ import { fromStored, toStored } from "./lib/objects/validators";
 import { foldAll, project, type LedgerEntry } from "./lib/objects/fold";
 import { FORECAST_CATEGORIES, planImportedPipelines, stageOf, type Pipeline } from "./lib/pipelines";
 import { orgPipelines } from "./pipelines";
+import { arrived, ownSalesforceEntry } from "./lib/crmEntryQueue";
+import { crmConnection } from "./lib/crmHistory";
 import type { DealValues } from "./lib/canon/dealLedger";
 
 /** Imported activities' external ids: one Salesforce id space for tasks, events, notes and documents. */
@@ -392,7 +394,14 @@ export const upsertActivities = internalMutation({
       defs.set(object, def);
       return def;
     };
+    const organization = (await crmConnection(ctx, args.orgId, "salesforce"))?.externalOrgId;
     for (const [index, a] of args.rows.entries()) {
+      // Canon wrote it there: the entry is here already, and stays as it is here, deleted ones too.
+      const own = await ownSalesforceEntry(ctx, args.orgId, organization, a.sfId, a.values[a.object === "note" ? "body" : a.object === "task" ? "description" : "notes"]);
+      if (own) {
+        if (own !== "known" && own.state !== "written") await arrived(ctx, store, own, a.sfId);
+        continue;
+      }
       const def = await defOf(a.object);
       const targets: string[] = [];
       for (const sfId of a.targetSfIds) {
@@ -479,7 +488,10 @@ export const activitiesForSpotCheck = internalQuery({
   args: { orgId: v.id("organizations"), sfIds: v.array(v.string()) },
   handler: async (ctx, args) => {
     const out = [];
+    const organization = (await crmConnection(ctx, args.orgId, "salesforce"))?.externalOrgId;
     for (const sfId of args.sfIds.slice(0, 100)) {
+      // An entry of Canon's own, which the import leaves alone.
+      if (await ownSalesforceEntry(ctx, args.orgId, organization, sfId, null)) { out.push({ sfId, found: false as const, own: true }); continue; }
       const ext = await ctx.db.query("canonExternalIds")
         .withIndex("by_orgId_provider_externalId", (q) => q.eq("orgId", args.orgId).eq("provider", ACTIVITY_PROVIDER).eq("externalId", sfId)).first();
       const entity = ext ? await ctx.db.get(ext.entityId) : null;

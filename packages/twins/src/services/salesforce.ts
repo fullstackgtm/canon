@@ -22,6 +22,8 @@ export class SalesforceTwin {
   oauthTokens = new Map<string, SfOAuthRecord>();
   refreshTokens = new Map<string, SfOAuthRecord>();
   private tokenSeq = 0;
+  /** The org's clock. A test that keeps its own time sets it. */
+  now: () => number = Date.now;
   private clock: TwinClock;
 
   constructor(clock: TwinClock, seed?: SalesforceSeed) {
@@ -55,6 +57,8 @@ export class SalesforceTwin {
         users: this.seed.users ?? 3,
         customRecords: 0,
         userEmails: this.seed.userEmails,
+        organizationId: this.seed.organizationId,
+        clock: () => this.now(),
         port: 0,
       });
     }
@@ -176,7 +180,7 @@ export class SalesforceTwin {
         return sendJson(res, 401, [{ errorCode: "INVALID_SESSION_ID", message: "Session expired or invalid" }]);
       }
       return sendJson(res, 200, {
-        organization_id: "00D000000000TWIN01",
+        organization_id: sim.records("Organization")[0]!.Id,
         username: "admin@twin.my.salesforce.com",
         email: "admin@twin.example",
         name: "Twin Admin",
@@ -206,7 +210,7 @@ export class SalesforceTwin {
   }
 
   state() {
-    if (!this.sim) return { started: false, domain: this.domain, accounts: [], contacts: [], opportunities: [], tasks: [], users: [], writeCount: 0 };
+    if (!this.sim) return { started: false, domain: this.domain, accounts: [], contacts: [], opportunities: [], tasks: [], events: [], users: [], writeCount: 0 };
     return {
       started: true,
       domain: this.domain,
@@ -214,6 +218,7 @@ export class SalesforceTwin {
       contacts: this.sim.records("Contact"),
       opportunities: this.sim.records("Opportunity"),
       tasks: this.sim.records("Task"),
+      events: this.sim.records("Event"),
       users: this.sim.records("User"),
       writeCount: this.sim.writeCount(),
       cdcCount: this.sim.cdcEvents().length,
