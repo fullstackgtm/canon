@@ -15,6 +15,7 @@ describe("workspace inbound matching", () => {
       { domain: "initech.com", name: "Initech", ownerId: "ana" },
       { domain: "initech.io", name: "Initech EU", ownerId: "chen" },
       { domain: "globex.co.uk", name: "Globex", ownerId: "ben" },
+      { domain: "alder.uk.com", name: "Alder", ownerId: "ben" },
     ], source: "test", idempotencyKey: "accounts" });
     await ws.post("contacts/upsert", { records: [{ email: "jo@acme.com", fullName: "Jo", accountDomain: "acme.com" }], source: "test", idempotencyKey: "contacts" });
     await ctx.app.registry.with("northwind", (w) => w.write(async (c) => {
@@ -34,6 +35,8 @@ describe("workspace inbound matching", () => {
       if (by === "domain") assert.equal(result.json.candidates[0].ownerId, "ana");
       assert.ok(!JSON.stringify(result.json).includes("acme.com"), "No record fields leave the matcher");
     }
+    // uk.com is an ending Alder registered under, not Alder.
+    assert.equal((await ws.post("match/inbound", { email: "kim@birch.uk.com" })).json.by, "none");
     const personal = (await ws.post("match/inbound", { email: "pat@gmail.com", companyName: "Globex" })).json;
     assert.equal(personal.by, "none");
     assert.equal(personal.candidates[0].reason, "name");

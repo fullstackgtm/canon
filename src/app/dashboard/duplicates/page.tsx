@@ -26,7 +26,7 @@ const REASON_LABEL: Record<string, string> = {
   domain: "Same domain",
   name_at_company: "Same name at the same company",
   name: "Same name",
-  domain_family: "Same domain family",
+  domain_family: "Related websites",
 };
 
 const TABS: ReadonlyArray<{ object: PartyObject | "deal"; label: string }> = [
