@@ -43,6 +43,8 @@ import { jevSystemOne, type SystemOneQuestion } from "./lib/segments/jev";
 import { resolveLlm } from "./lib/llmResolver";
 import { recipeAgentStandIn, standInWorkflow, standInColumns, standInReferenceLayout, standInImageNote, STAND_IN_MODEL } from "./lib/recipeAgentStandIn";
 import type { ActionCaller } from "./records";
+import { PAGE_EDITS_SCHEMA, PAGE_EDITS_TOOL, PAGE_IMAGE_INSTRUCTIONS, pagePrompt, readEdits, standInEdits } from "./lib/modules/pageAsk";
+import { editAll, type PartEdit } from "../modules/kernel/pageVersion.ts";
 
 const STAGE_NAMES: Record<DealStage, string> = { in: "Get in (first stage, finding the way in)", case: "Build the case (middle stage)", close: "Close (final stage)" };
 const JEV_CONFIDENCE = 0.7;
@@ -451,6 +453,40 @@ export const save = action({
   },
 });
 
+
+/**
+ * A change to a module's page, asked for in words (docs/module-page-versions.md). It answers with the pencil's own
+ * edits, already tried on the person's page as they have it, and stores nothing: they see it first, then save.
+ */
+export const modulePage = action({
+  args: { module: v.string(), page: v.string(), text: v.string(), request: v.string(), part: v.optional(v.string()), images: imageReferences },
+  handler: async (ctx, args): Promise<{ edits: PartEdit[]; summary: string; by: string; ms: number }> => {
+    const start = Date.now(), images = checkedImages(args.images);
+    const request = args.request.trim() || (images.length ? DEFAULT_IMAGE_REQUEST : "");
+    if (!request || request.length > REQUEST_MAX) throw new ConvexError(`Describe the change in 1–${REQUEST_MAX} characters.`);
+    const base = await ctx.runQuery(internal.modulePages.askBase, { module: args.module, page: args.page, text: args.text });
+    if (!base) throw new ConvexError("This page isn't on for you.");
+    const pointed = base.says.parts.find((p) => p.id === args.part)?.id ?? null;
+    const done = (edits: PartEdit[], summary: string, by: string) => ({ edits, summary, by, ms: Date.now() - start });
+    if (recipeAgentStandIn()) {
+      const { edits, summary } = standInEdits(base.says.parts, request, pointed), tried = editAll(base.body, base.lines, base.offered, edits);
+      return "error" in tried ? done([], tried.error, STAND_IN_MODEL) : done(edits, summary + standInImageNote(images.length), STAND_IN_MODEL);
+    }
+    const llm = await resolveLlm(ctx, base.userId);
+    if (!llm) connectRequired("chatgpt", "/dashboard/integrations/chatgpt", NO_PLAN);
+    const by = customizeModel(llm, DEFAULT_MODELS);
+    let prompt = pagePrompt(base.says, request, pointed);
+    if (images.length) prompt += `\n\n${PAGE_IMAGE_INSTRUCTIONS}`;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { edits, problems, summary } = readEdits(await callCustomizeModel(prompt, PAGE_EDITS_TOOL, PAGE_EDITS_SCHEMA, llm, images));
+      const tried = editAll(base.body, base.lines, base.offered, edits);
+      if (!problems.length && !("error" in tried)) return done(edits, summary || (edits.length ? "Done." : "Nothing to change."), by);
+      const wrong = problems[0] ?? ("error" in tried ? tried.error : "");
+      prompt += `\n\nYour last answer was refused: ${wrong} ${"error" in tried ? JSON.stringify(tried.edit) : ""}. Answer again.`;
+    }
+    return done([], "That change couldn't be made here. Say it another way, or click the part to change it yourself.", by);
+  },
+});
 
 export const promote = action({ args: promotionArgs, handler: runPromotion });
 

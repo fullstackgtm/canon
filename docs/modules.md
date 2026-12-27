@@ -1769,7 +1769,7 @@ Excess items wait for the next pass. See [Connector feeds](connector-feeds.md).
 
 - **`id`** (optional) is the page's name for good; without one it is the
   `path`. People rename, hide and move a page's parts for themselves with the
-  pencil, an admin or manager can put such a version on a team, a role or
+  pencil or through their agent, an admin or manager can put such a version on a team, a role or
   everyone, and every version follows the id. So when you move a page to a new
   path, set `id` to its old path. A part follows
   its component's `id`, else what it reads, so give a table or a tab an `id`

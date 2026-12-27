@@ -9,7 +9,8 @@ and verify releases.
 
 ### Added
 - Change a module's page with the pencil, as you change Canon's own pages:
-  rename, hide and move its parts and its tables' columns, for yourself. An
+  rename, hide and move its parts and its tables' columns, for yourself, or say
+  what should change. Your agent can do it too, over `/mcp`. An
   admin or manager can put a person's version on a team, a role or everyone from
   Customization, and take it off again. Versions carry over when the module
   updates.

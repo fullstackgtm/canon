@@ -169,6 +169,7 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.recipes.disableContribution": "turning a package contribution off changes what every record shows or runs for the whole workspace; an admin's call",
   // Customize mode: a person reshapes the deal page in place. Agents propose recipe edits with canon_customization propose_edit.
   "api.pageCustomize.edit": "customize mode is a person pointing at their own deal page and judging it live; an agent proposes customization.md edits with canon_customization propose_edit instead",
+  "api.pageCustomize.modulePage": "a person asks the pencil for a change to a module's page and judges it before saving; an agent changes the page with canon_customization save_module_page",
   "api.pageCustomize.save": "a person saves their own page by default; an explicit workspace save remains an admin or manager decision",
   "api.recipes.revertTo":"reverting package settings changes how every deal is drafted, checked and researched; an admin's call",
   // docs/recipes.md R5: agents preview installs and upgrades (canon_customization preview_install, check_upgrade); a person decides.

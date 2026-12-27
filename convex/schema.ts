@@ -250,7 +250,8 @@ export default defineSchema({
   modulePageLayers: defineTable({
     orgId: v.id("organizations"), scope: v.string(), moduleId: v.string(), pageId: v.string(), origin: v.string(),
     text: v.string(), base: v.string(), revision: v.number(), updatedAt: v.number(),
-    // A shared row's versions from before its latest promotion, which lies over them (lib/modules/pageRebase.ts).
+    // The versions `text` lies over (lib/modules/pageRebase.ts): a shared row's from before its latest promotion, and
+    // a person's own while something in it waits for the module and their agent saved since.
     earlier: v.optional(v.array(v.object({ text: v.string(), base: v.string() }))),
     // false: set aside, as a pageLayers row is.
     active: v.boolean(),

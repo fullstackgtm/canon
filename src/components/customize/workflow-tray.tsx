@@ -5,6 +5,7 @@ import { useQuery } from "convex/react";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { useId, useState } from "react";
 import { api } from "../../../convex/_generated/api";
+import { DEFAULT_IMAGE_REQUEST } from "../../../recipes/imageReferences";
 import { SuggestedPrompt, useDealRecordId, usePromptSuggestions } from "./suggested-prompt";
 import { useCustomizeMode } from "./customize-mode";
 import { getErrorMessage } from "@/lib/utils";
@@ -23,7 +24,9 @@ export function WorkflowTray() {
   const pathname = usePathname();
   const dealId = useDealRecordId();
   const target = ctx.adapter?.object ?? routeTarget(pathname);
-  const suggestions = usePromptSuggestions(ctx.suggestionCache, { target });
+  // A page that changes itself (a module's) takes the request on the spot, beside its own controls.
+  const here = ctx.adapter?.direct ? ctx.adapter : null;
+  const suggestions = usePromptSuggestions(ctx.suggestionCache, here ? null : { target });
   const { busy, run, session } = useViewerTask();
   // The pages the last save kept just for this person: they can go to an admin as one change set.
   const [saved, setSaved] = useState<{ layerIds: Id<"pageLayers">[]; summary: string; request: string } | null>(null);
@@ -42,7 +45,7 @@ export function WorkflowTray() {
   const handoff = tier !== "page";
   const canSubmit = handoff
     ? !busy && !!request.trim()
-    : !busy && !attachments.pending && (!!request.trim() || attachments.images.length > 0) && !proposal?.targets.length && !ctx.adapter?.pending && !ctx.adapter?.kept;
+    : !busy && !attachments.pending && (!!request.trim() || attachments.images.length > 0) && !proposal?.targets.length && (here !== null || (!ctx.adapter?.pending && !ctx.adapter?.kept));
   const failed = (cause: unknown): undefined => { setMessage(getErrorMessage(cause)); };
   function submit() {
     if (!canSubmit || !session.isActive()) return;
@@ -56,6 +59,11 @@ export function WorkflowTray() {
     }
     setMessage("");
     const images = attachments.images.map((image) => image.url);
+    if (here) {
+      here.submit(request.trim() || DEFAULT_IMAGE_REQUEST, null, "", images.length ? images : undefined);
+      setRequest(""); attachments.clear();
+      return;
+    }
     void run((client) => client.action(api.pageCustomize.workflow, {
       request,
       ...(dealId ? { dealId } : {}),
@@ -96,11 +104,11 @@ export function WorkflowTray() {
       <span>{suggestion.reason}.</span>
       <button type="button" onClick={() => setPicked("page")} className="text-emerald-300 underline">Narrow to this page ↺</button>
     </p>}
-    <label htmlFor={inputId} className="block font-semibold">{tier === "page" ? "Describe how you work" : tier === "record" ? "What should happen to this record?" : "What should change for the workspace?"}</label>
+    <label htmlFor={inputId} className="block font-semibold">{tier === "page" ? here ? "Say what should change on this page" : "Describe how you work" : tier === "record" ? "What should happen to this record?" : "What should change for the workspace?"}</label>
     <SuggestedPrompt id={inputId} rows={3} maxLength={2000} value={request} onValueChange={setRequest}
       onSubmit={submit} attachments={attachments} {...suggestions} disabled={busy || (!handoff && Boolean(proposal?.targets.length))} />
     <button type="button" disabled={!canSubmit} onClick={submit} className={cn("rounded-md px-3 py-1.5 disabled:opacity-50", TIER_STYLE[tier].button)}>
-      {busy ? "Working…" : tier === "page" ? "Shape my pages" : tier === "record" ? "Ask Canon to do it" : admin ? "Ask Canon to set it up" : "Ask Canon to propose it"}
+      {busy ? "Working…" : tier === "page" ? here ? "Change this page" : "Shape my pages" : tier === "record" ? "Ask Canon to do it" : admin ? "Ask Canon to set it up" : "Ask Canon to propose it"}
     </button>
     {handoff && <p className="text-stone-500">{tier === "record" ? "Ask Canon runs it on this record as you; risky changes wait for your approval." : admin ? "Ask Canon proposes it; you approve it for everyone." : "Ask Canon proposes it; an admin approves it for everyone."}</p>}
     {proposal && <div className="max-h-[35vh] space-y-2 overflow-y-auto" role="status">

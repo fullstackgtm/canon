@@ -6,9 +6,9 @@ import type { Doc, Id } from "../../_generated/dataModel";
 import type { QueryCtx } from "../../_generated/server";
 import type { Node, PageDecl } from "../../../modules/kernel/manifest.ts";
 import { linesOf, offeredColumns, pageIdOf, renderLines, settle, type Offered, type PartLine } from "../../../modules/kernel/pageVersion.ts";
-import { over, rebase, wholePage } from "./pageRebase.ts";
+import { over, standing, wholePage } from "./pageRebase.ts";
 import type { ModuleScope } from "./scope";
-import { MODULE_PAGES_EACH, moduleLayersOf, ownScope, roleScope, teamKey, viewerTeams, WORKSPACE_SCOPE } from "../sharedPageLayers";
+import { MODULE_PAGES_EACH, moduleLayersOf, ownScope, roleScope, teamKey, teamWords, viewerTeams, WORKSPACE_SCOPE } from "../sharedPageLayers";
 import { sha256 } from "./shares";
 
 type Db = Pick<QueryCtx, "db">;
@@ -59,7 +59,7 @@ async function sharedOver(ctx: Db, who: Member, moduleId: string, pageId: string
   const at = (scope: string) => moduleLayer(ctx, who.orgId, scope, moduleId, pageId, origin);
   const teams = viewerTeams(ctx, { _id: who.userId as Id<"users">, orgId: who.orgId });
   const [everyone, role, team] = await Promise.all([at(WORKSPACE_SCOPE), at(roleScope(who.roleKey)),
-    teams.then((ts) => Promise.all(ts.map(async (t) => ({ row: await at(teamKey(t._id)), name: `The ${t.name} team's page` })))).then((rows) => rows.find((x) => x.row) ?? null)]);
+    teams.then((ts) => Promise.all(ts.map(async (t) => ({ row: await at(teamKey(t._id)), name: `The ${teamWords(t)}'s page` })))).then((rows) => rows.find((x) => x.row) ?? null)]);
   return [{ row: everyone, name: "The workspace's page" }, { row: role, name: "Your role's page" }, ...(team ? [team] : [])].flatMap(({ row, name }) => (row ? [{ row, name }] : []));
 }
 /** What a member's page says beneath their own version. */
@@ -79,7 +79,7 @@ export async function versionedPage(ctx: Db, pkg: Doc<"modulePackages">, scope: 
   const offered = () => (columns ??= offeredColumns(scope.manifest, page, scope.role));
   const see = (lines: readonly PartLine[]) => settle(parts, lines, adds(lines) ? offered() : {});
   const whole = wholePage(scope.manifest, page), source = linesOf(settle(whole.parts, [])), beneath = over(shared.map((x) => x.row), source);
-  const moved = own ? rebase(own, beneath, source) : null, lines = moved?.lines ?? beneath;
+  const moved = own ? standing(own, beneath, source) : null, lines = own ? over([own], beneath, source) : beneath;
   const below = see(beneath), mine = own ? see(lines) : below;
   const here = new Set(mine.parts.map((p) => p.id));
   // Gone are the parts no role has any more, and the added columns no role is shown any more.
