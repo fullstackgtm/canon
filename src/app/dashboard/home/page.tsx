@@ -58,8 +58,7 @@ export default function HomePage() {
   const activity = useQuery(api.activity.background, {});
   const hostedMail = useIntegrationAvailable("unipile");
   const items = [...sections.flatMap((section) => section.items), ...(tools?.items ?? [])];
-  const reachable = (step: (typeof steps)[number]) => Boolean(step.href) && items.some((item) => item.href === step.href?.split(/[?#]/)[0]);
-  const next = steps.find((step) => !step.done && !step.optional && reachable(step));
+  const next = steps.find((step) => !step.done && !step.optional);
   const ways = ["add_records", "connect_crm", "link_mailbox"].flatMap((id): SetupStep[] => {
     const step = steps.find((s) => s.id === id && s !== next && !s.done);
     return step?.href ? [{ href: step.href, label: step.label }] : [];

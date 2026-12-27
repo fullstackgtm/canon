@@ -92,9 +92,6 @@ function signInClients(origin: string): AgentClient[] {
   ];
 }
 
-const domainLine = (domain: string | null) =>
-  domain ? `our company domain, ${domain}` : "our company domain (ask me for it)";
-
 /** How a hosted workspace is connected: the agent does what it can, the person signs in. */
 function hostedConnect(origin: string, claudeApp = `Claude app: I add it under Settings, Connectors, Add custom connector, with ${mcpUrl(origin)}.`): string {
   const url = mcpUrl(origin);
@@ -127,17 +124,6 @@ export function starterPrompt(origin: string, own = LOCAL_AUTH || CONVEX_AUTH): 
 4. Ask before you add or change anything I haven't agreed to, and show me every message before it goes. Never send one, or record it as sent, until I say so. If Canon holds a call for approval, give me its link and wait. Don't make up companies, people or addresses: say where each one came from.
 
 5. When the first contact is on record, say in one line what happened, and that from tomorrow I can ask you "What should I do today in Canon?". Answer that with canon_home, action "today" and my calendar day, in the order it gives.`;
-}
-
-/** Follow-up prompts for the agent-driven setup steps, once an agent is connected. */
-export function stepPrompt(stepId: string, domain: string | null): string | null {
-  if (stepId === "review_icp") {
-    return `Using Canon, help me confirm our ICP. Check canon_icp "tree" and canon_research "status". If nothing has been researched, start research on ${domainLine(domain)} with canon_research "start" and poll "session" until it's ready. Summarize the ICP (companies we sell to, buyer roles, disqualifiers), ask me to confirm or correct it, then claim the research and save the confirmed ICP with canon_icp ("import_research", then "update" with its query line). Add any narrower targets or people to reach as segments and personas with canon_icp "add_node".`;
-  }
-  if (stepId === "research_accounts") {
-    return `Using Canon, show me the 10 accounts that fit our ICP best (canon_list_records for accounts sorted by fit, highest first) with one line on why each fits. Then propose 2-3 account research questions and 1-2 contact research questions. Once I approve, create them with canon_ai_fields "create" (entityType "account" or "contact") and run them on those accounts and their contacts with canon_ai_fields "run". Ask before any write I haven't approved.`;
-  }
-  return null;
 }
 
 const asText = (steps: AgentClient["steps"]) => steps.map(({ text, code }) => code ? `${text}\n\n\`\`\`\n${code}\n\`\`\`` : text).join("\n\n");
