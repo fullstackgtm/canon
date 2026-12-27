@@ -202,6 +202,14 @@ test("paired CLI tokens resolve active members and remain agents in convex auth 
   assert.equal(await call(), null);
   await keys.settle.handler(transaction(), { ...binding, committed: true });
   assert.equal(db.rows("apiIdempotencyKeys")[0].result, null, "revocation cannot undo the register's commit");
+  // A scheduled action has nobody signed in: it adds for the member it names. A revoked token never passes for one.
+  const member = { orgId: "org", userId: user._id };
+  const nobody = { db, auth: { getUserIdentity: async () => null } };
+  assert.equal((await keys.claim.handler(nobody, { key: "sync", request: {}, attempt: "a", member }))?.userId, user._id);
+  assert.equal(await keys.started.handler(nobody, { key: "sync", member }), true);
+  await assert.rejects(keys.claim.handler(nobody, { key: "sync", request: {}, attempt: "b" }), /Not authenticated/);
+  await assert.rejects(keys.claim.handler(nobody, { key: "sync", request: {}, attempt: "b", member: { ...member, orgId: "elsewhere" } }), /no longer a member/);
+  await assert.rejects(keys.claim.handler(transaction(), { key: "sync", request: {}, attempt: "b", member }), /Not authenticated/);
   await db.patch("token", { revokedAt: undefined, access: "readWrite" });
   await db.patch("user", { orgId: "home" });
   await db.insert("orgMemberships", { userId: user._id, orgId: "org", role: "admin", isActive: true });

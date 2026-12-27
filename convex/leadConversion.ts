@@ -334,7 +334,7 @@ export async function convertAs(ctx: ActionCtx, caller: ActionCaller, args: Obje
   if (!plan.person.fullName) throw new ConvexError("A lead needs a last name to become a person");
   const match = await matchesOf(ctx, caller, plan);
   if (!match.company && !plan.company.domain) throw new ConvexError("Enter the company's website domain, such as acme.com");
-  const client = clientFor(ctx);
+  const client = clientFor(ctx, userId);
   const key = `convert:${args.leadId}`;
 
   let accountId = match.company?.id;

@@ -2,8 +2,8 @@
 import { ConvexError, v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
-import { internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
-import { requireUser } from "./lib";
+import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { getCurrentUser, memberInOrg, requireUser } from "./lib";
 import { createOnce, purgeExpiredKeys } from "./lib/idempotency";
 
 const MAX_PENDING_ATTEMPTS = 32;
@@ -17,10 +17,23 @@ const reservation = async (ctx: MutationCtx, { orgId, userId, key }: Reservation
     .unique();
 };
 
+const memberArg = v.optional(v.object({ orgId: v.id("organizations"), userId: v.id("users") }));
+
+/**
+ * Who is adding: whoever is signed in, read again here so access taken back since is refused. A scheduled action (a
+ * booking, a sync) has nobody signed in and adds for the member it names.
+ */
+async function whoAdds(ctx: QueryCtx | MutationCtx, member: { orgId: Id<"organizations">; userId: Id<"users"> } | undefined) {
+  if (!member || await getCurrentUser(ctx) || await ctx.auth.getUserIdentity()) return requireUser(ctx);
+  const user = await memberInOrg(ctx, member.userId, member.orgId);
+  if (!user) throw new ConvexError("They are no longer a member of this workspace");
+  return user;
+}
+
 export const claim = internalMutation({
-  args: { key: v.string(), request: v.any(), attempt: v.string() },
+  args: { key: v.string(), request: v.any(), attempt: v.string(), member: memberArg },
   handler: async (ctx, args): Promise<Reservation | null> => {
-    const user = await requireUser(ctx);
+    const user = await whoAdds(ctx, args.member);
     const binding = { orgId: user.orgId, userId: user._id, key: args.key, attempt: args.attempt };
     const pending = await createOnce<{ attempts: string[] } | null>(
       ctx, { orgId: user.orgId, userId: user._id }, args.key, args.request, async () => ({ attempts: [args.attempt] }),
@@ -37,10 +50,10 @@ export const claim = internalMutation({
 
 /** Whether a create with this key was started already: a retry, whose own record is no one else's namesake. */
 export const started = internalQuery({
-  args: { key: v.string() },
+  args: { key: v.string(), member: memberArg },
   returns: v.boolean(),
-  handler: async (ctx, { key }): Promise<boolean> => {
-    const user = await requireUser(ctx);
+  handler: async (ctx, { key, member }): Promise<boolean> => {
+    const user = await whoAdds(ctx, member);
     return await ctx.db.query("apiIdempotencyKeys").withIndex("by_orgId_and_userId_and_key", q => q.eq("orgId", user.orgId).eq("userId", user._id).eq("key", key)).unique() !== null;
   },
 });
