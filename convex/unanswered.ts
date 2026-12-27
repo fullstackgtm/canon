@@ -36,8 +36,8 @@ import { awaitAnswer, namesNoEmail, ownKey, rowOf, sentEmail, unansweredBy, wait
 import { asListError } from "./objects";
 import { markOnboardingStep } from "./onboarding";
 import { appendObservations } from "./observations";
-import { accessFor } from "./permissions";
-import { callerClient, clientFor, requireCaller } from "./records";
+import { accessFor, readAs, readerOf } from "./permissions";
+import { callerClient, clientFor, requireCaller, type ActionCaller } from "./records";
 
 const DAY = 86_400_000;
 /** Waiting emails a page watches. */
@@ -124,12 +124,12 @@ async function delivery(ctx: QueryCtx, orgId: Id<"organizations">, { silence, to
 
 export const unanswered = internalQuery({
   // The caller's clock, so an answer kept from an earlier moment is not used again.
-  args: { now: v.number() },
+  args: { now: v.number(), as: v.optional(readAs) },
   returns: v.array(emailV),
-  handler: async (ctx, { now }) => {
-    const user = await getCurrentUser(ctx);
-    if (!user) return [];
-    const { userId } = await accessFor(ctx, user);
+  handler: async (ctx, { now, as }) => {
+    const reader = await readerOf(ctx, as);
+    if (!reader) return [];
+    const { user, access: { userId } } = reader;
     return Promise.all((await unansweredBy(ctx, user.orgId, userId as Id<"users">, now)).map(async (e) => ({
       id: e.row._id, channel: e.channel, ...(e.app && { app: e.app }), contactId: e.contactId, subject: namesNoEmail(e.row.key) ? null : e.subject, sentAt: e.row.at, endedAt: e.row.endedAt ?? null, own: e.own, ...await delivery(ctx, user.orgId, e), backOn: e.silence.backOn, to: e.to, unread: e.unread,
     })));
@@ -140,40 +140,42 @@ export const unanswered = internalQuery({
 /** Everyone the caller should hear is silent, minus those called or met since, or with a follow-up planned. */
 export const forHome = action({
   args: {},
-  handler: async (ctx): Promise<Unanswered> => {
-    const caller = await requireCaller(ctx, { read: true });
-    const emails = await ctx.runQuery(internal.unanswered.unanswered, { now: Date.now() });
-    const orgId = caller.orgId as Id<"organizations">;
-    const people = await homePeople(ctx, caller, emails.map((e) => e.contactId));
-    const known = [...people].map(([contactId, p]) => ({ contactId, ...(p.companyRef ? { company: p.companyRef } : {}) }));
-    const lostAt = known.length ? await ctx.runQuery(internal.dealCommittee.lostAtOf, { orgId, people: known, access: caller.access }) : [];
-    const lost = new Map(known.map((k, i) => [k.contactId, lostAt[i] ?? 0]));
-    // An email about a deal lost since no longer waits for an answer. One sent after the loss does.
-    const seen = emails.filter((e) => people.has(e.contactId) && lost.get(e.contactId)! <= e.sentAt);
-    if (!seen.length) return { rows: [], projectedThrough: {} };
-    // Everything on file, also what the caller's role hides: it only decides who is left out, and is never returned.
-    const onFile = await rowsById(clientFor(ctx), orgId, "contact", seen.map((e) => e.contactId));
-    const [followed, held] = await Promise.all([
-      followedUp(ctx, caller, seen, people),
-      ctx.runQuery(internal.suppressions.checkIdentifiers, {
-        // Writing again unasked is outreach: unsubscribes count, whoever asks.
-        orgId, purpose: "automated_outreach",
-        // Under the address they have now, and the one the email went to.
-        identifiers: seen.flatMap((e) => [{ contactId: e.contactId, ...identifiersOf(onFile.get(e.contactId)?.values) }, e.to ? { email: e.to } : {}]),
-      }),
-    ]);
-    return {
-      projectedThrough: followed.through,
-      rows: seen.flatMap(({ to, ...e }, i) => {
-        const { person, company, phone, mayText, personMayCall, deals, email } = people.get(e.contactId)!;
-        // On any do-not-contact list. A failed address is what the row says, not a reason to hide it.
-        const barred = leftAlone(held[2 * i]) || leftAlone(held[2 * i + 1]);
-        return barred || followed.ids.has(e.contactId) ? [] : [{ ...e, person, company, phone, ...(mayText && { mayText }), ...(personMayCall && { personMayCall }), deals, newAddress: Boolean(email && to && email.toLowerCase() !== to.toLowerCase()),
-          addressFailed: e.channel === "email" && held[2 * i]!.email.reasons.some((r) => r.code === "suppression.bounce") }];
-      }),
-    };
-  },
+  handler: async (ctx): Promise<Unanswered> => unansweredOnHome(ctx, await requireCaller(ctx, { read: true })),
 });
+
+/** The same as `forHome` for a caller already known: the morning email reads it as its member (homeMorningRead.ts). */
+export async function unansweredOnHome(ctx: ActionCtx, caller: ActionCaller): Promise<Unanswered> {
+  const emails = await ctx.runQuery(internal.unanswered.unanswered, { now: Date.now(), as: caller.as });
+  const orgId = caller.orgId as Id<"organizations">;
+  const people = await homePeople(ctx, caller, emails.map((e) => e.contactId));
+  const known = [...people].map(([contactId, p]) => ({ contactId, ...(p.companyRef ? { company: p.companyRef } : {}) }));
+  const lostAt = known.length ? await ctx.runQuery(internal.dealCommittee.lostAtOf, { orgId, people: known, access: caller.access }) : [];
+  const lost = new Map(known.map((k, i) => [k.contactId, lostAt[i] ?? 0]));
+  // An email about a deal lost since no longer waits for an answer. One sent after the loss does.
+  const seen = emails.filter((e) => people.has(e.contactId) && lost.get(e.contactId)! <= e.sentAt);
+  if (!seen.length) return { rows: [], projectedThrough: {} };
+  // Everything on file, also what the caller's role hides: it only decides who is left out, and is never returned.
+  const onFile = await rowsById(clientFor(ctx), orgId, "contact", seen.map((e) => e.contactId));
+  const [followed, held] = await Promise.all([
+    followedUp(ctx, caller, seen, people),
+    ctx.runQuery(internal.suppressions.checkIdentifiers, {
+      // Writing again unasked is outreach: unsubscribes count, whoever asks.
+      orgId, purpose: "automated_outreach",
+      // Under the address they have now, and the one the email went to.
+      identifiers: seen.flatMap((e) => [{ contactId: e.contactId, ...identifiersOf(onFile.get(e.contactId)?.values) }, e.to ? { email: e.to } : {}]),
+    }),
+  ]);
+  return {
+    projectedThrough: followed.through,
+    rows: seen.flatMap(({ to, ...e }, i) => {
+      const { person, company, phone, mayText, personMayCall, deals, email } = people.get(e.contactId)!;
+      // On any do-not-contact list. A failed address is what the row says, not a reason to hide it.
+      const barred = leftAlone(held[2 * i]) || leftAlone(held[2 * i + 1]);
+      return barred || followed.ids.has(e.contactId) ? [] : [{ ...e, person, company, phone, ...(mayText && { mayText }), ...(personMayCall && { personMayCall }), deals, newAddress: Boolean(email && to && email.toLowerCase() !== to.toLowerCase()),
+        addressFailed: e.channel === "email" && held[2 * i]!.email.reasons.some((r) => r.code === "suppression.bounce") }];
+    }),
+  };
+}
 
 /** Which of these people were called or met since their email, or have a meeting or a dated task ahead, on them or on a deal they are on. */
 async function followedUp(ctx: ActionCtx, caller: Awaited<ReturnType<typeof requireCaller>>, emails: ReadonlyArray<{ contactId: string; sentAt: number; endedAt: number | null }>, people: ReadonlyMap<string, HomePerson>) {

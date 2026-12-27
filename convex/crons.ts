@@ -148,6 +148,9 @@ crons.interval("dispatch outbound messages", { minutes: 1 }, internal.outboundDi
 // Tasks due today: tell each owner at 8:00 in their workspace's time zone (convex/dueTasks.ts).
 crons.interval("tell people of tasks due today", { minutes: 15 }, internal.dueTasks.sweep, {});
 
+// What waits on Home: read it for each member on the workday mornings after they had Canon open (convex/homeMorning.ts).
+crons.interval("read what waits on Home in the morning", { minutes: 5 }, internal.homeMorning.sweep, {});
+
 // Dialer: hang up and close sessions past their two hours, freeing their numbers (convex/dialer.ts).
 crons.interval(
   "reap expired dialer sessions",

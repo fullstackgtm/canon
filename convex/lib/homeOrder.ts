@@ -1,6 +1,7 @@
 /**
  * What to do today, in one order, each buyer once. Home (src/app/dashboard/home/today.tsx) and an agent's canon_home
  * (src/app/mcp/_canonHomeTool.ts) both take their list from here, so they say the same. Pure.
+ * The morning email counts from here too (convex/homeMorningRead.ts).
  *
  * Whoever wrote to us comes first, someone not in Canon yet after the buyers who are, then today's meetings, meetings nobody has said the outcome of, follow-ups due, notes
  * that ask for a call, customers whose next sale comes up, people who never answered, accounts to start, deals past their close date, the other calls, and buyers who were lost and may be tried again.
@@ -120,6 +121,32 @@ export function homeOrder<E extends Enquiry, R extends Reply, F extends Newcomer
     else left.push(deal);
   }
   return { items: placed.map(({ item }) => item), deals: left };
+}
+
+type Reads<E, R, F, M, T, U, A, C, D, N, L> = {
+  enquiries?: { rows: E[] } | null; replies?: { rows: R[] } | null; firstEmails?: { rows: F[] } | null; meetings?: { ask: M[]; ahead: M[] } | null; tasks?: { rows: T[] } | null;
+  unanswered?: { rows: U[] } | null; accounts?: { rows: A[] } | null; calls?: { rows: C[] } | null; deals?: { rows: D[] } | null; renewals?: { rows: N[] } | null; lost?: { rows: L[] } | null;
+};
+/** Everything Home reads, in its order, for whoever has read it all: canon_home and the morning email. A list that is missing was not read, or is none of theirs. `today`: their calendar day. `dayAt`: the one a time falls on. */
+export function homeOf<E extends Enquiry, R extends Reply, F extends Newcomer & { likely: boolean }, M extends Meeting & Parameters<typeof bookedToSettle>[0] & { state: string }, T extends Task, U extends Silent, A extends Account, C extends Call, D extends Review, N extends Renewal, L extends Lost>(
+  reads: Reads<E, R, F, M, T, U, A, C, D, N, L>, today: string, dayAt: (at: number) => string) {
+  const meetings = meetingsOn(reads.meetings, today, dayAt), first = reads.firstEmails?.rows ?? [];
+  return {
+    ...homeOrder({
+      enquiries: reads.enquiries?.rows, replies: reads.replies?.rows, firstEmails: first.filter((r) => r.likely), meetings, tasks: reads.tasks?.rows, unanswered: reads.unanswered?.rows,
+      accounts: reads.accounts?.rows, calls: reads.calls?.rows, deals: reads.deals?.rows, renewals: reads.renewals?.rows, lost: reads.lost?.rows,
+    }),
+    /** Whom the words of their email didn't place. */
+    others: first.filter((r) => !r.likely), later: meetings.later,
+  };
+}
+
+/** The pages whose lists Home shows, by their place in the sidebar. */
+export type HomePage = "deals" | "people" | "accounts" | "my-work";
+/** Which of Home's lists someone gets: what a page hidden from their sidebar lists is not on Home either, nor what their role can't read. */
+export function homeLists(on: (page: HomePage) => boolean, reads: (object: "deal" | "contact" | "task" | "account", field?: string) => boolean) {
+  const deals = on("deals") && reads("deal", "isClosed");
+  return { deals, calls: deals || (on("people") && reads("contact", "phone")), tasks: on("my-work") && reads("task"), accounts: on("accounts") && reads("account") };
 }
 
 /** The person a row names, if any. */

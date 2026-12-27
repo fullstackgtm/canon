@@ -9,7 +9,7 @@ import type { CallList as Calls } from "../../../../convex/callList";
 import type { FollowUp, FollowUps } from "../../../../convex/followUps";
 import type { LostBuyers } from "../../../../convex/lostBuyers";
 import type { Renewals } from "../../../../convex/renewals";
-import { homeOrder, personIn } from "../../../../convex/lib/homeOrder";
+import { homeLists, homeOrder, personIn } from "../../../../convex/lib/homeOrder";
 import { LoadingRows } from "@/components/dashboard";
 import { nextWayLabel, WRITE_HASH } from "@/components/crm/write-to";
 import { useReplies } from "@/components/crm/buyer-replies";
@@ -70,12 +70,8 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   const today = useLocalDay();
   const labels = useObjectLabels();
   const handover = useHandover();
-  const reads = (object: "deal" | "contact", field: string) => !!mine.objects[object]?.read && mine.objects[object].fields[field] !== "hidden";
-  const listed = (on: (page: keyof Pages) => boolean) => {
-    const deals = on("deals") && reads("deal", "isClosed");
-    return { deals, calls: deals || (on("people") && reads("contact", "phone")), tasks: on("tasks") && !!mine.objects.task?.read, accounts: on("accounts") && !!mine.objects.account?.read };
-  };
-  const sees = listed((page) => Boolean(pages[page])), asks = loaded ? sees : listed(() => true);
+  const reads = (object: "deal" | "contact" | "task" | "account", field = "") => !!mine.objects[object]?.read && mine.objects[object].fields[field] !== "hidden";
+  const sees = homeLists((page) => Boolean(pages[page === "my-work" ? "tasks" : page]), reads), asks = loaded ? sees : homeLists(() => true, reads);
   const { deals: seesDeals, calls: seesCalls } = sees;
   const kept = <R extends { value: unknown; failed: boolean }>(read: R, on: boolean): R => (on ? read : { ...read, value: null, failed: false });
 

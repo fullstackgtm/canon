@@ -15,6 +15,7 @@ import type { Id } from "../convex/_generated/dataModel";
 import * as sessionHooks from "../src/components/shell/viewer-session.ts";
 import * as snapshotHooks from "../src/components/shell/viewer-snapshot.ts";
 import { can } from "../convex/lib/capabilities.ts";
+import * as workspaceLink from "../convex/lib/workspaceLink.ts";
 import { viewerObserver } from "../src/components/shell/viewer-observer.ts";
 import { safeInternalPath } from "../src/lib/safeUrl.ts";
 import type { ViewerSession } from "../src/lib/viewer-session.ts";
@@ -80,6 +81,7 @@ function load<T>(path: string, modules: Record<string, unknown>) {
     exports,
     process: { env: { NEXT_PUBLIC_FSGTM_UI_SMOKE_BYPASS: "true" } },
     window: globalThis.window,
+    document: globalThis.document,
     require: (id: string) => {
       if (Object.hasOwn(modules, id)) return modules[id];
       assert.ok(["react", "react/jsx-runtime", "lucide-react"].includes(id), `Unexpected shell dependency: ${id}`);
@@ -208,6 +210,7 @@ test("the live shell isolates batched viewer and auth changes and delivers only 
     "./viewer-session": sessionHooks,
     "./viewer-snapshot": snapshotHooks,
     "../../../convex/lib/capabilities": { can },
+    "../../../convex/lib/workspaceLink": workspaceLink,
     "./viewer-observer": { viewerObserver },
     "./viewer-toaster": { ViewerToaster },
     "@/lib/safeUrl": { safeInternalPath },
@@ -309,4 +312,38 @@ test("the live shell isolates batched viewer and auth changes and delivers only 
   assert.equal(current.isActive(), false);
   assert.equal(subscriptions.size, 0);
   assert.equal(observers.size, 0);
+});
+
+test("a link in an email opens its workspace, also for someone who has none open, but only on the pages emails open", async () => {
+  const { window } = parseHTML("<html><body></body></html>");
+  Object.assign(window, { location: { hash: "#morning-email" } });
+  Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  const { createRoot } = await import("react-dom/client");
+  const went = async (link: string, orgId: string | null, refuse = false) => {
+    const url = new URL(link, "https://canon.test"), did: string[] = [];
+    const clerk = { setActive: async (to: { organization: string; redirectUrl: string }) => { did.push(`${to.organization} ${to.redirectUrl}`); if (refuse) throw new Error("not a member"); } };
+    const params = new URLSearchParams(url.search), router = { replace: (to: string) => did.push(to) };
+    const { ViewerGate } = load<typeof import("../src/components/shell/viewer-gate")>("components/shell/viewer-gate", {
+      ...stubs,
+      "@clerk/nextjs": {
+        useClerk: () => clerk, useAuth: () => ({ isLoaded: true, isSignedIn: true, userId: "ada", sessionId: "s", orgId }),
+        useOrganization: () => ({ isLoaded: true, organization: orgId && { id: orgId } }), CreateOrganization: empty, OrganizationSwitcher: empty, UserButton: empty,
+      },
+      "@/components/convex-auth-lifetime": {}, "./preview-intent": {}, "./viewer-session": sessionHooks, "./viewer-snapshot": snapshotHooks, "./viewer-observer": {}, "./viewer-toaster": {}, "@/lib/viewer-toast": {},
+      "../../../convex/lib/capabilities": { can }, "../../../convex/lib/workspaceLink": workspaceLink,
+      "next/navigation": { usePathname: () => url.pathname, useSearchParams: () => params, useRouter: () => router },
+      "convex/react": { useConvex: empty, useConvexAuth: () => ({ isAuthenticated: false, isLoading: false }) },
+    });
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(createElement(ViewerGate as (props: { mode: "clerk" }) => ReactNode, { mode: "clerk" })));
+    await act(async () => root.unmount());
+    return did;
+  };
+  const home = "/dashboard/home#morning-email", link = "/dashboard/home?workspace=org_b";
+  assert.deepEqual(await went(link, "org_a"), [`org_b ${home}`]);
+  assert.deepEqual(await went(link, null), [`org_b ${home}`]);
+  assert.deepEqual(await went(link, "org_b"), [home]);
+  assert.deepEqual(await went(link, "org_a", true), [`org_b ${home}`, home]);
+  assert.deepEqual(await went("/dashboard/cli-auth?code=AAAA-BBBB&workspace=org_b", "org_a"), []);
+  assert.deepEqual(await went("/dashboard/home?workspace=acme", "org_a"), []);
 });

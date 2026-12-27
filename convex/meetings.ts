@@ -9,7 +9,7 @@ import type { Id } from "./_generated/dataModel";
 import { rowsById } from "./associations";
 import { internal } from "./_generated/api";
 import { openDealsOf } from "./buyerReplies";
-import { callerClient, requireCaller } from "./records";
+import { callerClient, requireCaller, type ActionCaller } from "./records";
 import { asListError } from "./objects";
 import { dialable } from "./contactHistory";
 import { hiddenFields, may } from "./lib/access";
@@ -94,103 +94,105 @@ export function partiesOf(row: ListRow, seen: { people: ReadonlyMap<string, Regi
 
 export const forHome = action({
   args: {},
-  handler: async (ctx): Promise<HomeMeetings | null> => {
-    const caller = await requireCaller(ctx, { read: true });
-    const { access } = caller;
-    const hidden = hiddenFields(access, "meeting");
-    // Without these nobody can tell whose a meeting is, when, or whether it still stands.
-    if (!may(access, "meeting", "read") || ["ownerId", "startAt", "outcome"].some((f) => hidden.includes(f))) return null;
-    const orgId = caller.orgId as Id<"organizations">;
-    const client = callerClient(ctx, caller);
-    const now = Date.now();
-    const fields = ["title", "startAt", "endAt", "location", "outcome", "notes", "contactId", "accountId", "dealId"];
-    const read = (range: Array<{ field: string; op: "gt" | "gte" | "lte"; value: number }>, dir: "asc" | "desc"): ListBatchItem => ({ kind: "projection", object: "meeting", body: {
-      fields, skipCount: true,
-      // Under "View as", the meetings of the member being viewed.
-      filter: [{ field: "ownerId", op: "eq", value: access.userId }, ...range], sort: { field: "startAt", dir }, limit: LIST_LIMIT_MAX,
-    } });
-    const pages = await asListError(() => (client.wordless ?? client).listBatch(orgId, [
-      read([{ field: "startAt", op: "gte", value: now - ASK_DAYS * DAY }, { field: "startAt", op: "lte", value: now }], "desc"),
-      read([{ field: "startAt", op: "gt", value: now }], "asc"),
-    ]));
-    const [started, coming] = pages.map((p) => p.rows);
-    const inState = (rows: readonly ListRow[], state: MeetingState) => rows.filter((r) => meetingState(r, now) === state);
-    const ask = inState(started, "ask").slice(0, LISTED);
-    const ahead = [...inState(started, "now").reverse(), ...inState(coming, "ahead")].slice(0, LISTED);
-    const projectedThrough = Object.fromEntries([...new Set(pages.flatMap((p) => Object.keys(p.projectedThrough)))]
-      .map((shard) => [shard, Math.min(...pages.map((p) => p.projectedThrough[shard] ?? 0))]));
-
-    const calledOff = [...started, ...coming].filter((r) => (r.values.outcome === "canceled" || r.values.outcome === "rescheduled") && meetingEnd(r.values.startAt as number, r.values.endAt) > now).slice(0, LISTED);
-    const writtenOf = [...ahead, ...calledOff];
-    const { sent, accounts } = writtenOf.length ? await ctx.runQuery(internal.meetingInvitations.told, { orgId, userId: access.userId as Id<"users">, meetingIds: writtenOf.map((r) => r.id) }) : { sent: [], accounts: [] };
-    const sentOf = new Map(writtenOf.map((r, i) => [r.id, sent[i]]));
-    const off = calledOff.filter((r) => sentOf.get(r.id)!.length > 0);
-
-    const listed = await asListError(() => withWords(client, orgId, [...ask, ...ahead, ...off], fields));
-    const named = (field: string) => listed.flatMap((r) => text(r.values[field]) ?? []);
-    const [people, deals] = await Promise.all([
-      may(access, "contact", "read") ? rowsById(client, orgId, "contact", named("contactId")) : new Map<string, RegisterListRow>(),
-      may(access, "deal", "read") ? dealsById(client, orgId, named("dealId")) : new Map<string, ListRow>(),
-    ]);
-    const known = [...people.values()];
-    const phoneOf = (row: ListRow) => { const phone = text(row.values.phone); return dialable(phone) ? phone : null; };
-    const [companies, rules, ways, log, inCalendar, booked, copies] = await Promise.all([
-      may(access, "account", "read") ? rowsById(client, orgId, "account", [...named("accountId"), ...[...people.values()].flatMap((p) => p.accountId ?? [])]) : new Map<string, RegisterListRow>(),
-      contactRules(ctx, orgId, "phone", known.map(phoneOf)),
-      waysToWrite(ctx, orgId, known, false),
-      people.size ? ctx.runQuery(internal.observations.forPeople, { orgId, contactIds: [...people.keys()], since: now - HISTORY_DAYS * DAY, until: now }) : [],
-      listed.length ? ctx.runQuery(internal.calendarFeeds.inCalendar, { orgId, userId: access.userId as Id<"users">, meetingIds: listed.map((r) => r.id) }) : [] as string[],
-      ahead.length ? ctx.runQuery(internal.bookings.among, { orgId, meetingIds: ahead.map((r) => r.id) }) : [] as string[],
-      ahead.length ? ctx.runQuery(internal.ownCalendar.of, { orgId, userId: access.userId as Id<"users">, meetingIds: ahead.map((r) => r.id) }) : null,
-    ]);
-    const reach = new Map(known.map((row, i) => {
-      const phone = phoneOf(row);
-      return [row.id, phone && rules[i] === "open" ? { phone, ...(ways[i]!.text && { mayText: true as const }) } : { phone: null, ...(phone && rules[i] === "person" ? { personMayCall: true as const } : ways[i]!.write ? { write: ways[i]!.write! } : {}) }] as const;
-    }));
-    const said = new Map<string, { at: number; summary: string }>();
-    for (const o of log) for (const { at, summary } of touchesFromLog(o.contactId, [{ observedAt: o.at, body: o.body }])) {
-      if (at > (said.get(o.contactId)?.at ?? 0)) said.set(o.contactId, { at, summary });
-    }
-
-    const toldOf = (row: ListRow, person: ListRow | undefined, fromCalendar: boolean): ToldOf => {
-      // One with somebody the role can't see looks like one with nobody: nothing is said of who was told.
-      if (text(row.values.contactId) && !person) return { held: false, accepted: false, due: null, mayTell: false, unsure: false };
-      const startAt = row.values.startAt as number, email = text(person?.values.email);
-      const mine = sentOf.get(row.id) ?? [];
-      const { held, unsettled, due } = invitationDue({ version: row.version, title: text(row.values.title) ?? "Meeting", startAt, endAt: meetingEnd(startAt, row.values.endAt), location: text(row.values.location), on: meetingStands(row, now) },
-        guestOf(text(row.values.contactId), person && { id: person.id, email }, fromCalendar && !mine.length), mine, now);
-      // The person it is with now comes first: another address may still have to hear it is off.
-      const to = email?.toLowerCase(), next = due.find((d) => d.to === to) ?? due[0], last = next?.last, has = held.find((s) => s.to === to);
-      return {
-        // Someone who can't see all of what the invitation says can't tell whether it is out of date.
-        held: Boolean(has), accepted: has?.invitation.accepted === true, due: row.withheld || ["title", "endAt", "location"].some((f) => hidden.includes(f)) ? null : next?.kind ?? null, unsure: unsettled?.state === "unknown",
-        mayTell: accounts.some((a) => a.ok && (!last || a.address === last.from)) && (!last || last.userId === access.userId),
-      };
-    };
-
-    const ownOf = (id: string): OwnCopy | null => {
-      const found = inCalendar.includes(id) ? undefined : copies?.copies.find((c) => c.meetingId === id);
-      if (!found) return null;
-      const { meetingId: _, ...own } = found;
-      return own;
-    };
-
-    const meetingOf = (row: ListRow): HomeMeeting => {
-      const { person, company, deal } = partiesOf(row, { people, companies, deals });
-      const startAt = row.values.startAt as number;
-      return {
-        id: row.id, version: row.version, title: text(row.values.title) ?? UNNAMED_MEETING, state: meetingState(row, now) as HomeMeeting["state"],
-        startAt, endAt: meetingEnd(startAt, row.values.endAt), location: text(row.values.location), notes: text(row.values.notes),
-        person: person ? personOf(person) : null, company: company ? companyOf(company) : null, deal: deal ? { id: deal.id, name: deal.title } : null,
-        own: ownOf(row.id),
-        told: toldOf(row, person, inCalendar.includes(row.id)),
-        ...(person ? reach.get(person.id)! : { phone: null }), lastSaid: person ? said.get(person.id) ?? null : null, calendar: inCalendar.includes(row.id), booked: booked.includes(row.id) && !(text(row.values.contactId) && !person),
-      };
-    };
-    const shown = listed.map(meetingOf), offFrom = ask.length + ahead.length;
-    return { ask: shown.slice(0, ask.length), ahead: shown.slice(ask.length, offFrom), untold: shown.slice(offFrom).filter((m) => m.told.due === "cancel" || m.told.unsure), projectedThrough };
-  },
+  handler: async (ctx): Promise<HomeMeetings | null> => meetingsOnHome(ctx, await requireCaller(ctx, { read: true })),
 });
+
+/** The same as `forHome` for a caller already known: the morning email reads it as its member (homeMorningRead.ts). */
+export async function meetingsOnHome(ctx: ActionCtx, caller: ActionCaller): Promise<HomeMeetings | null> {
+  const { access } = caller;
+  const hidden = hiddenFields(access, "meeting");
+  // Without these nobody can tell whose a meeting is, when, or whether it still stands.
+  if (!may(access, "meeting", "read") || ["ownerId", "startAt", "outcome"].some((f) => hidden.includes(f))) return null;
+  const orgId = caller.orgId as Id<"organizations">;
+  const client = callerClient(ctx, caller);
+  const now = Date.now();
+  const fields = ["title", "startAt", "endAt", "location", "outcome", "notes", "contactId", "accountId", "dealId"];
+  const read = (range: Array<{ field: string; op: "gt" | "gte" | "lte"; value: number }>, dir: "asc" | "desc"): ListBatchItem => ({ kind: "projection", object: "meeting", body: {
+    fields, skipCount: true,
+    // Under "View as", the meetings of the member being viewed.
+    filter: [{ field: "ownerId", op: "eq", value: access.userId }, ...range], sort: { field: "startAt", dir }, limit: LIST_LIMIT_MAX,
+  } });
+  const pages = await asListError(() => (client.wordless ?? client).listBatch(orgId, [
+    read([{ field: "startAt", op: "gte", value: now - ASK_DAYS * DAY }, { field: "startAt", op: "lte", value: now }], "desc"),
+    read([{ field: "startAt", op: "gt", value: now }], "asc"),
+  ]));
+  const [started, coming] = pages.map((p) => p.rows);
+  const inState = (rows: readonly ListRow[], state: MeetingState) => rows.filter((r) => meetingState(r, now) === state);
+  const ask = inState(started, "ask").slice(0, LISTED);
+  const ahead = [...inState(started, "now").reverse(), ...inState(coming, "ahead")].slice(0, LISTED);
+  const projectedThrough = Object.fromEntries([...new Set(pages.flatMap((p) => Object.keys(p.projectedThrough)))]
+    .map((shard) => [shard, Math.min(...pages.map((p) => p.projectedThrough[shard] ?? 0))]));
+
+  const calledOff = [...started, ...coming].filter((r) => (r.values.outcome === "canceled" || r.values.outcome === "rescheduled") && meetingEnd(r.values.startAt as number, r.values.endAt) > now).slice(0, LISTED);
+  const writtenOf = [...ahead, ...calledOff];
+  const { sent, accounts } = writtenOf.length ? await ctx.runQuery(internal.meetingInvitations.told, { orgId, userId: access.userId as Id<"users">, meetingIds: writtenOf.map((r) => r.id) }) : { sent: [], accounts: [] };
+  const sentOf = new Map(writtenOf.map((r, i) => [r.id, sent[i]]));
+  const off = calledOff.filter((r) => sentOf.get(r.id)!.length > 0);
+
+  const listed = await asListError(() => withWords(client, orgId, [...ask, ...ahead, ...off], fields));
+  const named = (field: string) => listed.flatMap((r) => text(r.values[field]) ?? []);
+  const [people, deals] = await Promise.all([
+    may(access, "contact", "read") ? rowsById(client, orgId, "contact", named("contactId")) : new Map<string, RegisterListRow>(),
+    may(access, "deal", "read") ? dealsById(client, orgId, named("dealId")) : new Map<string, ListRow>(),
+  ]);
+  const known = [...people.values()];
+  const phoneOf = (row: ListRow) => { const phone = text(row.values.phone); return dialable(phone) ? phone : null; };
+  const [companies, rules, ways, log, inCalendar, booked, copies] = await Promise.all([
+    may(access, "account", "read") ? rowsById(client, orgId, "account", [...named("accountId"), ...[...people.values()].flatMap((p) => p.accountId ?? [])]) : new Map<string, RegisterListRow>(),
+    contactRules(ctx, orgId, "phone", known.map(phoneOf)),
+    waysToWrite(ctx, orgId, known, false),
+    people.size ? ctx.runQuery(internal.observations.forPeople, { orgId, contactIds: [...people.keys()], since: now - HISTORY_DAYS * DAY, until: now }) : [],
+    listed.length ? ctx.runQuery(internal.calendarFeeds.inCalendar, { orgId, userId: access.userId as Id<"users">, meetingIds: listed.map((r) => r.id) }) : [] as string[],
+    ahead.length ? ctx.runQuery(internal.bookings.among, { orgId, meetingIds: ahead.map((r) => r.id) }) : [] as string[],
+    ahead.length ? ctx.runQuery(internal.ownCalendar.of, { orgId, userId: access.userId as Id<"users">, meetingIds: ahead.map((r) => r.id) }) : null,
+  ]);
+  const reach = new Map(known.map((row, i) => {
+    const phone = phoneOf(row);
+    return [row.id, phone && rules[i] === "open" ? { phone, ...(ways[i]!.text && { mayText: true as const }) } : { phone: null, ...(phone && rules[i] === "person" ? { personMayCall: true as const } : ways[i]!.write ? { write: ways[i]!.write! } : {}) }] as const;
+  }));
+  const said = new Map<string, { at: number; summary: string }>();
+  for (const o of log) for (const { at, summary } of touchesFromLog(o.contactId, [{ observedAt: o.at, body: o.body }])) {
+    if (at > (said.get(o.contactId)?.at ?? 0)) said.set(o.contactId, { at, summary });
+  }
+
+  const toldOf = (row: ListRow, person: ListRow | undefined, fromCalendar: boolean): ToldOf => {
+    // One with somebody the role can't see looks like one with nobody: nothing is said of who was told.
+    if (text(row.values.contactId) && !person) return { held: false, accepted: false, due: null, mayTell: false, unsure: false };
+    const startAt = row.values.startAt as number, email = text(person?.values.email);
+    const mine = sentOf.get(row.id) ?? [];
+    const { held, unsettled, due } = invitationDue({ version: row.version, title: text(row.values.title) ?? "Meeting", startAt, endAt: meetingEnd(startAt, row.values.endAt), location: text(row.values.location), on: meetingStands(row, now) },
+      guestOf(text(row.values.contactId), person && { id: person.id, email }, fromCalendar && !mine.length), mine, now);
+    // The person it is with now comes first: another address may still have to hear it is off.
+    const to = email?.toLowerCase(), next = due.find((d) => d.to === to) ?? due[0], last = next?.last, has = held.find((s) => s.to === to);
+    return {
+      // Someone who can't see all of what the invitation says can't tell whether it is out of date.
+      held: Boolean(has), accepted: has?.invitation.accepted === true, due: row.withheld || ["title", "endAt", "location"].some((f) => hidden.includes(f)) ? null : next?.kind ?? null, unsure: unsettled?.state === "unknown",
+      mayTell: accounts.some((a) => a.ok && (!last || a.address === last.from)) && (!last || last.userId === access.userId),
+    };
+  };
+
+  const ownOf = (id: string): OwnCopy | null => {
+    const found = inCalendar.includes(id) ? undefined : copies?.copies.find((c) => c.meetingId === id);
+    if (!found) return null;
+    const { meetingId: _, ...own } = found;
+    return own;
+  };
+
+  const meetingOf = (row: ListRow): HomeMeeting => {
+    const { person, company, deal } = partiesOf(row, { people, companies, deals });
+    const startAt = row.values.startAt as number;
+    return {
+      id: row.id, version: row.version, title: text(row.values.title) ?? UNNAMED_MEETING, state: meetingState(row, now) as HomeMeeting["state"],
+      startAt, endAt: meetingEnd(startAt, row.values.endAt), location: text(row.values.location), notes: text(row.values.notes),
+      person: person ? personOf(person) : null, company: company ? companyOf(company) : null, deal: deal ? { id: deal.id, name: deal.title } : null,
+      own: ownOf(row.id),
+      told: toldOf(row, person, inCalendar.includes(row.id)),
+      ...(person ? reach.get(person.id)! : { phone: null }), lastSaid: person ? said.get(person.id) ?? null : null, calendar: inCalendar.includes(row.id), booked: booked.includes(row.id) && !(text(row.values.contactId) && !person),
+    };
+  };
+  const shown = listed.map(meetingOf), offFrom = ask.length + ahead.length;
+  return { ask: shown.slice(0, ask.length), ahead: shown.slice(ask.length, offFrom), untold: shown.slice(offFrom).filter((m) => m.told.due === "cancel" || m.told.unsure), projectedThrough };
+}
 
 export type MeetingAbout = {
   people: MeetingPerson[];

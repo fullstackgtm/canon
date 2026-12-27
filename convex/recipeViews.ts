@@ -5,7 +5,8 @@
  * paths they had.
  */
 import { v } from "convex/values";
-import { query } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
+import { query, type QueryCtx } from "./_generated/server";
 import { getCurrentUser } from "./lib";
 import { layeredPage, viewerPageLayers } from "./lib/pageLayers";
 import { callerOf } from "./lib/recipeCaller";
@@ -136,13 +137,18 @@ export const theme = query({
   },
 });
 
+/** What workspace.nav says to someone of this role: the pages it adds, the ones it hides from them, and the one Canon opens on. */
+export async function navSettings(ctx: QueryCtx, orgId: Id<"organizations">, role: string) {
+  const { shown, hidden, repHidden, home } = await modelSettings(ctx, orgId, "workspace.nav");
+  return { shown, hidden: role === "admin" || role === "manager" ? hidden : [...hidden, ...repHidden], home };
+}
+
 /** The pages hidden from the signed-in member's nav and the page Canon opens on (workspace.nav); null when signed out. */
 export const nav = query({
   args: {},
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
     if (!user) return null;
-    const { shown, hidden, repHidden, home } = await modelSettings(ctx, user.orgId, "workspace.nav");
-    return { shown, hidden: user.role === "admin" || user.role === "manager" ? hidden : [...hidden, ...repHidden], home };
+    return navSettings(ctx, user.orgId, user.role);
   },
 });

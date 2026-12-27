@@ -52,7 +52,7 @@ async function workspace(access: Access = accessOf({ userId: "users:ada", role: 
     "dealPlays.ts": (real) => ({ ...real, principalCaller: { handler: async () => ({ access }) } }),
     "conversationActions.ts": (real) => ({ ...real, teamOfOrg: async () => ({ domains: new Set(["acme.example"]), emails: new Set() }) }),
     "lib.ts": as,
-    "permissions.ts": (real) => ({ ...real, accessFor: async () => access }),
+    "permissions.ts": (real) => ({ ...real, accessFor: async () => access, readerOf: async (ctx: { user: unknown }) => ({ user: ctx.user, access }) }),
     "records.ts": (real) => ({ ...real, requireCaller: async (ctx: { user: { _id: string } }) => ({ orgId, userId: ctx.user._id, access }), clientFor: () => whole, callerClient: () => scopedRecordClient(whole, [access], async () => null), principalClient: () => scopedRecordClient(whole, [access], async () => null), editRecord: async (_ctx: unknown, _caller: unknown, edit: unknown) => { edited.push(edit); } }),
     "addPerson.ts": (real) => ({ ...real, addPersonAs: async (_ctx: unknown, _caller: unknown, given: { person: { fullName: string; email: string } }) => { added.push(plain(given)); return { id: "new" }; } }),
     "associations.ts": (real) => ({ ...real, settleAfterCommit: async () => undefined }),

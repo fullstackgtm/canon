@@ -1,9 +1,11 @@
 "use client";
 
+import { useEffect } from "react";
 import Link from "next/link";
 import { api } from "../../../convex/_generated/api";
 import { useIntegrationAvailable } from "@/components/integration-gate";
 import { Switch } from "@/components/ui/switch";
+import { useOutboundAvailable } from "@/hooks/use-outbound-available";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
@@ -35,6 +37,21 @@ export function NoEmailYet({ about, className }: { /** What would come, as in "C
         : email.fix === "relink" ? <>now, because {email.address} no longer lets it in. {link("Link it again")}.</>
           : <>yet, because this install has no way to send email. Whoever runs it can set one up.</>}
     </p>
+  );
+}
+
+/** The choice about the morning email's part about Home, at the end of Home. That email links here. */
+export function MorningEmail() {
+  const available = useOutboundAvailable();
+  const choice = useOptionalQuery(api.homeMorning.emailChoice, available ? {} : "skip");
+  const loaded = Boolean(choice);
+  useEffect(() => {
+    if (loaded && window.location.hash === "#morning-email") document.getElementById("morning-email")?.scrollIntoView();
+  }, [loaded]);
+  return (
+    <div id="morning-email" className="scroll-mt-4">
+      <EmailSwitch choice={choice} about="in the morning what waits here" often=", less often while I don't open Canon" label="Email me on workday mornings what waits for me here" />
+    </div>
   );
 }
 

@@ -6,7 +6,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { action, internalMutation, internalQuery, query, type QueryCtx } from "./_generated/server";
+import { action, internalMutation, internalQuery, query, type QueryCtx, type ActionCtx } from "./_generated/server";
 import { rowsById } from "./associations";
 import { homePeople, type HomeReply } from "./buyerReplies";
 import { currentContact, currentMembers, dealOfStream } from "./dealCommittee";
@@ -22,8 +22,8 @@ import { intakeMissing } from "./lib/publicIntake";
 import type { ProjectedThrough } from "./lib/objects/listSpec";
 import { baseRole } from "./lib/roles";
 import { recordVisibleTo, view } from "./objects";
-import { accessFor, dealVisible, roleBasesOf } from "./permissions";
-import { callerClient, requireCaller } from "./records";
+import { accessFor, dealVisible, readAs, readerOf, roleBasesOf } from "./permissions";
+import { callerClient, requireCaller, type ActionCaller } from "./records";
 
 /** People listed at once. */
 const PEOPLE_MAX = 20;
@@ -99,8 +99,7 @@ export async function mayRead(ctx: QueryCtx, orgId: Id<"organizations">, access:
 }
 
 /** The enquiries the caller may see. A linked person is checked by whoever names them (homePeople): only the register knows who sees one. */
-async function seen(ctx: QueryCtx, user: Doc<"users">, args: About, read: Reader): Promise<{ access: Access; all: boolean; rows: Row[] }> {
-  const access = await accessFor(ctx, user);
+async function seen(ctx: QueryCtx, { user, access }: Exclude<Awaited<ReturnType<typeof readerOf>>, null>, args: About, read: Reader): Promise<{ access: Access; all: boolean; rows: Row[] }> {
   const all = ["admin", "manager"].includes(baseRole(access.role, await roleBasesOf(ctx, user.orgId)));
   const rows: Row[] = [];
   for (const row of await rowsAbout(ctx, user.orgId, access, all, args, read)) if (await mayRead(ctx, user.orgId, access, all, row)) rows.push(row);
@@ -114,21 +113,21 @@ async function seen(ctx: QueryCtx, user: Doc<"users">, args: About, read: Reader
 export const live = query({
   args: about,
   handler: async (ctx, args): Promise<string[]> => {
-    const user = await getCurrentUser(ctx);
-    const read = user && await submissionReader(ctx, user.orgId);
-    return user && read ? (await seen(ctx, user, args, read)).rows.map(liveKey) : [];
+    const reader = await readerOf(ctx);
+    const read = reader && await submissionReader(ctx, reader.user.orgId);
+    return reader && read ? (await seen(ctx, reader, args, read)).rows.map(liveKey) : [];
   },
 });
 
 const LEAD_FIELDS = ["email", "firstName", "lastName", "company", "title", "phone"] as const;
 
 export const read = internalQuery({
-  args: about,
-  handler: async (ctx, args): Promise<EnquiryRead[]> => {
-    const user = await getCurrentUser(ctx);
-    const submission = user && await submissionReader(ctx, user.orgId);
-    if (!user || !submission) return [];
-    const { access, all, rows } = await seen(ctx, user, args, submission);
+  args: { ...about, as: v.optional(readAs) },
+  handler: async (ctx, { as, ...args }): Promise<EnquiryRead[]> => {
+    const reader = await readerOf(ctx, as);
+    const submission = reader && await submissionReader(ctx, reader.user.orgId);
+    if (!reader || !submission) return [];
+    const { user } = reader, { access, all, rows } = await seen(ctx, reader, args, submission);
     const hidden = new Set([...hiddenFields(access, "lead"), ...hiddenFields(access, "contact")]);
     const out: EnquiryRead[] = [];
     for (const row of rows) {
@@ -157,59 +156,61 @@ export const read = internalQuery({
 /** One entry per person: who, what they wrote, and what the caller may do about it. */
 export const forHome = action({
   args: about,
-  handler: async (ctx, args): Promise<Enquiries> => {
-    const caller = await requireCaller(ctx, { read: true });
-    const { access } = caller;
-    const orgId = caller.orgId as Id<"organizations">;
-    const people = new Map<string, EnquiryRead[]>();
-    for (const r of await ctx.runQuery(internal.enquiries.read, args)) {
-      const key = r.contactId ?? r.leadId ?? r.id;
-      people.set(key, [...(people.get(key) ?? []), r]);
-    }
-    // Someone a narrowed role can't see is left out before the list is cut, so they don't push out who it can see.
-    const narrow = narrowsReads(access);
-    const asked = narrow ? [...people.values()] : [...people.values()].slice(0, PEOPLE_MAX);
-    const known = await homePeople(ctx, caller, asked.flatMap(([r]) => r.contactId ?? []));
-    const listed = asked.filter(([r]) => {
-      const p = r.contactId ? known.get(r.contactId) : null;
-      return (!r.contactId || !narrow || p) && (!args.dealId || r.onDeal || p?.deals.some((d) => d.id === args.dealId));
-    }).slice(0, PEOPLE_MAX);
-    if (!listed.length) return { rows: [], more: false, projectedThrough: null };
-    const client = callerClient(ctx, caller);
-    const contactIds = listed.flatMap(([r]) => r.contactId ?? []);
-    const [meetings, rules] = await Promise.all([
-      nextMeetings(client, access, orgId, contactIds, Date.now()),
-      contactRules(ctx, orgId, "phone", listed.map(([r]) => (r.contactId ? null : r.given.phone))),
-    ]);
-    const candidates = listed.flatMap(([r]) => r.review?.candidates ?? []);
-    const idsOf = (object: string) => candidates.filter((c) => c.object === object).map((c) => c.id);
-    const [contacts, accounts] = candidates.length ? await Promise.all([
-      may(access, "contact", "read") ? rowsById(client, orgId, "contact", idsOf("person")) : null, may(access, "account", "read") ? rowsById(client, orgId, "account", idsOf("company")) : null,
-    ]) : [null, null];
-    const nameOf = (c: Review["candidates"][number]) => (c.object === "lead" ? c.name : (c.object === "person" ? contacts : accounts)?.get(c.id)?.title ?? "");
-    const mayAdd = !access.preview && may(access, "lead", "edit") && (["account", "contact"] as const).every((o) => may(access, o, "create") && may(access, o, "edit"))
-      && !["lead", "account", "contact", "deal"].some((o) => lockedFields(access, o).length);
-    return { more: !args.dealId && listed.length === PEOPLE_MAX && people.size > PEOPLE_MAX, projectedThrough: meetings.projectedThrough, rows: listed.map((all, i): Enquiry => {
-      const [r] = all;
-      // An archived person is named as the form gave them, with nothing to open.
-      const p = r.contactId ? known.get(r.contactId) : null;
-      const email = p ? p.email : r.given.email;
-      return {
-        ids: all.flatMap((x) => (x.state === "waiting" && !x.review && x.row ? [x.row] : [])),
-        said: all.map(({ id, live, state, at, form, words }) => ({ id, live, state, at, form, words })),
-        contactId: p ? r.contactId : null, leadId: r.contactId ? null : r.leadId, submission: r.submission,
-        person: p ? p.person : { name: r.given.name ?? r.given.email ?? "Someone", title: r.given.title },
-        email, company: p ? p.company : r.given.company ? { id: null, name: r.given.company } : null,
-        phone: p ? p.phone : rules[i] === "open" ? r.given.phone : null,
-        ...(p?.mayText && { mayText: true as const }),
-        ...(p?.personMayCall || (!p && r.given.phone && rules[i] === "person") ? { personMayCall: true as const } : {}),
-        deals: p?.deals ?? [], meetingAt: r.contactId ? meetings.next.get(r.contactId) ?? null : null,
-        domain: domainOfEmail(email), mayAdd,
-        review: r.review && { ...r.review, candidates: r.review.candidates.map((c) => ({ ...c, name: nameOf(c) })).filter((c) => c.name) },
-      };
-    }) };
-  },
+  handler: async (ctx, args): Promise<Enquiries> => enquiriesOnHome(ctx, await requireCaller(ctx, { read: true }), args),
 });
+
+/** The same as `forHome` for a caller already known: the morning email reads it as its member (homeMorningRead.ts). */
+export async function enquiriesOnHome(ctx: ActionCtx, caller: ActionCaller, args: About): Promise<Enquiries> {
+  const { access } = caller;
+  const orgId = caller.orgId as Id<"organizations">;
+  const people = new Map<string, EnquiryRead[]>();
+  for (const r of await ctx.runQuery(internal.enquiries.read, { ...args, as: caller.as })) {
+    const key = r.contactId ?? r.leadId ?? r.id;
+    people.set(key, [...(people.get(key) ?? []), r]);
+  }
+  // Someone a narrowed role can't see is left out before the list is cut, so they don't push out who it can see.
+  const narrow = narrowsReads(access);
+  const asked = narrow ? [...people.values()] : [...people.values()].slice(0, PEOPLE_MAX);
+  const known = await homePeople(ctx, caller, asked.flatMap(([r]) => r.contactId ?? []));
+  const listed = asked.filter(([r]) => {
+    const p = r.contactId ? known.get(r.contactId) : null;
+    return (!r.contactId || !narrow || p) && (!args.dealId || r.onDeal || p?.deals.some((d) => d.id === args.dealId));
+  }).slice(0, PEOPLE_MAX);
+  if (!listed.length) return { rows: [], more: false, projectedThrough: null };
+  const client = callerClient(ctx, caller);
+  const contactIds = listed.flatMap(([r]) => r.contactId ?? []);
+  const [meetings, rules] = await Promise.all([
+    nextMeetings(client, access, orgId, contactIds, Date.now()),
+    contactRules(ctx, orgId, "phone", listed.map(([r]) => (r.contactId ? null : r.given.phone))),
+  ]);
+  const candidates = listed.flatMap(([r]) => r.review?.candidates ?? []);
+  const idsOf = (object: string) => candidates.filter((c) => c.object === object).map((c) => c.id);
+  const [contacts, accounts] = candidates.length ? await Promise.all([
+    may(access, "contact", "read") ? rowsById(client, orgId, "contact", idsOf("person")) : null, may(access, "account", "read") ? rowsById(client, orgId, "account", idsOf("company")) : null,
+  ]) : [null, null];
+  const nameOf = (c: Review["candidates"][number]) => (c.object === "lead" ? c.name : (c.object === "person" ? contacts : accounts)?.get(c.id)?.title ?? "");
+  const mayAdd = !access.preview && may(access, "lead", "edit") && (["account", "contact"] as const).every((o) => may(access, o, "create") && may(access, o, "edit"))
+    && !["lead", "account", "contact", "deal"].some((o) => lockedFields(access, o).length);
+  return { more: !args.dealId && listed.length === PEOPLE_MAX && people.size > PEOPLE_MAX, projectedThrough: meetings.projectedThrough, rows: listed.map((all, i): Enquiry => {
+    const [r] = all;
+    // An archived person is named as the form gave them, with nothing to open.
+    const p = r.contactId ? known.get(r.contactId) : null;
+    const email = p ? p.email : r.given.email;
+    return {
+      ids: all.flatMap((x) => (x.state === "waiting" && !x.review && x.row ? [x.row] : [])),
+      said: all.map(({ id, live, state, at, form, words }) => ({ id, live, state, at, form, words })),
+      contactId: p ? r.contactId : null, leadId: r.contactId ? null : r.leadId, submission: r.submission,
+      person: p ? p.person : { name: r.given.name ?? r.given.email ?? "Someone", title: r.given.title },
+      email, company: p ? p.company : r.given.company ? { id: null, name: r.given.company } : null,
+      phone: p ? p.phone : rules[i] === "open" ? r.given.phone : null,
+      ...(p?.mayText && { mayText: true as const }),
+      ...(p?.personMayCall || (!p && r.given.phone && rules[i] === "person") ? { personMayCall: true as const } : {}),
+      deals: p?.deals ?? [], meetingAt: r.contactId ? meetings.next.get(r.contactId) ?? null : null,
+      domain: domainOfEmail(email), mayAdd,
+      review: r.review && { ...r.review, candidates: r.review.candidates.map((c) => ({ ...c, name: nameOf(c) })).filter((c) => c.name) },
+    };
+  }) };
+}
 
 const closing = { ids: v.array(v.id("enquiries")), as: v.union(v.literal("answered"), v.literal("set_aside")) };
 

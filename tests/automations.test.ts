@@ -470,7 +470,7 @@ test("Import people checks the market, waits for capacity and skips an open revi
   }
   // The morning after says what held the search up and links to it. The email goes to a member who may review it, unless they turned it off,
   // once a day, and not once the review is done (docs/icp-auto-import.md, "The morning after").
-  await w.db.insert("organizations", { _id: ORG, name: "Acme" });
+  await w.db.insert("organizations", { _id: ORG, clerkOrgId: "org_acme", name: "Acme" });
   const overnight = M["lib/overnight.ts"] as unknown as { overnightItems: (ctx: unknown, orgId: string, now: number) => Promise<Array<{ kind: string; href: string }>>; needsPerson: (item: unknown) => boolean };
   const held = async () => plain((await overnight.overnightItems(ctx, ORG, Date.now())).filter(overnight.needsPerson).map((i) => [i.kind, i.href]));
   const email = (daysAgo = 0) => M["overnightEmail.ts"].check.handler(ctx, { orgId: ORG, slot: Date.now() - daysAgo * 86_400_000 });
@@ -513,6 +513,8 @@ test("Import people checks the market, waits for capacity and skips an open revi
   const gap = () => M["icpFills.ts"].startGapFill.handler(ctx, { orgId: ORG, icpId: icpKey, gapCheck });
   assert.equal(await gap(), null);
   // Claimed while the review was open, then it closes behind another send: the check at its own turn refuses it.
+  // It waits for eight in the morning, and this test runs at any hour.
+  await w.db.patch(w.db.rows("outboundMessages")[0]._id, { notBefore: 0 });
   const [job] = await dispatch.claim.handler(ctx, {});
   await w.db.patch(staged._id, { state: "discarded" });
   assert.deepEqual(await held(), []);

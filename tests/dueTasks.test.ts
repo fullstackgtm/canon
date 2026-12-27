@@ -19,7 +19,7 @@ const M = loadConvex(["objects.ts", "dueTasks.ts", "overnightEmail.ts", "outboun
 test("a due task is told once, on its morning, to its owner, in one email with the imports, and left out once it is done or moved", async () => {
   const user = (id: string, name: string, role: string) => ({ _id: id, orgId: ORG, role, isActive: true, name, email: `${name}@acme.test`, clerkUserId: `user_${name}` });
   const db = memoryDb({
-    organizations: [{ _id: ORG, name: "Acme", timezone: "America/New_York" }], users: [user(AVERY, "Avery", "admin"), user(RILEY, "Riley", "rep"), { ...user(LEE, "Lee", "rep"), clerkUserId: "member:lee" }],
+    organizations: [{ _id: ORG, clerkOrgId: "org_acme", name: "Acme", timezone: "America/New_York" }], users: [user(AVERY, "Avery", "admin"), user(RILEY, "Riley", "rep"), { ...user(LEE, "Lee", "rep"), clerkUserId: "member:lee" }],
     notificationEmail: [{ _id: "e1", orgId: ORG, userId: RILEY, moduleId: "core:tasks", mode: "off" }],
   });
   const queue: Array<{ ref: string; args: Record<string, unknown>; ms: number }> = [];

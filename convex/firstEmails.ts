@@ -26,8 +26,8 @@ import type { RegisterListRow } from "./lib/objects/listSpec";
 import { nameFromDomain } from "./lib/peopleSources";
 import type { RecordClient } from "./lib/recordClient";
 import { holdAddress, stoppedSince } from "./lib/suppressions/store";
-import { accessFor, requireWriteAccess } from "./permissions";
-import { callerClient, clientFor, editRecord, requireCaller } from "./records";
+import { readAs, readerOf, requireWriteAccess } from "./permissions";
+import { callerClient, clientFor, editRecord, requireCaller, type ActionCaller } from "./records";
 
 /** Notices read of those that read like a buyer's, and of the others. */
 const LIKELY_READ = 60, OTHERS_READ = 60;
@@ -113,10 +113,9 @@ const waitingRows = async (ctx: QueryCtx, orgId: Id<"organizations">, userId: Id
   return rows.flatMap((n, i) => (wait[i] ? [{ id: n._id, ...n.firstEmail! }] : []));
 };
 /** Nobody previewing a member sees who writes to their mailbox: these people are in no record a role gives sight of. */
-const reader = async (ctx: QueryCtx): Promise<Doc<"users"> | null> => {
-  const user = await getCurrentUser(ctx);
-  const access = user && await accessFor(ctx, user);
-  return access && !access.preview && mayAddWriter(access) ? user : null;
+const reader = async (ctx: QueryCtx, as?: Parameters<typeof readerOf>[1]): Promise<Doc<"users"> | null> => {
+  const read = await readerOf(ctx, as);
+  return read && !read.access.preview && mayAddWriter(read.access) ? read.user : null;
 };
 
 /** The caller's waiting notices by id and nothing else, so Home notices a new one by itself. */
@@ -127,9 +126,9 @@ export const waiting = query({
 
 /** One entry per person: those that read like a buyer first, then the latest. */
 export const waitingInFull = internalQuery({
-  args: {},
-  handler: async (ctx): Promise<FirstEmail[]> => {
-    const user = await reader(ctx);
+  args: { as: v.optional(readAs) },
+  handler: async (ctx, { as }): Promise<FirstEmail[]> => {
+    const user = await reader(ctx, as);
     const people = new Map<string, FirstEmail>(), named = new Map<string, string>();
     for (const { id, from, name, subject, receivedAt, inbox, likely } of (user ? await waitingRows(ctx, user.orgId, user._id) : []).sort((a, b) => b.receivedAt - a.receivedAt)) {
       const held = people.get(from);
@@ -158,23 +157,25 @@ async function companiesAt(client: RecordClient, orgId: string, domains: readonl
 /** Who wrote to the caller first and still waits. Empty for a role that may not add people, and in a "view as" preview. */
 export const forHome = action({
   args: {},
-  handler: async (ctx): Promise<{ rows: HomeFirstEmail[]; projectedThrough: null }> => {
-    const caller = await requireCaller(ctx, { read: true });
-    const rows: FirstEmail[] = await ctx.runQuery(internal.firstEmails.waitingInFull, {});
-    if (!rows.length) return { rows: [], projectedThrough: null };
-    const orgId = caller.orgId as Id<"organizations">, client = callerClient(ctx, caller), addresses = rows.map((r) => r.from);
-    const [{ seen, hidden }, companies] = await Promise.all([
-      writersInCanon(ctx, caller, addresses),
-      may(caller.access, "account", "read") ? companiesAt(client, orgId, [...new Set(addresses.flatMap((a) => domainOfEmail(a) ?? []))]) : new Map<string, RegisterListRow>(),
-    ]);
-    const listed = rows.filter((r) => !hidden.has(r.from));
-    const rules = await contactRules(ctx, orgId, "email", listed.map((r) => r.from), listed.map((r) => seen.get(r.from)?.[0]?.id ?? null));
-    return { projectedThrough: null, rows: listed.map((r, i) => {
-      const domain = domainOfEmail(r.from), company = domain ? companies.get(domain) : undefined, contact = seen.get(r.from)?.[0];
-      return { ...r, name: contact?.title || r.name, company: company ? { id: company.id, name: company.title || company.id } : domain ? { id: null, name: domain } : null, contactId: contact?.id ?? null, barred: rules[i] !== "open" };
-    }) };
-  },
+  handler: async (ctx): Promise<{ rows: HomeFirstEmail[]; projectedThrough: null }> => firstEmailsOnHome(ctx, await requireCaller(ctx, { read: true })),
 });
+
+/** The same as `forHome` for a caller already known: the morning email reads it as its member (homeMorningRead.ts). */
+export async function firstEmailsOnHome(ctx: ActionCtx, caller: ActionCaller): Promise<{ rows: HomeFirstEmail[]; projectedThrough: null }> {
+  const rows: FirstEmail[] = await ctx.runQuery(internal.firstEmails.waitingInFull, { as: caller.as });
+  if (!rows.length) return { rows: [], projectedThrough: null };
+  const orgId = caller.orgId as Id<"organizations">, client = callerClient(ctx, caller), addresses = rows.map((r) => r.from);
+  const [{ seen, hidden }, companies] = await Promise.all([
+    writersInCanon(ctx, caller, addresses),
+    may(caller.access, "account", "read") ? companiesAt(client, orgId, [...new Set(addresses.flatMap((a) => domainOfEmail(a) ?? []))]) : new Map<string, RegisterListRow>(),
+  ]);
+  const listed = rows.filter((r) => !hidden.has(r.from));
+  const rules = await contactRules(ctx, orgId, "email", listed.map((r) => r.from), listed.map((r) => seen.get(r.from)?.[0]?.id ?? null));
+  return { projectedThrough: null, rows: listed.map((r, i) => {
+    const domain = domainOfEmail(r.from), company = domain ? companies.get(domain) : undefined, contact = seen.get(r.from)?.[0];
+    return { ...r, name: contact?.title || r.name, company: company ? { id: company.id, name: company.title || company.id } : domain ? { id: null, name: domain } : null, contactId: contact?.id ?? null, barred: rules[i] !== "open" };
+  }) };
+}
 
 /** Who is behind this waiting notice of the caller's; null once it is dealt with. Their email may wait as a reply already, when somebody else added them (lib/buyerReplies.ts tellReply). */
 export const offered = internalQuery({

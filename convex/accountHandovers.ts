@@ -7,7 +7,7 @@
  */
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import { action, internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
+import { action, internalMutation, internalQuery, type MutationCtx, type ActionCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { settleAfterCommit } from "./associations";
 import { hiddenFields, may, type Access } from "./lib/access";
@@ -20,7 +20,7 @@ import { noticeRecipient, writeNotice } from "./lib/notifications";
 import type { AccountRow, ContactRow } from "./lib/recordContract";
 import { partyOwnerOf, partyRegisterId } from "./objects";
 import { principalAccess } from "./permissions";
-import { callerClient, requireCaller } from "./records";
+import { callerClient, requireCaller, type ActionCaller } from "./records";
 
 export const HANDOVER_SOURCE = "core:account-handover";
 /** Unread notices read to find the one a batch joins. */
@@ -115,63 +115,65 @@ export type AccountsToStart = {
 export const toStart = action({
   /** `settle`: read past a save just made, such as the hand-over the caller was told of. */
   args: { settle: v.optional(v.boolean()) },
-  handler: async (ctx, { settle }): Promise<AccountsToStart | null> => {
-    const caller = await requireCaller(ctx, { read: true });
-    const hidden = new Set(hiddenFields(caller.access, "account"));
-    if (!seesOwnAccounts(caller.access) || hidden.has("status")) return null;
-    const client = callerClient(ctx, caller);
-    if (settle) await settleAfterCommit(ctx, client, caller.orgId);
-    const knows = seesCustomers(caller.access);
-    const orgId = caller.orgId as Id<"organizations">;
-    // One that was lost is not to start: Home brings it back when it is time (lostBuyers.ts).
-    const rows: AccountRow[] = [];
-    let total = 0, cursor: string | undefined;
-    for (let page = 0; page < PAGES && rows.length < LISTED; page++) {
-      const found = await client.list(caller.orgId, {
-        filter: { ownerId: caller.access.userId, status: "new", ...(knows ? { customer: false } : {}) }, sort: hidden.has("fit") ? { field: "updatedAt", dir: "desc" } : { field: "fit", dir: "desc" }, limit: PER_PAGE, ...(cursor ? { cursor } : {}),
-      });
-      const lost = found.rows.length ? await ctx.runQuery(internal.lostBuyers.lostLast, { orgId, access: caller.access, today: new Date().toISOString().slice(0, 10), companies: found.rows.map((r) => ({ companyId: r.id, ...(r.domain ? { domain: r.domain } : {}) })) }) : [];
-      if (!page) total = found.total;
-      total -= lost.filter(Boolean).length;
-      rows.push(...found.rows.filter((_, i) => !lost[i]));
-      if (!found.nextCursor) break;
-      cursor = found.nextCursor;
-    }
-    rows.splice(LISTED);
-    if (!rows.length) {
-      // Only says why the list is empty, so a record service too old to tell leaves it plainly empty.
-      const customers = knows ? await client.list(caller.orgId, { filter: { ownerId: caller.access.userId, customer: true }, limit: 1 }).then((page) => page.total, () => 0) : 0;
-      return { rows: [], total: 0, ...(customers ? { customers } : {}) };
-    }
-    const people = await Promise.all(rows.map(async (row): Promise<ContactRow[]> =>
-      may(caller.access, "contact", "read") ? (await client.listContacts(caller.orgId, { filter: { accountIds: [row.id] }, limit: PEOPLE_READ })).rows : []));
-    // The same check as Home's call list: a number or address on the do-not-contact list is not offered.
-    const listed = await Promise.all(rows.map(async (row, i) => {
-      const base = { id: row.id, name: row.name || row.domain, domain: row.domain };
-      /** Those whose number or address may be used, and by whom. */
-      const usable = async (k: "phone" | "email") => {
-        const held = people[i]!.filter((p) => p[k] && (k === "email" || phoneHref(p[k]) !== null)).slice(0, 50);
-        const rules = await contactRules(ctx, orgId, k, held.map((p) => p[k]!), held.map((p) => p.id));
-        return new Map(held.flatMap((p, j) => (rules[j] === "barred" ? [] : [[p.id, rules[j]!] as const])));
-      };
-      /** Those with a profile or a number to text, on no do-not-contact list under anything of theirs. */
-      const writable = async () => {
-        const held = people[i]!.filter((p) => p.phone || publicIdentifierOf(p.linkedinUrl)).slice(0, 50);
-        const ways = await waysToWrite(ctx, orgId, held.map((p) => ({ id: p.id, values: { linkedinUrl: p.linkedinUrl, phone: p.phone } })), false);
-        return { linkedin: new Set(held.flatMap((p, j) => (ways[j]!.write === "linkedin" ? [p.id] : []))), text: new Set(held.flatMap((p, j) => (ways[j]!.text ? [p.id] : []))) };
-      };
-      const [callable, mailable, { linkedin: onLinkedin, text: textable }] = await Promise.all([usable("phone"), usable("email"), writable()]);
-      const reachable = people[i]!.find((p) => callable.has(p.id)) ?? people[i]!.find((p) => mailable.has(p.id)) ?? people[i]!.find((p) => onLinkedin.has(p.id)) ?? null;
-      const others = reachable ? [] : people[i]!.slice(0, 50);
-      const alone = await toLeaveAlone(ctx, orgId, others.map((p) => p.id));
-      const person = reachable ?? others.find((p) => !alone.has(p.id));
-      return { ...base, person: person ? {
-        id: person.id, name: person.fullName, title: person.title ?? null, phone: callable.get(person.id) === "open" ? person.phone! : null, canEmail: mailable.get(person.id) === "open", canLinkedin: onLinkedin.has(person.id),
-        ...(callable.get(person.id) === "open" && textable.has(person.id) && { mayText: true as const }),
-        ...(callable.get(person.id) === "person" && { personMayCall: true as const }), ...(mailable.get(person.id) === "person" && { personMayEmail: true as const }),
-      } : null };
-    }));
-    const { next } = await nextMeetings(client, caller.access, caller.orgId, listed.flatMap((row) => (row.person ? [row.person.id] : [])), Date.now());
-    return { total, rows: listed.map((row) => ({ ...row, meetingAt: (row.person && next.get(row.person.id)) ?? null })) };
-  },
+  handler: async (ctx, args): Promise<AccountsToStart | null> => accountsToStart(ctx, await requireCaller(ctx, { read: true }), args),
 });
+
+/** The same as `toStart` for a caller already known: the morning email reads it as its member (homeMorningRead.ts). */
+export async function accountsToStart(ctx: ActionCtx, caller: ActionCaller, { settle }: { settle?: boolean }): Promise<AccountsToStart | null> {
+  const hidden = new Set(hiddenFields(caller.access, "account"));
+  if (!seesOwnAccounts(caller.access) || hidden.has("status")) return null;
+  const client = callerClient(ctx, caller);
+  if (settle) await settleAfterCommit(ctx, client, caller.orgId);
+  const knows = seesCustomers(caller.access);
+  const orgId = caller.orgId as Id<"organizations">;
+  // One that was lost is not to start: Home brings it back when it is time (lostBuyers.ts).
+  const rows: AccountRow[] = [];
+  let total = 0, cursor: string | undefined;
+  for (let page = 0; page < PAGES && rows.length < LISTED; page++) {
+    const found = await client.list(caller.orgId, {
+      filter: { ownerId: caller.access.userId, status: "new", ...(knows ? { customer: false } : {}) }, sort: hidden.has("fit") ? { field: "updatedAt", dir: "desc" } : { field: "fit", dir: "desc" }, limit: PER_PAGE, ...(cursor ? { cursor } : {}),
+    });
+    const lost = found.rows.length ? await ctx.runQuery(internal.lostBuyers.lostLast, { orgId, access: caller.access, today: new Date().toISOString().slice(0, 10), companies: found.rows.map((r) => ({ companyId: r.id, ...(r.domain ? { domain: r.domain } : {}) })) }) : [];
+    if (!page) total = found.total;
+    total -= lost.filter(Boolean).length;
+    rows.push(...found.rows.filter((_, i) => !lost[i]));
+    if (!found.nextCursor) break;
+    cursor = found.nextCursor;
+  }
+  rows.splice(LISTED);
+  if (!rows.length) {
+    // Only says why the list is empty, so a record service too old to tell leaves it plainly empty.
+    const customers = knows ? await client.list(caller.orgId, { filter: { ownerId: caller.access.userId, customer: true }, limit: 1 }).then((page) => page.total, () => 0) : 0;
+    return { rows: [], total: 0, ...(customers ? { customers } : {}) };
+  }
+  const people = await Promise.all(rows.map(async (row): Promise<ContactRow[]> =>
+    may(caller.access, "contact", "read") ? (await client.listContacts(caller.orgId, { filter: { accountIds: [row.id] }, limit: PEOPLE_READ })).rows : []));
+  // The same check as Home's call list: a number or address on the do-not-contact list is not offered.
+  const listed = await Promise.all(rows.map(async (row, i) => {
+    const base = { id: row.id, name: row.name || row.domain, domain: row.domain };
+    /** Those whose number or address may be used, and by whom. */
+    const usable = async (k: "phone" | "email") => {
+      const held = people[i]!.filter((p) => p[k] && (k === "email" || phoneHref(p[k]) !== null)).slice(0, 50);
+      const rules = await contactRules(ctx, orgId, k, held.map((p) => p[k]!), held.map((p) => p.id));
+      return new Map(held.flatMap((p, j) => (rules[j] === "barred" ? [] : [[p.id, rules[j]!] as const])));
+    };
+    /** Those with a profile or a number to text, on no do-not-contact list under anything of theirs. */
+    const writable = async () => {
+      const held = people[i]!.filter((p) => p.phone || publicIdentifierOf(p.linkedinUrl)).slice(0, 50);
+      const ways = await waysToWrite(ctx, orgId, held.map((p) => ({ id: p.id, values: { linkedinUrl: p.linkedinUrl, phone: p.phone } })), false);
+      return { linkedin: new Set(held.flatMap((p, j) => (ways[j]!.write === "linkedin" ? [p.id] : []))), text: new Set(held.flatMap((p, j) => (ways[j]!.text ? [p.id] : []))) };
+    };
+    const [callable, mailable, { linkedin: onLinkedin, text: textable }] = await Promise.all([usable("phone"), usable("email"), writable()]);
+    const reachable = people[i]!.find((p) => callable.has(p.id)) ?? people[i]!.find((p) => mailable.has(p.id)) ?? people[i]!.find((p) => onLinkedin.has(p.id)) ?? null;
+    const others = reachable ? [] : people[i]!.slice(0, 50);
+    const alone = await toLeaveAlone(ctx, orgId, others.map((p) => p.id));
+    const person = reachable ?? others.find((p) => !alone.has(p.id));
+    return { ...base, person: person ? {
+      id: person.id, name: person.fullName, title: person.title ?? null, phone: callable.get(person.id) === "open" ? person.phone! : null, canEmail: mailable.get(person.id) === "open", canLinkedin: onLinkedin.has(person.id),
+      ...(callable.get(person.id) === "open" && textable.has(person.id) && { mayText: true as const }),
+      ...(callable.get(person.id) === "person" && { personMayCall: true as const }), ...(mailable.get(person.id) === "person" && { personMayEmail: true as const }),
+    } : null };
+  }));
+  const { next } = await nextMeetings(client, caller.access, caller.orgId, listed.flatMap((row) => (row.person ? [row.person.id] : [])), Date.now());
+  return { total, rows: listed.map((row) => ({ ...row, meetingAt: (row.person && next.get(row.person.id)) ?? null })) };
+}

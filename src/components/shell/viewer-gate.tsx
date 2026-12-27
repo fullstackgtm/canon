@@ -1,8 +1,8 @@
 "use client";
 
-import { Suspense, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { CreateOrganization, OrganizationSwitcher, UserButton, useAuth, useClerk, useOrganization } from "@clerk/nextjs";
 import { useConvex, useConvexAuth } from "convex/react";
 import { observeConvexAuth } from "@/components/convex-auth-lifetime";
@@ -15,9 +15,11 @@ import { useViewerSnapshot, ViewerSnapshot } from "./viewer-snapshot";
 import { ViewerToaster } from "./viewer-toaster";
 import { api } from "../../../convex/_generated/api";
 import { can } from "../../../convex/lib/capabilities";
+import { workspaceOf } from "../../../convex/lib/workspaceLink";
 import { CONVEX_AUTH, LOCAL_AUTH } from "@/lib/authMode";
 import { SUPPORT_EMAIL } from "@/lib/support";
 import { useOptionalQuery } from "@/lib/use-optional-query";
+import { viewerToast } from "@/lib/viewer-toast";
 
 type GateProps = { mode: ViewerAuth["mode"]; children: ReactNode };
 
@@ -25,6 +27,8 @@ function Loading() {
   return <p role="status" className="p-6 text-sm text-muted-foreground">Checking workspace access…</p>;
 }
 
+/** How often a page in use says so, for the morning email (convex/homeMorning.ts). */
+const OPEN_AGAIN_MS = 5 * 60_000;
 const SETUP_WAIT_MS = 60_000;
 
 /** The first seconds of a new workspace. The page opens by itself; past a minute something is wrong, so say so. */
@@ -73,6 +77,26 @@ function WorkspaceVisit() {
     if (!(org?.nightlyEmailOwner || org?.nightlyPeopleOwner) || Date.now() - (org.memberVisitAt ?? 0) < 3_600_000) return;
     void session.run(client => client.mutation(api.nightlyEmails.visit, {}), () => undefined, () => undefined);
   }, [session, pathname, org?.nightlyEmailOwner, org?.nightlyPeopleOwner, org?.memberVisitAt]);
+  useEffect(() => {
+    if (!followed || !org || (followed.opened && followed.id !== org.clerkOrgId)) return;
+    const { opened } = followed;
+    followed = null;
+    void (opened ? viewerToast(session).message(`That link is for ${org.name}, so Canon switched to it.`)
+      : viewerToast(session).error("That link is for a workspace you can't open. You are still in this one."));
+  }, [session, org]);
+  // Whoever has Canon open hears of what waits there from the next morning.
+  const told = useRef(0);
+  useEffect(() => {
+    if (mine.preview) return;
+    const tell = () => {
+      if (document.visibilityState !== "visible" || Date.now() - told.current < OPEN_AGAIN_MS) return;
+      told.current = Date.now();
+      void session.run(client => client.mutation(api.homeMorning.opened, {}), () => undefined, () => { told.current = 0; });
+    };
+    tell();
+    document.addEventListener("visibilitychange", tell);
+    return () => document.removeEventListener("visibilitychange", tell);
+  }, [session, pathname, mine.preview]);
   // A workspace nobody has chosen a clock or currency for takes them from the browser it is opened in.
   const undecided = Boolean(org?.regionSource && [org.regionSource.timezone, org.regionSource.currency].includes("default"));
   useEffect(() => {
@@ -121,8 +145,28 @@ function FirstWorkspace() {
   );
 }
 
+/** The workspace a link led to, until its page has said so. */
+let followed: { id: string; opened: boolean } | null = null;
+
+/** Opens the workspace a link in an email is for, before anything of the one that was open last, also when there is none or it can't be opened any more. */
+function FollowLink({ id, page }: { id: string; page: string }) {
+  const clerk = useClerk();
+  const router = useRouter();
+  useEffect(() => {
+    const to = page + window.location.hash;
+    followed = { id, opened: true };
+    clerk.setActive({ organization: id, redirectUrl: to }).catch(() => {
+      followed = { id, opened: false };
+      router.replace(to);
+    });
+  }, [id, page, clerk, router]);
+  return <Loading />;
+}
+
 function ClerkViewer({ children }: { children: ReactNode }) {
   const clerk = useClerk();
+  const router = useRouter();
+  const pathname = usePathname(), params = useSearchParams();
   const { isLoaded, isSignedIn, userId, sessionId, orgId } = useAuth();
   const { isLoaded: orgLoaded, organization } = useOrganization();
   const { isLoading, isAuthenticated } = useConvexAuth();
@@ -130,8 +174,14 @@ function ClerkViewer({ children }: { children: ReactNode }) {
     ? { mode: "clerk", clerk, userId, sessionId, organizationId: orgId } as const
     : null, [clerk, userId, sessionId, orgId]);
 
+  const link = workspaceOf(pathname, params), here = link?.id === orgId ? link?.page : undefined;
+  useEffect(() => {
+    if (here) router.replace(here + window.location.hash);
+  }, [here, router]);
+
   if (!isLoaded || !orgLoaded) return <Loading />;
   if (!isSignedIn) return <Unavailable />;
+  if (link && !here) return <FollowLink {...link} />;
   if (!organization && !orgId) return isLoading ? <Loading /> : <FirstWorkspace />;
   if (isLoading) return <Loading />;
   if (!isAuthenticated || !auth || organization?.id !== orgId) return <Unavailable mode="clerk" />;
@@ -148,7 +198,7 @@ function SignedInViewer({ mode, children }: GateProps & { mode: "local" | "conve
 }
 
 export function ViewerGate({ mode, children }: GateProps) {
-  if (mode === "clerk") return <ClerkViewer>{children}</ClerkViewer>;
+  if (mode === "clerk") return <Suspense fallback={<Loading />}><ClerkViewer>{children}</ClerkViewer></Suspense>;
   if (mode === "dev") return <ObservedViewer auth={modes.dev}>{children}</ObservedViewer>;
   return <SignedInViewer mode={mode}>{children}</SignedInViewer>;
 }

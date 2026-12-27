@@ -9,6 +9,7 @@ import { can } from "../../../../convex/lib/capabilities";
 import type { Capability } from "../../../../modules/kernel/capabilities";
 import { ActivityRow } from "@/components/background-activity-tray";
 import { useIntegrationAvailable } from "@/components/integration-gate";
+import { MorningEmail } from "@/components/shell/email-switch";
 import { InstallBackupsNotice } from "@/components/shell/install-backups";
 import { ModuleUpdates } from "@/components/shell/module-updates";
 import { DailyImports } from "@/components/shell/overnight";
@@ -108,6 +109,7 @@ export default function HomePage() {
               </section>
             ))}
           </section>
+          {!only && <MorningEmail />}
         </div>
         {!only && (!home || destinations.length > 0 || (next && today !== "setup")) && <section aria-label="Next steps" className="space-y-5">
           {home && next?.href && today !== "setup" && (

@@ -37,6 +37,8 @@ export type Enqueue = {
   approval?: "person";
   /** A notification's daily group and deadline, used when the member chooses digest delivery. */
   digest?: { key: string; at: number };
+  /** Not before then. */
+  notBefore?: number;
 };
 
 /** sha256(org, module, cause, effect index, recipient): a rerun, a retried mutation or a re-applied proposal finds its row. */
@@ -114,7 +116,7 @@ export async function enqueue(ctx: MutationCtx, q: Enqueue): Promise<{ id: Id<"o
   const id = await ctx.db.insert("outboundMessages", {
     orgId: q.orgId, ...(q.module ? { module: q.module.id } : {}), cause: q.cause, ...(q.about ? { about: q.about } : {}), ...(q.template ? { template: q.template } : {}),
     channel: q.channel, kind: q.kind, ...(q.fromUserId ? { fromUserId: q.fromUserId } : {}), to: q.to, target: q.target, rendered,
-    state: verdict.state, ...("reason" in verdict ? { reason: verdict.reason } : {}), notBefore: verdict.state === "held" ? verdict.notBefore : now,
+    state: verdict.state, ...("reason" in verdict ? { reason: verdict.reason } : {}), notBefore: verdict.state === "held" ? verdict.notBefore : Math.max(now, q.notBefore ?? 0),
     ...(q.approval ? { approval: q.approval } : {}),
     idempotencyKey, ...(q.digest ? { digest: q.digest.key } : {}), at: now,
   });
@@ -133,11 +135,11 @@ export async function noticeMode(ctx: QueryCtx | MutationCtx, orgId: Id<"organiz
  * address, from Canon's transactional sender, through the outbox and its gate. `cause` names it for idempotency: the
  * same cause and recipient queue once. Call it in the mutation that decides to send.
  */
-export async function queueWorkspaceEmail(ctx: MutationCtx, a: { orgId: Id<"organizations">; to: { member: Id<"users"> } | { address: string }; subject: string; body: string; cause: string; fromUserId?: Id<"users"> }) {
+export async function queueWorkspaceEmail(ctx: MutationCtx, a: { orgId: Id<"organizations">; to: { member: Id<"users"> } | { address: string }; subject: string; body: string; cause: string; fromUserId?: Id<"users">; notBefore?: number }) {
   const target = "member" in a.to ? `member:${a.to.member}` : `address:${a.to.address.trim().toLowerCase()}`;
   const to = "member" in a.to ? a.to : { address: a.to.address.trim().toLowerCase() };
   return enqueue(ctx, {
     orgId: a.orgId, module: null, cause: a.cause, index: 0, channel: "email", kind: "notice", from: "workspace", to, target,
-    rendered: { ok: true, rendered: { subject: a.subject.replace(/\s+/g, " ").trim().slice(0, 200), text: a.body } }, fromUserId: a.fromUserId,
+    rendered: { ok: true, rendered: { subject: a.subject.replace(/\s+/g, " ").trim().slice(0, 200), text: a.body } }, fromUserId: a.fromUserId, notBefore: a.notBefore,
   });
 }

@@ -5,6 +5,8 @@ export const APPROVAL_SOURCE = "core:agent-approvals";
 export const IMPORT_SOURCE = "core:daily-import";
 /** A member's tasks: due this morning (convex/dueTasks.ts), or given to them by a teammate. Its email is on until they turn it off. */
 export const TASK_SOURCE = "core:tasks";
+/** What waits on Home in the morning (convex/homeMorning.ts). On until a member turns it off. */
+export const HOME_SOURCE = "core:home-morning";
 /** A mailbox, CRM or ChatGPT plan that needs a new sign-in (convex/lib/connectionStops.ts). */
 export const CONNECTION_SOURCE = "core:connections";
 /** Someone filled in the workspace's website form (convex/enquiryEmail.ts). */

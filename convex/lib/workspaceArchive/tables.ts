@@ -332,6 +332,7 @@ export const ARCHIVE_TABLES = {
   canonExternalIds: ledger("by_orgId_provider_externalId"),
   automaticMergeSettings: local(),
   dueTaskDays: local("the last morning this deployment told a workspace of its due tasks"),
+  homeMornings: local("when each member last opened this deployment, and what it told them since"),
   recordMerges: ledger("by_orgId_and_mergeId"),
   duplicateDismissals: ledger("by_orgId_object_pair"),
   canonFieldState: derived("resolving facts"),
