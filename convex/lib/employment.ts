@@ -1,6 +1,7 @@
 import { parse } from "tldts";
 import { v } from "convex/values";
-import { FREE_MAIL, SHARED_SITES } from "./workspaceDomain.ts";
+import { FREE_EMAIL_DOMAINS } from "../../engine/src/freeEmailDomains.ts";
+import { SHARED_SITES } from "./workspaceDomain.ts";
 
 export const employmentResult = v.union(
   v.object({ kind: v.literal("listed") }),
@@ -31,7 +32,7 @@ export function employerDomain(raw: unknown) {
     if (url.username || url.password) return null;
     const host = parse(url.hostname, { allowPrivateDomains: true });
     if (host.isPrivate || !host.domain || sharedLabels.has(host.domainWithoutSuffix)) return null;
-    return host.isIcann && !FREE_MAIL.has(host.domain) ? host.domain : null;
+    return host.isIcann && !FREE_EMAIL_DOMAINS.has(host.domain) ? host.domain : null;
   } catch { return null; }
 }
 

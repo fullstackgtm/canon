@@ -883,15 +883,19 @@ test("required OR groups intersect and AND alternatives match one complete branc
   }, settings);
 });
 
-test("workspace domains: companyDomain is idempotent and never returns free mail", async () => {
-  const { companyDomain, FREE_MAIL } = await import("../convex/lib/workspaceDomain.ts");
+test("workspace domains: companyDomain is idempotent and never returns free mail, and a typed website reads back as given", async () => {
+  const { companyDomain, resolveWorkspaceDomain, typedWebsite } = await import("../convex/lib/workspaceDomain.ts");
+  const { FREE_EMAIL_DOMAINS } = await import("../engine/src/freeEmailDomains.ts");
+  const providers = gs.sampledFrom([...FREE_EMAIL_DOMAINS]);
   const part = gs.text({ alphabet: "abcdefghijklmnopqrstuvwxyz0123456789-.", minSize: 0, maxSize: 20 });
   hegel.test((tc) => {
-    const raw = `${tc.draw(gs.sampledFrom(["", "https://", "http://www.", "WWW.", "www.www.", "https://www.www."]))}${tc.draw(part)}${tc.draw(gs.sampledFrom(["", ".com", ".io/path", ":8080"]))}`;
+    const raw = `${tc.draw(gs.sampledFrom(["", "https://", "http://www.", "WWW.", "www.www.", "https://www.www."]))}${tc.draw(gs.booleans()) ? tc.draw(providers) : tc.draw(part)}${tc.draw(gs.sampledFrom(["", ".com", ".io/path", ":8080"]))}`;
+    const typed = typedWebsite(raw);
+    if (typed !== null) assert.equal(resolveWorkspaceDomain({ stored: { domain: typed, domainSource: "manual" } })?.domain, typed);
     const once = companyDomain(raw);
     if (once === null) return;
     assert.equal(companyDomain(once), once);
-    assert.ok(!FREE_MAIL.has(once));
+    assert.ok(!FREE_EMAIL_DOMAINS.has(once));
     assert.equal(once, once.toLowerCase());
   }, settings);
 });

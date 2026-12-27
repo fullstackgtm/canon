@@ -94,6 +94,9 @@ test("external participants: the workspace's own domains are internal; free mail
   const out = externalParticipants({ ...m, attendees: [...m.attendees, { name: "Morgan", email: "morgan@canon.example" }] }, ["morgan@canon.example"]);
   assert.deepEqual(out.people.map((p) => p.email), ["sam@acme.example", "pat@gmail.com"]);
   assert.deepEqual(out.domains, ["acme.example"]);
+  // A member and a buyer at one mail provider: only the member is ours.
+  const at = (email: string) => ({ name: null, email });
+  assert.deepEqual(externalParticipants({ owner: at("ada@web.de"), attendees: ["Ada@web.de", "bo@web.de", "uwe@web.de"].map(at) }, ["bo@web.de"]), { people: [at("uwe@web.de")], domains: [] });
 });
 
 test("the meeting's deal: open only, most of its people, then its company, then most recent", () => {

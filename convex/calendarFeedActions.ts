@@ -238,18 +238,19 @@ async function apply(ctx: ActionCtx, claim: Claimed, opened: Opened, readAt: num
     await keepEvents(ctx, who, page.map(plain), { decisions: page.map((e) => decided.get(e)!), contacts, accounts }, calendarRead);
   }
 
-  // Buyers nobody added yet: suggested once for a series, and not from an invitation the member has not answered.
+  // Buyers nobody added yet: suggested once for a series, and not from an invitation the member has not answered. Nor when
+  // every guest has a personal address, as at the doctor's; beside an outsider with a work address they are suggested too.
+  const outside = await outsideOf(ctx, claimed);
   const strangers = new Map<string, ReadEvent>();
   for (const e of inWindow) {
     const decision = decided.get(e)!;
     // One planned in Canon is its owner's already, and the address that sent it to this calendar is Canon's.
     if (isPlannedUid(e.icalUid) || decision.log || decision.reason !== "no_match" || e.startAt < readAt - SUGGEST_BACK_MS || strangers.has(e.icalUid)) continue;
     if (e.attendees.some((a) => a.email === claimed.memberEmail && a.response === "pending")) continue;
-    if (e.attendees.some((a) => a.email !== claimed.memberEmail && !FREE_EMAIL_DOMAINS.has(domainOfEmail(a.email)))) strangers.set(e.icalUid, e);
+    if (outside(e).some((a) => !FREE_EMAIL_DOMAINS.has(domainOfEmail(a.email)))) strangers.set(e.icalUid, e);
   }
-  const outside = await outsideOf(ctx, claimed);
   for (const e of [...strangers.values()].slice(0, SUGGEST_MAX)) {
-    const people = outside(e).filter((a) => !FREE_EMAIL_DOMAINS.has(domainOfEmail(a.email))).map((a) => ({ ...a, name: a.name ?? nameFromEmail(a.email) }));
+    const people = outside(e).map((a) => ({ ...a, name: a.name ?? nameFromEmail(a.email) }));
     if (people.length) await suggestUnknown(ctx, who, { calendarEvent: { icalUid: e.icalUid, title: e.title || "Meeting", startAt: e.startAt } }, people, contacts, accounts, calendarRead);
   }
 

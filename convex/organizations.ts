@@ -11,7 +11,7 @@ import { validTimezone } from "./lib/timeZone";
 import { seedEnablements } from "./lib/recipes";
 import { seedDefaultModules } from "./moduleDefaults";
 import { enabledModules } from "./lib/modules/packages";
-import { companyDomain, resolveWorkspaceDomain } from "./lib/workspaceDomain";
+import { resolveWorkspaceDomain, typedWebsite, workspaceDomainOf } from "./lib/workspaceDomain";
 import { twinFetch } from "./lib/twins";
 import { emptyOrganizationReadiness, organizationReadinessFromRow } from "./lib/organizationReadiness";
 
@@ -50,12 +50,7 @@ export const domain = query({
     if (!user) return null;
     const org = await ctx.db.get(user.orgId);
     if (!org) return null;
-    const session = org.domain ? null : await ctx.db
-      .query("researchSessions")
-      .withIndex("by_claimedByOrgId", (q) => q.eq("claimedByOrgId", user.orgId))
-      .order("desc")
-      .first();
-    return resolveWorkspaceDomain({ stored: org, researchDomain: session?.domain, email: user.email });
+    return workspaceDomainOf(ctx, org._id, org, user.email);
   },
 });
 
@@ -119,12 +114,13 @@ export const updateSettings = mutation({
 
     const updates: Partial<Doc<"organizations">> = { updatedAt: Date.now() };
 
-    if (args.domain !== undefined && args.domain.trim() !== (org.domain ?? "")) {
+    // Compared with the website Canon goes by, so a mail provider's domain saved as a guess can be confirmed by typing it.
+    if (args.domain !== undefined && args.domain.trim() !== (resolveWorkspaceDomain({ stored: org })?.domain ?? "")) {
       if (!args.domain.trim()) {
         updates.domain = undefined;
         updates.domainSource = undefined;
       } else {
-        const domain = companyDomain(args.domain);
+        const domain = typedWebsite(args.domain);
         if (!domain) throw new ConvexError(`"${args.domain.trim()}" is not a company domain. Enter one like acme.com.`);
         updates.domain = domain;
         updates.domainSource = "manual";

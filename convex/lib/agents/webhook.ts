@@ -9,6 +9,7 @@
  * A request without both, with a timestamp more than TOLERANCE_S away, or with
  * another signature is refused before anything is recorded.
  */
+import { FREE_EMAIL_DOMAINS } from "../../../engine/src/freeEmailDomains.ts";
 import { hmacSha256Hex, sha256Hex } from "../webCrypto.ts";
 import { normalizeDomain, type RecordClient } from "../recordClient.ts";
 import type { AccountRow } from "../recordContract.ts";
@@ -56,10 +57,6 @@ export async function eventKeyOf(payload: unknown, body: string): Promise<string
 
 export type Subject = { domain?: string; email?: string };
 
-const FREEMAIL = new Set([
-  "gmail.com", "googlemail.com", "yahoo.com", "hotmail.com", "outlook.com", "live.com", "msn.com", "icloud.com",
-  "me.com", "aol.com", "proton.me", "protonmail.com", "gmx.com", "mail.com", "yandex.com", "qq.com",
-]);
 const DOMAIN_KEYS = ["domain", "company_domain", "companyDomain", "website", "url"];
 const NESTED = ["company", "account", "organization", "contact", "person", "user", "lead", "properties", "data"];
 
@@ -88,7 +85,7 @@ export function subjectOf(payload: unknown): Subject {
   }
   if (!out.domain && out.email) {
     const d = bareDomain(out.email.split("@")[1]);
-    if (d && !FREEMAIL.has(d)) out.domain = d;
+    if (d && !FREE_EMAIL_DOMAINS.has(d)) out.domain = d;
   }
   return out;
 }

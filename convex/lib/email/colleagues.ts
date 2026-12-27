@@ -4,6 +4,7 @@
  *
  * Pure: no database access, no Node-only imports.
  */
+import { FREE_EMAIL_DOMAINS } from "../../../engine/src/freeEmailDomains.ts";
 import { nameFromEmail } from "../personName.ts";
 import type { ReplyClass } from "./replies.ts";
 
@@ -25,11 +26,12 @@ export const sameColleague = (a: Pick<Colleague, "name" | "address">, b: Pick<Co
 
 /**
  * Whose colleague `from` is, of the people that email went to: one with an address at the writer's domain, first one it
- * was addressed to. Else the only person on it, if nobody else outside the team (`ours`) was, in Canon or not. Otherwise
+ * was addressed to, unless that is a personal mail provider's. Else the only person on it, if nobody else outside the team (`ours`) was, in Canon or not. Otherwise
  * nobody: it can't be told.
  */
 export function answeredFor<P extends { addresses: readonly string[] }>(people: readonly P[], email: { on: readonly string[]; others: boolean }, ours: (address: string) => boolean, from: string): P | undefined {
-  const near = (address: string) => address.split("@")[1] === from.split("@")[1];
+  const at = from.split("@")[1];
+  const near = (address: string) => !FREE_EMAIL_DOMAINS.has(at) && address.split("@")[1] === at;
   const others = email.others || email.on.some((a) => !ours(a) && !people.some((p) => p.addresses.includes(a)));
   return people.find((p) => p.addresses.some(near)) ?? (people.length === 1 && !others ? people[0] : undefined);
 }

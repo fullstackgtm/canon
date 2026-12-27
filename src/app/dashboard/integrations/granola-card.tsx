@@ -8,6 +8,7 @@ import { ArrowDown, ArrowUp, KeyRound, Loader2, RefreshCw, Search, Unplug } from
 import { api } from "../../../../convex/_generated/api";
 import { useScopedQuery } from "@/lib/use-scoped-query";
 import { GRANOLA_DEFAULT_LOOKBACK_DAYS, GRANOLA_LOOKBACK_DAYS } from "../../../../convex/lib/calls/granola";
+import { FREE_EMAIL_DOMAINS } from "../../../../engine/src/freeEmailDomains";
 import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
 import { formatRelativeTime } from "./call-provider-card";
@@ -169,11 +170,13 @@ export function GranolaControls() {
                       Not counted:
                       {status.outsideOwners.map((owner) => {
                         const domain = owner.slice(owner.indexOf("@") + 1);
+                        // At a mail provider only this address is ours: its domain is everyone's.
+                        const ours = FREE_EMAIL_DOMAINS.has(domain) ? owner : domain;
                         return (
                           <button key={owner} type="button" disabled={busy} title={`Meetings owned by ${owner} didn't count as your team`}
                             className="rounded-full border border-input px-2 py-0.5 hover:bg-muted disabled:opacity-50"
-                            onClick={() => void run(async () => { await saveTeam([...status.ourTeam, domain]); })}>
-                            + {domain}
+                            onClick={() => void run(async () => { await saveTeam([...status.ourTeam, ours]); })}>
+                            + {ours}
                           </button>
                         );
                       })}

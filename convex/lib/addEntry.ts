@@ -9,7 +9,7 @@ import { nameKey } from "./objects/companyName.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "./objects/registry.ts";
 import { nameFromEmail, personName, slugWords, titled as title } from "./personName.ts";
 import { normDomain } from "./peopleSources.ts";
-import { FREE_MAIL } from "./workspaceDomain.ts";
+import { FREE_EMAIL_DOMAINS } from "../../engine/src/freeEmailDomains.ts";
 
 /** `company` is a domain where the line has one, its email's included, else the name as written. */
 export type PersonDraft = {
@@ -50,7 +50,7 @@ const decode = (s: string) => { try { return decodeURIComponent(s); } catch { re
 /** The company an email's address names: none for a personal mailbox, or an address still being typed. */
 export function emailCompany(email: string): string | undefined {
   const domain = normDomain(email.slice(email.lastIndexOf("@") + 1));
-  return EMAIL.test(email) && DOMAIN_RE.test(domain) && !FREE_MAIL.has(domain) ? domain : undefined;
+  return EMAIL.test(email) && DOMAIN_RE.test(domain) && !FREE_EMAIL_DOMAINS.has(domain) ? domain : undefined;
 }
 
 const IDENTITY = new Set(["name", "domain", "fullName", "email", "company", "linkedinUrl"]);

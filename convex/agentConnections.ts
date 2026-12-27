@@ -1,11 +1,10 @@
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
+import { FREE_EMAIL_DOMAINS } from "../engine/src/freeEmailDomains";
 import { agentClientOf, connectionUserId, getCurrentUser } from "./lib";
 
 // A connection is re-stamped at most this often; /mcp also throttles in memory.
 const TOUCH_INTERVAL_MS = 10 * 60 * 1000;
-
-const FREE_MAIL = new Set(["gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com", "me.com", "proton.me", "protonmail.com", "aol.com"]);
 
 /**
  * Whether this user has reached /mcp from an agent (MCP client, canon CLI or
@@ -54,7 +53,7 @@ export const mine = query({
     const domain = user.email.split("@")[1]?.toLowerCase() ?? "";
     return {
       connected: await hasAgentConnection(ctx, user),
-      domain: domain && !FREE_MAIL.has(domain) ? domain : null,
+      domain: domain && !FREE_EMAIL_DOMAINS.has(domain) ? domain : null,
     };
   },
 });

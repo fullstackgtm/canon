@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { ConnectPlan, ConnectPlanLink, usePlanNames } from "@/components/connect-plan";
@@ -21,6 +20,7 @@ import type { IcpSpec } from "../../../modules/kernel/icpSpec";
 import { toast } from "@/lib/toast";
 import { FINDINGS_MAX, readFindings } from "../../../convex/lib/researchFindings";
 import { CONVEX_AUTH, LOCAL_AUTH } from "@/lib/authMode";
+import { researchIsOff } from "../../../convex/lib/workspaceDomain";
 import { STALE_RUNNING_MS } from "../../../convex/lib/icpSuggestionLimits";
 import { cn, getErrorMessage } from "@/lib/utils";
 
@@ -117,11 +117,36 @@ function SpecFacts({ spec }: { spec: IcpSpec }) {
   );
 }
 
+/** The company's website, asked for where none is known and in place of one that is not theirs. `submit` starts a suggestion from it. */
+function WebsiteForm({ runsOn, loading, submit, onCancel }: { runsOn: string | null; loading: boolean; submit: (domain: string) => Promise<unknown>; onCancel?: () => void }) {
+  const [website, setWebsite] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <form className="mt-3" data-testid="company-website" onSubmit={(event) => {
+      event.preventDefault();
+      setBusy(true);
+      setError("");
+      submit(website).catch((cause) => setError(getErrorMessage(cause))).finally(() => setBusy(false));
+    }}>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="grid min-w-0 flex-1 basis-56 gap-1 text-sm">Your company&apos;s website
+          <input value={website} onChange={(event) => setWebsite(event.target.value)} placeholder="acme.com" autoCapitalize="none" autoCorrect="off" spellCheck={false} className="w-full border border-input bg-background px-2 py-1.5 text-base sm:text-sm" />
+        </label>
+        <button type="submit" className={cn(primary, "py-2")} disabled={busy || loading || !website.trim()}>{busy && <Loader2 className="size-3 animate-spin" />}Suggest who I sell to</button>
+        {onCancel && <button type="button" className={cn(btn, "py-2")} disabled={busy} onClick={onCancel}>Back</button>}
+      </div>
+      {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
+      <p className="mt-2 text-xs text-muted-foreground">Canon reads the website{runsOn && ` with ${runsOn}`} and suggests your ideal customer. Nothing is saved until you accept it.</p>
+    </form>
+  );
+}
+
 /**
  * "Who do you sell to?": shown where a workspace with no ICP would otherwise see an empty page. It starts a suggestion
  * from the workspace's domain on its own (once per domain), or when pressed if it would run on a Claude plan or their own AI key, and saves
- * it only when accepted. Someone with no company
- * website gives one here, or describes their market. Either way the saved ICP opens the search for who fits it.
+ * it only when accepted. Someone whose website Canon doesn't know, or has wrong, gives it here in any state, or
+ * describes their market. Either way the saved ICP opens the search for who fits it.
  */
 export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: Id<"icps">) => void; className?: string }) {
   const state = useQuery(api.icpSuggestions.current);
@@ -138,7 +163,8 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
   const [busy, setBusy] = useState(false);
   const [describing, setDescribing] = useState(false);
   const [pasting, setPasting] = useState(false);
-  const [website, setWebsite] = useState("");
+  /** The website the person said is not theirs: once Canon has another one, that is what the card is about again. */
+  const [notOurs, setNotOurs] = useState<string | null>(null);
   const [requestError, setRequestError] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const asked = useRef("");
@@ -150,7 +176,7 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
     return () => clearInterval(timer);
   }, []);
 
-  const research = list?.research && !list.research.heuristic ? list.research : null;
+  const research = list?.research && !list.research.heuristic && !researchIsOff(state?.domain ?? null, list.research.domain) ? list.research : null;
   const suggestion = state?.suggestion ?? null;
   const domain = state?.domain?.domain ?? null;
   const stale = suggestion?.status === "running" && now - suggestion.updatedAt > STALE_RUNNING_MS;
@@ -183,15 +209,24 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
     else void toast.success("ICP saved. You can edit it any time.");
   }
   const next = search.mayRun ? "Use this and find buyers" : "Use this ICP";
+  const startFrom = async (website: string) => {
+    setRequestError("");
+    await (onPress ? suggestWithClaude({ domain: website, ...plan.click }) : request({ domain: website }));
+    setNotOurs(null);
+  };
+  const websiteForm = (onCancel?: () => void) => <WebsiteForm runsOn={onPress ? plan.runsOn : null} loading={plan.loading} submit={startFrom} onCancel={onCancel} />;
+  /** The website this card is about: the one the signup research read, or the workspace's. */
+  const site = research?.domain ?? domain;
 
   const frame = (children: React.ReactNode, describe = true) => (
     <section className={cn("border border-border bg-card p-5", className)} data-testid="suggested-icp">
       <h2 className="flex items-center gap-2 text-sm font-semibold"><Target className="size-4 text-primary" /> Who do you sell to?</h2>
       {search.mayRun && <p className="mt-1 text-sm text-muted-foreground">Say it once and Canon finds companies and buyers that fit. You choose who to keep.</p>}
       {search.on && !search.mayRun && <p className="mt-1 text-sm text-muted-foreground">{WHO_CAN_SEARCH}</p>}
-      {describing ? <DescribeIcp start={suggestion?.status === "ready" ? suggestion.spec ?? undefined : undefined} submit={search.mayRun ? "Save and find buyers" : "Save this ICP"} onSaved={saved} onCancel={() => setDescribing(false)} /> : pasting ? <PasteFindings submit={next} onSaved={saved} onCancel={() => setPasting(false)} /> : <>
+      {describing ? <DescribeIcp start={suggestion?.status === "ready" ? suggestion.spec ?? undefined : undefined} submit={search.mayRun ? "Save and find buyers" : "Save this ICP"} onSaved={saved} onCancel={() => setDescribing(false)} /> : pasting ? <PasteFindings submit={next} onSaved={saved} onCancel={() => setPasting(false)} /> : site && notOurs === site ? websiteForm(() => setNotOurs(null)) : <>
         {children}
-        {describe && <p className="mt-4 text-sm"><button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => setDescribing(true)}>{suggestion?.status === "ready" ? "Change it first" : "Describe who you sell to instead"}</button></p>}
+        {site && state.canSetWebsite && <p className="mt-4 text-sm"><button type="button" className="text-left underline underline-offset-2 hover:text-foreground" onClick={() => setNotOurs(site)}>{site} is not my company&apos;s website</button></p>}
+        {describe && <p className="mt-2 text-sm"><button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => setDescribing(true)}>{suggestion?.status === "ready" ? "Change it first" : "Describe who you sell to instead"}</button></p>}
         {OWN_INSTALL && <p className="mt-2 text-sm"><button type="button" className="text-left underline underline-offset-2 hover:text-foreground" onClick={() => setPasting(true)}>Paste your research from canoncrm.com</button></p>}
       </>}
     </section>
@@ -208,19 +243,7 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
 
   if (!domain) {
     if (!state.canSetWebsite) return frame(<DescribeIcp submit={search.mayRun ? "Save and find buyers" : "Save this ICP"} onSaved={saved} />, false);
-    return frame(<>
-      <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={(event) => {
-        event.preventDefault();
-        setRequestError("");
-        void run(() => onPress ? suggestWithClaude({ domain: website, ...plan.click }) : request({ domain: website }));
-      }}>
-        <label className="grid min-w-0 flex-1 basis-56 gap-1 text-sm">Your company&apos;s website
-          <input value={website} onChange={(event) => setWebsite(event.target.value)} placeholder="acme.com" autoCapitalize="none" autoCorrect="off" spellCheck={false} className="w-full border border-input bg-background px-2 py-1.5 text-base sm:text-sm" />
-        </label>
-        <button type="submit" className={cn(primary, "py-2")} disabled={busy || plan.loading || !website.trim()}>{busy && <Loader2 className="size-3 animate-spin" />}Suggest who I sell to</button>
-      </form>
-      <p className="mt-2 text-xs text-muted-foreground">Canon reads the website{onPress && ` with ${plan.runsOn}`} and suggests your ideal customer. Nothing is saved until you accept it.</p>
-    </>);
+    return frame(websiteForm());
   }
 
   const retry = () => {
@@ -243,7 +266,6 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
       <p className="mt-2 text-sm text-destructive" role="alert">{requestError || `Reading ${domain} is taking far longer than it should.`}</p>
       <div className="mt-3 flex gap-2">
         <button type="button" className={btn} disabled={busy} onClick={retry}>{again}</button>
-        <Link className={btn} href="/dashboard/settings">Change domain</Link>
       </div>
     </>);
   }
@@ -266,7 +288,6 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
       <p className="mt-2 text-sm text-destructive" role="alert">{suggestion.error}</p>
       <div className="mt-3 flex gap-2">
         <button type="button" className={btn} disabled={busy} onClick={retry}>{again}</button>
-        <Link className={btn} href="/dashboard/settings">Change domain</Link>
       </div>
     </>);
   }

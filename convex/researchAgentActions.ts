@@ -15,6 +15,7 @@ import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { DEFAULT_MODELS, chatgptWebSearch, forcedToolCall } from "../engine/src/llm.ts";
+import { FREE_EMAIL_DOMAINS } from "../engine/src/freeEmailDomains.ts";
 import { publicHttpGet } from "../engine/src/publicHttp.ts";
 import { resolveLlm } from "./lib/llmResolver";
 import { canonResearchLlm } from "./lib/canonModel";
@@ -212,9 +213,6 @@ async function staleBatch(ctx: ActionCtx, client: Client, orgId: Id<"organizatio
   return { todo, entityOf, skipped: found.scanned - todo.length, nextCursor: found.nextCursor };
 }
 
-/** Mailbox providers: an address there says nothing about the person's company. */
-const FREE_MAIL = new Set(["gmail.com", "googlemail.com", "yahoo.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "icloud.com", "me.com", "aol.com", "proton.me", "protonmail.com"]);
-
 /**
  * Contacts by record-service id, each with the company whose site is read: their account's, else their work
  * email's domain. One with neither has nothing to read and is left out.
@@ -228,7 +226,7 @@ async function contactTargets(client: Client, ws: string, ids: string[]) {
     if (contact.accountId && !accounts.has(contact.accountId)) accounts.set(contact.accountId, client.get(ws, contact.accountId).then((r) => r?.account ?? null));
     const account = contact.accountId ? await accounts.get(contact.accountId)! : null;
     const mailDomain = normalizeDomain(contact.email?.split("@")[1] ?? "");
-    const domain = account?.domain ? normalizeDomain(account.domain) : mailDomain && !FREE_MAIL.has(mailDomain) ? mailDomain : "";
+    const domain = account?.domain ? normalizeDomain(account.domain) : mailDomain && !FREE_EMAIL_DOMAINS.has(mailDomain) ? mailDomain : "";
     if (!domain) continue;
     out.push({
       contact,

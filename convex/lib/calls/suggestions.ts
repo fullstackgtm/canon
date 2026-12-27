@@ -204,12 +204,13 @@ export function teamEntry(raw: string): string | null {
   return null;
 }
 
+/** A mail provider's domain is everyone's, also one saved as our team earlier: only addresses there are ours. */
 export function teamOf(memberEmails: readonly string[], ourTeam: readonly string[]): Team {
   const emails = new Set([...memberEmails.map((e) => e.toLowerCase()), ...ourTeam.filter((e) => e.includes("@"))]);
   const domains = new Set([
-    ...memberEmails.map((e) => domainOfEmail(e)).filter((d) => !FREE_EMAIL_DOMAINS.has(d)),
+    ...memberEmails.map((e) => domainOfEmail(e)),
     ...ourTeam.filter((e) => !e.includes("@")),
-  ]);
+  ].filter((d) => !FREE_EMAIL_DOMAINS.has(d)));
   return { emails, domains };
 }
 

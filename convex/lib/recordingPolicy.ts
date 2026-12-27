@@ -3,6 +3,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { agentClientOf } from "../lib";
 import { can, refusal } from "./capabilities";
+import { companyDomain } from "./workspaceDomain";
 
 export const recordingPolicyFields = {
   consent: v.union(v.literal("notice"), v.literal("explicit")),
@@ -29,7 +30,8 @@ type Workspace = Partial<Doc<"organizations">> & {
 /** All recording readers share these defaults, including before the dialer backfill. */
 export function policyOf(row: Partial<RecordingPolicy> | null, org: Workspace | null): RecordingPolicy {
   const region = row?.region ?? org?.region ?? "us";
-  const domain = org?.domain?.trim().toLowerCase();
+  // A provider's domain is never the team's: a buyer writing from it would pass for a colleague.
+  const domain = companyDomain(org?.domain);
   return {
     consent: row?.consent ?? (region === "eu" ? "explicit" : "notice"),
     noticeText: row?.noticeText?.trim() || DEFAULT_RECORDING_NOTICE,

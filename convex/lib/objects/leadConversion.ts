@@ -16,6 +16,7 @@
  * email) are kept as they are: the map fills only records the conversion
  * creates. Pure: the caller passes the definitions and the lead's values.
  */
+import { FREE_EMAIL_DOMAINS } from "../../../engine/src/freeEmailDomains.ts";
 import { coerce, CUSTOM_FIELD_API_NAME, type FieldDef, type FieldValue, type ResolvedObjectDef } from "./registry.ts";
 
 export type ConvertTarget = "account" | "contact";
@@ -46,15 +47,10 @@ export type ConversionPlan = {
   skipped: SkippedField[];
 };
 
-export const FREEMAIL_DOMAINS: ReadonlySet<string> = new Set([
-  "gmail.com", "googlemail.com", "yahoo.com", "hotmail.com", "outlook.com", "live.com", "msn.com",
-  "icloud.com", "me.com", "aol.com", "proton.me", "protonmail.com", "gmx.com", "comcast.net",
-]);
-
 /** The company domain a lead's work email names; a personal mailbox names none. */
 export function domainOfEmail(email: string | null | undefined): string | null {
   const domain = (email ?? "").trim().toLowerCase().split("@")[1] ?? "";
-  return domain.includes(".") && !FREEMAIL_DOMAINS.has(domain) ? domain : null;
+  return domain.includes(".") && !FREE_EMAIL_DOMAINS.has(domain) ? domain : null;
 }
 
 const text = (v: FieldValue | undefined): string | null => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);

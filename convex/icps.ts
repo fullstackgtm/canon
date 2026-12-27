@@ -38,6 +38,7 @@ import { mayWriteField } from "./lib/access";
 import { accessFor } from "./permissions";
 import { readIcps } from "./lib/icpsInterface";
 import { researchTree, type ResearchTreeNode } from "../modules/kernel/icpResearchTree";
+import { resolveWorkspaceDomain } from "./lib/workspaceDomain";
 import { cleanResearchSpec, cleanSpecStrings } from "../modules/kernel/icpResearchSpec";
 
 /** Whether a member (with the capabilities of a workspace role, lib.ts withRole) holds strategy.edit. */
@@ -289,7 +290,7 @@ export const createFromFindings = mutation({
       throw new ConvexError(`This workspace already has the ideal customer from research on ${website ?? name}. Edit it, or delete it and paste this again.`);
     const spec = await cleanSpec(ctx, user.orgId, found.spec);
     const org = await ctx.db.get(user.orgId);
-    if (website && (!org?.domain || org.domainSource === "email") && can(user, "workspace.edit")) await ctx.db.patch(user.orgId, { domain: website, domainSource: "research" });
+    if (website && (resolveWorkspaceDomain({ stored: org ?? undefined })?.source ?? "email") === "email" && can(user, "workspace.edit")) await ctx.db.patch(user.orgId, { domain: website, domainSource: "research" });
     const icpId = await insertIcp(ctx, {
       orgId: user.orgId, name: title, spec, source: "research", createdBy: user._id,
       ...(website ? { sourceDomain: website } : {}), ...(summary ? { description: summary } : {}),
