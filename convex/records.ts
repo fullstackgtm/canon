@@ -689,7 +689,7 @@ export async function upsertAs(ctx: ActionCtx, caller: ActionCaller, args: Objec
   const records = args.object === "account" ? args.accounts : args.contacts;
   if (!records?.length) throw new ConvexError(`Pass at least one ${args.object} in ${args.object}s`);
   if (records.length > UPSERT_MAX) throw new ConvexError(`Add at most ${UPSERT_MAX} records at a time`);
-  const client = clientFor(ctx);
+  const client = clientFor(ctx, caller.userId as Id<"users">);
   // A field the caller's role may not change is not supplied by them either (CP14).
   for (const r of records) refuseLockedWrite(caller.access, args.object, Object.keys(r).map((k) => k === "accountDomain" ? "accountId" : k));
   const p = permissionOf(caller.access, "account");
@@ -721,7 +721,7 @@ export async function upsertAs(ctx: ActionCtx, caller: ActionCaller, args: Objec
   }
   const key = args.idempotencyKey;
   const attempt = crypto.randomUUID();
-  const pending = await ctx.runMutation(internal.apiIdempotency.claim, { key, attempt, request: { op: "records.upsert", object: args.object, records, ...(args.company ? { company: args.company } : {}) } });
+  const pending = await ctx.runMutation(internal.apiIdempotency.claim, { key, attempt, member: { orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users"> }, request: { op: "records.upsert", object: args.object, records, ...(args.company ? { company: args.company } : {}) } });
   const body = { source: "api", idempotencyKey: `api:${caller.userId}:${key}`, fill: "missing" as const };
   let result: UpsertResponse;
   let companyAdded = false;

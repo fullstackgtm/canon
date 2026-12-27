@@ -228,7 +228,7 @@ export async function addPersonAs(ctx: ActionCtx, caller: ActionCaller, { person
     const accountId = "id" in company ? company.id : site ? undefined : await companyByName(ctx, caller, company.name.trim(), key);
     const scoped = callerClient(ctx, caller);
     const accountAt = accountId ?? (await registerRows(scoped, caller.orgId, "account", "domain", [normalizeDomain(site!.domain)]))[0]?.id;
-    const namesake = accountAt && !values.email && !await ctx.runQuery(internal.apiIdempotency.started, { key: `${key}:person` }) ? await namesakeAt(scoped, caller.orgId, accountAt, values) : null;
+    const namesake = accountAt && !values.email && !await ctx.runQuery(internal.apiIdempotency.started, { key: `${key}:person`, member: { orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users"> } }) ? await namesakeAt(scoped, caller.orgId, accountAt, values) : null;
     const saved = namesake ? { ids: [namesake], rejected: undefined, created: undefined } : await upsertAs(ctx, caller, {
       object: "contact", idempotencyKey: `${key}:person`, ...(site ? { company: site } : {}),
       contacts: [{ ...rest, ...(accountId ? { accountId } : { accountDomain: site!.domain }) }],
