@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 import { emptySpec } from "../convex/lib/icps.ts";
 import { createFakeRecordClient, createMemoryRecordStore } from "../convex/lib/recordClient.ts";
@@ -210,4 +212,136 @@ test("adding only the ones picked counts and adds those, whatever the groups lis
   const cells = [cellFromKey(cellKey("account", dims), 9, { in: 2, out: 3 }), cellFromKey(cellKey("contact", contactDims(dims, { title: "Owner" }, false)), 20, { in: 4 })];
   assert.deepEqual([totalsOf(cells).accounts, totalsOf(cells).contacts], [6, 20]);
   assert.deepEqual([totalsOf(cells, { only: "picked", region: ["europe"] }).accounts, totalsOf(cells, { only: "picked", region: ["europe"] }).contacts], [2, 4]);
+});
+
+test("picking a few at a time adds each once with their company, keeps the rest to pick from, and turns down only who was left out", async () => {
+  await hegel.testAsync(async (tc) => {
+    const w = review();
+    const client = createFakeRecordClient({ store: w.store });
+    const sizes = tc.draw(gs.arrays(gs.integers({ minValue: 0, maxValue: 3 }), { minSize: 1, maxSize: 4 }));
+    const some = () => tc.draw(gs.arrays(gs.integers({ minValue: 0, maxValue: 30 }), { minSize: 0, maxSize: 3 }));
+    const companies = sizes.map((_, i) => ({ domain: `c${i}.test`, name: `C${i}`, existing: i % 3 === 2, employees: 20 }));
+    const contacts = sizes.flatMap((n, i) => Array.from({ length: n }, (_, k) => ({ accountDomain: `c${i}.test`, fullName: `P${i}${k}`, title: "Owner", existing: false, linkedinUrl: `https://linkedin.com/in/p${i}${k}` })));
+    await w.call("addBatch", { source: "quickenrich", accounts: companies, contacts });
+    await w.db.patch("stagedRuns:one", { state: "ready" });
+    const rows = () => w.db.rows("stagedRecords") as Array<Record<string, any>>;
+    const idsAt = (list: Array<Record<string, any>>, at: number[]) => [...new Set(list.length ? at.map((i) => String(list[i % list.length]!._id)) : [])];
+    const out = idsAt(rows(), some());
+    if (out.length) await w.call("choose", { ids: out, keep: false, selection: {} });
+    const leftOut = new Set(rows().filter((r) => r.choice === "out").map((r) => r._id));
+    const selection = { only: "picked" };
+    const added = new Set<string>();
+    let first = true;
+    for (const at of tc.draw(gs.arrays(gs.arrays(gs.integers({ minValue: 0, maxValue: 30 }), { minSize: 1, maxSize: 3 }), { minSize: 1, maxSize: 3 }))) {
+      const ids = idsAt(rows().filter((r) => !r.existing), at);
+      if (!ids.length) break;
+      await w.call("choose", { ids, keep: true, selection });
+      const picks = rows().filter((r) => r.choice === "in");
+      await w.call("approve", { selection, choices: (await w.call("run")).choices });
+      while (w.queue.length) {
+        const next = w.queue.shift()!;
+        // An answer that got lost runs its step again.
+        for (let again = tc.draw(gs.booleans()) ? 2 : 1; again > 0; again--) await w.call(next.ref.split(".")[2]!, next.args as Record<string, unknown>);
+        const people = (await client.listContacts(ORG, { filter: {}, limit: 50 })).rows;
+        const crm = (await client.listRegister(ORG, "account", { fields: ["domain"], limit: 50 })).rows;
+        const here = crm.map((a) => a.values.domain);
+        const reached = new Set(crm.filter((a) => people.some((p) => p.accountId === a.id)).map((a) => a.values.domain));
+        for (const p of picks) if (p.kind === "contact") assert.ok(!here.includes(p.accountDomain) || reached.has(p.accountDomain), "a company never waits for its people");
+      }
+      for (const p of picks) if (p.kind === "contact") added.add(p.fullName);
+      const run = await w.call("run");
+      assert.deepEqual([run.state, run.open, run.approval.added], ["approved", true, picks.length]);
+      assert.deepEqual((await client.listContacts(ORG, { filter: {}, limit: 50 })).rows.map((r) => r.fullName).sort(), [...added].sort());
+      // The numbers on the page are the rows', and nothing is ticked any more.
+      const count = (kind: string, test: (r: Record<string, any>) => boolean) => rows().filter((r) => r.kind === kind && test(r)).length;
+      assert.deepEqual({ ...totalsOf(run.cells) }, {
+        accounts: count("account", (r) => r.choice !== "out"), contacts: count("contact", (r) => r.choice !== "out"),
+        existingAccounts: count("account", (r) => r.existing && r.choice !== "out"), existingContacts: count("contact", (r) => r.existing && r.choice !== "out"),
+      });
+      assert.equal(totalsOf(run.cells, { only: "picked" }).contacts + totalsOf(run.cells, { only: "picked" }).accounts, 0);
+      const turnedDown = new Set(w.db.rows("reviewedPeople").map((r) => String(r.key).split("/").at(-1)));
+      for (const r of rows()) if (r.kind === "contact") {
+        if (!leftOut.has(r._id)) assert.ok(!turnedDown.has(r.key.split("/").at(-1)), "never looked at is not turned down");
+        else if (first && r.choice === "out") assert.ok(turnedDown.has(r.key.split("/").at(-1)), "left out on purpose is");
+      }
+      first = false;
+    }
+  }, { profile: "ci", testCases: Number(process.env.CANONCRM_HEGEL_CASES ?? 60), seed: 5 });
+});
+
+test("a second add that stopped leaves the review open, writes nothing twice when finished, and turns down only who was left out", async () => {
+  const w = review();
+  const client = createFakeRecordClient({ store: w.store });
+  const selection = { only: "picked" };
+  await w.call("addBatch", {
+    source: "quickenrich", accounts: ["one.test", "two.test"].map((domain) => ({ domain, name: domain, existing: false, employees: 20 })),
+    contacts: [["Ann", "one.test"], ["Bo", "two.test"], ["Cy", "two.test"], ["Di", "one.test"]].map(([fullName, accountDomain]) => ({ accountDomain, fullName, title: "Owner", existing: false, linkedinUrl: `https://linkedin.com/in/${fullName}` })),
+  });
+  await w.db.patch("stagedRuns:one", { state: "ready", newRows: true });
+  const id = (fullName: string) => w.db.rows("stagedRecords").find((r) => r.fullName === fullName)!._id;
+  const approve = async () => (await w.call("approve", { selection, choices: (await w.call("run")).choices })).approvalJobId;
+  await w.call("choose", { ids: [id("Ann")], keep: true, selection });
+  const first = await approve();
+  await w.drain();
+  await w.call("choose", { ids: [id("Bo")], keep: true, selection });
+  const second = await approve();
+  // The list shows the latest add, so the tray's earlier one no longer points at it.
+  assert.deepEqual([(await w.db.get(first))!.href, (await w.db.get(second))!.href], [`/dashboard/imports/${JOB}`, `/dashboard/contacts?import=${JOB}`]);
+  await w.call("promote", w.queue.splice(0)[0]!.args as Record<string, unknown>);
+  w.queue.splice(0);
+  await w.call("settleApproval", { approvalJobId: second, added: 2, error: "stopped" });
+  // Picked from before, so neither the next import waits for it nor can it be discarded.
+  const stopped = await w.call("run");
+  assert.deepEqual([stopped.state, stopped.open, stopped.approval.status, (await w.call("landed")).stopped], ["approved", true, "failed", true]);
+  await assert.rejects(w.call("discard"), /already approved/);
+  // Refused by the CRM once, and left out by a person after that.
+  await w.db.patch(id("Cy"), { refused: true });
+  await w.call("choose", { ids: [id("Cy")], keep: false, selection: {} });
+  // The service replays a batch it knows by its key. Written under a new one, a company whose website was corrected since would come in twice.
+  let written = 0;
+  const remember = w.store.rememberKey;
+  w.store.rememberKey = async (...args) => { written++; return remember(...args); };
+  await approve();
+  assert.equal((await w.db.get(second))!.href, `/dashboard/imports/${JOB}`);
+  await w.drain();
+  assert.equal(written, 0);
+  const done = await w.call("run");
+  assert.deepEqual([done.open, done.approval.status, (await client.listContacts(ORG, { filter: {}, limit: 50 })).total], [true, "completed", 2]);
+  assert.deepEqual([...new Set(w.db.rows("reviewedPeople").map((r) => String(r.key).split("/").at(-1)))], ["cy"]);
+});
+
+test("someone who loses access while their add runs gets no more of it written", async () => {
+  const w = review();
+  await w.call("addBatch", {
+    source: "quickenrich", accounts: [{ domain: "one.test", name: "One", existing: false }],
+    contacts: [{ accountDomain: "one.test", fullName: "Ann", title: "Owner", existing: false, linkedinUrl: "https://linkedin.com/in/ann" }],
+  });
+  await w.db.patch("stagedRuns:one", { state: "ready" });
+  await w.call("choose", { ids: [w.db.rows("stagedRecords").find((r) => r.fullName)!._id], keep: true, selection: { only: "picked" } });
+  await w.call("approve", { selection: { only: "picked" }, choices: (await w.call("run")).choices });
+  const remember = w.store.rememberKey;
+  w.store.rememberKey = async (...args) => { await w.db.patch("users:ada", { role: "member", isActive: false }); return remember(...args); };
+  await w.drain();
+  assert.equal(w.db.rows("stagedRuns")[0]!.state, "ready");
+  assert.equal((await createFakeRecordClient({ store: w.store }).listContacts(ORG, { filter: {}, limit: 5 })).total, 0);
+});
+
+test("adding one ticked person reads one page of each kind, however many the search found", async () => {
+  const w = review();
+  const dims = accountDims({ employees: 20 }, false);
+  const contact = contactDims(dims, { title: "Owner" }, false);
+  await w.db.insert("stagedRecords", { jobId: JOB, kind: "account", key: "one.test", source: "quickenrich", ...dims, domain: "one.test", name: "One", cell: cellKey("account", dims) });
+  for (let i = 0; i < 1200; i++) await w.db.insert("stagedRecords", { jobId: JOB, kind: "contact", key: `n:${i}`, source: "quickenrich", ...contact, accountDomain: "one.test", fullName: `P${i}`, cell: cellKey("contact", contact) });
+  await w.db.insert("stagedCells", { jobId: JOB, cell: cellKey("account", dims), count: 1 });
+  await w.db.insert("stagedCells", { jobId: JOB, cell: cellKey("contact", contact), count: 1200 });
+  await w.db.patch("stagedRuns:one", { state: "ready" });
+  await w.call("choose", { ids: [w.db.rows("stagedRecords").at(-1)!._id], keep: true, selection: { only: "picked" } });
+  await w.call("approve", { selection: { only: "picked" }, choices: (await w.call("run")).choices });
+  let pages = 0;
+  while (w.queue.length) {
+    const next = w.queue.shift()!;
+    if (next.ref.endsWith(".promote")) pages++;
+    await w.call(next.ref.split(".")[2]!, next.args as Record<string, unknown>);
+  }
+  assert.deepEqual([pages, (await w.call("run")).approval.added], [2, 2]);
 });

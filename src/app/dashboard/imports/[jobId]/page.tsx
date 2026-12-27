@@ -45,6 +45,7 @@ function keyLabel(dim: FacetDim, key: string): string {
   return key;
 }
 
+const day = (at: number) => new Date(at).toLocaleDateString(undefined, { month: "long", day: "numeric" });
 const fmt = (n: number) => n.toLocaleString("en-US");
 const button = "border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-50";
 const primary = "flex items-center gap-2 bg-primary px-4 py-2 text-xs font-medium text-primary-foreground hover:bg-primary/85 disabled:opacity-50";
@@ -120,7 +121,9 @@ function Review({ jobId, run }: { jobId: Id<"backgroundJobs">; run: Run }) {
   const current = useCurrentVisit(session, usePathname(), useSearchParams().toString());
   const [confirmDialog, ask] = useConfirm();
   const router = useRouter();
-  const canChoose = run.canApprove && run.state === "ready";
+  /** Not added yet, or only the ticked were, and the rest can still be. */
+  const choosing = run.state === "ready" || run.open;
+  const canChoose = run.canApprove && choosing;
   const picking = selection.only === "picked";
 
   // Ticks save as they are made. The groups and keywords save here, once the search is done and they can be.
@@ -172,9 +175,11 @@ function Review({ jobId, run }: { jobId: Id<"backgroundJobs">; run: Run }) {
   // Whoever adds the records goes to them once they are in, unless they have moved on.
   const [adding, setAdding] = useState(false);
   const landing = run.approval ? `/dashboard/${run.approval.planned.contacts ? "contacts" : "accounts"}?import=${jobId}` : null;
+  /** The latest add ended before everyone was in, so adding again finishes it. */
+  const stopped = run.approval?.status === "failed";
   useEffect(() => {
-    if (adding && run.state === "approved" && landing) router.replace(landing);
-  }, [adding, landing, router, run.state]);
+    if (adding && run.state === "approved" && !stopped && landing) router.replace(landing);
+  }, [adding, landing, router, run.state, stopped]);
 
   const listing = view ?? (run.companies ? "byCompany" : all.accounts && !all.contacts ? "account" : "contact");
   const kind = listing === "byCompany" ? "contact" : listing;
@@ -222,7 +227,7 @@ function Review({ jobId, run }: { jobId: Id<"backgroundJobs">; run: Run }) {
   const empty = run.state === "ready" && !all.accounts && !all.contacts;
   /** A search at picked accounts with no one to choose: only the companies and what to do at each are left to show. */
   const nobody = Boolean(run.companies) && !all.contacts;
-  const reviewable = !empty && (run.state === "ready" || run.state === "collecting");
+  const reviewable = !empty && (choosing || run.state === "collecting");
   const card = "mb-4 space-y-2 border border-border bg-card px-4 py-3 text-sm";
   const listed = show && picking ? { only: "picked" as const } : selection;
   return (
@@ -257,8 +262,9 @@ function Review({ jobId, run }: { jobId: Id<"backgroundJobs">; run: Run }) {
             {run.state === "approving" ? `Adding ${say(run.approval.planned)}…` : run.approval.detail ?? "Added."}
           </p>
           {run.state === "approving" && <p className="text-muted-foreground">{adding ? "You go to them as soon as they are in." : "They open here once they are in."}</p>}
-          {run.state === "ready" && <p>Try again below. What was already added is not added twice, and stays in your CRM even if you leave it out now.</p>}
-          {run.state === "approved" && landing && <Link className="view-action view-action-primary w-fit" href={landing}>See what was added</Link>}
+          {stopped && <p>Try again below. What was already added is not added twice, and stays in your CRM even if you leave it out now.</p>}
+          {run.state === "approved" && !stopped && landing && <Link className="view-action view-action-primary w-fit" href={landing}>See what was added</Link>}
+          {run.open && <p className="text-muted-foreground">Everyone else this search found stays here until {day(run.expiresAt)}. {canChoose && !stopped ? "Tick more to add them too." : ""}</p>}
         </div>
       )}
       {(run.state === "discarding" || run.state === "discarded") && (
@@ -283,9 +289,9 @@ function Review({ jobId, run }: { jobId: Id<"backgroundJobs">; run: Run }) {
               {unsaved && <div role="alert" className="text-xs text-destructive">Your groups and keywords didn&apos;t save. They will be gone if you reload this page.</div>}
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {run.canDiscard && <button className={button} disabled={busy} onClick={() => void onDiscard()}>Discard</button>}
+              {run.canDiscard && !run.open && <button className={button} disabled={busy} onClick={() => void onDiscard()}>Discard</button>}
               {run.canApprove && !nobody && (
-                <button className={primary} disabled={busy || counting || ticking || Boolean(countError) || run.state !== "ready" || (!kept.accounts && !kept.contacts)} onClick={() => void onApprove()}>
+                <button className={primary} disabled={busy || counting || ticking || Boolean(countError) || !choosing || (!kept.accounts && !kept.contacts)} onClick={() => void onApprove()}>
                   {busy && <Loader2 className="size-3 animate-spin" />}{kept.accounts || kept.contacts ? `Add ${say(kept)}` : "Choose who to add"}
                 </button>
               )}
@@ -304,7 +310,8 @@ function Review({ jobId, run }: { jobId: Id<"backgroundJobs">; run: Run }) {
             ))}
             <p className="text-xs text-muted-foreground">
               {run.companies ? "People already in your CRM are listed but never added again." : "Leaving out a company leaves out its people too, and keeping it again brings back those the groups below let through. Keeping a person keeps their company."}
-              {run.web ? " Once you add your choice, the next search on a ChatGPT plan skips the companies and people you left out for 90 days." : run.icp && ` Once you add your choice, daily imports for ${run.icp.name} skip everyone you left out for 90 days.`}
+              {picking ? ` Who you don't tick stays here until ${day(run.expiresAt)}, so you can come back and add more.${run.web || run.icp ? " Later searches can still bring them." : ""}`
+                : run.web ? " Once you add your choice, the next search on a ChatGPT plan skips the companies and people you left out for 90 days." : run.icp && ` Once you add your choice, daily imports for ${run.icp.name} skip everyone you left out for 90 days.`}
             </p>
           </fieldset>
 

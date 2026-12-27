@@ -52,7 +52,7 @@ export function LandedBanner({ jobId, object, people, emails, ways, onFinished }
   const { accounts, contacts } = added.planned;
   const what = [contacts ? plural(contacts, "person", "people") : "", accounts ? plural(accounts, "company", "companies") : ""].filter(Boolean).join(" and ");
   const quiet = search.daily && daily?.canToggle && added.icp && ![...daily.rules, ...daily.broader].some((rule) => rule.key === added.icp!.key);
-  const some = added.refused > 0 || added.state === "ready";
+  const some = added.refused > 0 || added.stopped;
   // Someone with only a profile can be written to there now; their email can still be looked for with the rest.
   const onLinkedin = Boolean(first && !first.email && publicIdentifierOf(first.linkedinUrl));
   const next = first && !first.email ? reach?.next ?? (onLinkedin ? "linkedin" : null) : null;
@@ -62,7 +62,7 @@ export function LandedBanner({ jobId, object, people, emails, ways, onFinished }
       <p className="font-medium">
         {added.state === "approving" ? `Adding ${what}. They show here as they come in.` : `Added ${some ? `${added.added.toLocaleString()} of ` : ""}${what}${added.icp ? ` for ${added.icp.name}` : ""}.${object === "account" || added.ranked ? " Best fit first." : ""}`}
       </p>
-      {added.state === "ready" && <p role="alert">Adding stopped before the end. <Link className="underline underline-offset-2" href={`/dashboard/imports/${jobId}`}>Finish it</Link></p>}
+      {added.stopped && <p role="alert">Adding stopped before the end. <Link className="underline underline-offset-2" href={`/dashboard/imports/${jobId}`}>Finish it</Link></p>}
       {whole > LANDED_MAX && added.state !== "approving" && <p>This list holds {LANDED_MAX.toLocaleString()} of them. The others are in your CRM too.</p>}
       {added.refused > 0 && <p>{plural(added.refused, "record", "records")} couldn&apos;t be added. <Link className="underline underline-offset-2" href={`/dashboard/imports/${jobId}`}>See the import</Link></p>}
       {!added.listed && added.state !== "approving" && <p className="text-muted-foreground">The list of what this import added is only kept for a short time. They are still in your CRM.</p>}
@@ -72,6 +72,7 @@ export function LandedBanner({ jobId, object, people, emails, ways, onFinished }
         {ways}
         {object === "account" && contacts > 0 && <Link className="view-action view-action-primary" href={`/dashboard/contacts?import=${jobId}`}>See the {plural(contacts, "person", "people")} to contact</Link>}
         {object === "contact" && accounts > 0 && <Link className="underline underline-offset-2" href={`/dashboard/accounts?import=${jobId}`}>See the {plural(accounts, "company", "companies")}</Link>}
+        {added.open && !added.stopped && <Link className="underline underline-offset-2" href={`/dashboard/imports/${jobId}`}>Pick more from this search</Link>}
         <Link className="underline underline-offset-2" href={all[0]}>{all[1]}</Link>
       </div>
       {quiet && <p className="text-xs text-muted-foreground">Canon can look for more like these every day. <Link className="underline underline-offset-2" href={`/dashboard/icps?sel=${encodeURIComponent(added.icp!.key)}`}>Switch on Auto-import for {added.icp!.name}</Link></p>}
