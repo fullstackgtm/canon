@@ -68,7 +68,7 @@ test("Your workspace stacks its layers and lets a rep open, edit and delete thei
     "next/link": { default: ({ children, href }: { children: ReactNode; href: string }) => createElement("a", { href }, children) },
     "next/navigation": { useRouter: () => ({ push: empty }), usePathname: () => "/dashboard/customization", useSearchParams: () => new URLSearchParams("tab=applied") },
     "convex/react": { useQuery: (q: string, args?: { all: boolean }) => q === "recipes.forOrg" ? view : q === "versions" && args?.all === false ? versions : q === "modules.installed" ? { canEdit: true, modules: [{ moduleId: "@canon/work", enabled: true, nav: null, pages: 0 }, { moduleId: "@fixture/visits", enabled: false, nav: { href: "/dashboard/m/visits", label: "Visits" }, pages: 1 }] } : undefined, useMutation: () => empty, useAction: () => empty },
-    "../../../../convex/_generated/api": { api: { recipes: { forOrg: "recipes.forOrg" }, modules: { installed: "modules.installed" }, workspaceRecipes: { personalVersions: "versions" }, pipelines: {}, dataModel: {} } },
+    "../../../../convex/_generated/api": { api: { recipes: { forOrg: "recipes.forOrg" }, modules: { installed: "modules.installed" }, modulePages: {}, workspaceRecipes: { personalVersions: "versions" }, pipelines: {}, dataModel: {} } },
     "@/components/dashboard": { ViewFrame: ({ title, children }: { title: string; children: ReactNode }) => createElement("div", null, createElement("h1", null, title), children), LoadingRows: empty },
     "@/components/ui/dropdown-menu": { DropdownMenu: empty, DropdownMenuContent: empty, DropdownMenuItem: empty, DropdownMenuTrigger: empty },
     "@/components/ui/confirm-dialog": { ConfirmDialog: empty },

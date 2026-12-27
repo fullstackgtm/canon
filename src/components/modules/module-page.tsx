@@ -53,6 +53,9 @@ import { jsonQueryValue, parsePeopleFilter, peopleListHref } from "@/lib/people-
 import { indexObjectDef, type ObjectDef } from "../../../convex/lib/objects/registry";
 import { listColumns } from "../../../convex/lib/objects/listSpec";
 import { collapseDayFilters, dayColumnsOf } from "../../../convex/lib/objects/views";
+import { hiddenTabs, opensOn, partOf } from "../../../modules/kernel/pageVersion";
+import { useCustomizeEngaged } from "@/components/customize/customize-mode";
+import { useModulePageVersion } from "./page-version";
 import { ModuleOutbox, SendPreview } from "./module-outbox";
 import { rowChoicesOf } from "../../../modules/kernel/rowChoices";
 import { parseDateRange } from "../../../modules/kernel/dateRange";
@@ -339,7 +342,9 @@ export function ModulePage({ module, path, query: given, embedded, host, fallbac
   // Writes waiting on a job's keys (`wait`), kept outside the page so one that opened another page still says its toast.
   const { waits: jobs, restoredPages } = moduleViewerState(session);
   const waits = useSyncExternalStore(jobs.subscribe, jobs.get, jobs.get);
-  const read = useQuery(api.modules.page, { module, path, query, limits });
+  // The person's own version of the page (docs/module-page-versions.md): what its editor needs comes once they reach for the pencil.
+  const engaged = useCustomizeEngaged() && !embedded;
+  const read = useQuery(api.modules.page, { module, path, query, limits, ...(engaged ? { version: "edit" as const } : {}) });
   const partsReady = usePartsReady(read);
   // A changed URL parameter or limit reads again; the page keeps showing what it read until then.
   const [last, setLast] = useState<typeof read>(undefined);
@@ -548,6 +553,7 @@ function formValueOf(data: Ready["data"], loadedDocs: Record<string, Doc>, value
 
 function Page({ view, query, setQuery, go, more, addWait, embedded, onDealPage, fallback, loading, frame }: { fallback?: ReactNode; loading?: ReactNode; frame?: (children: ReactNode) => ReactNode; view: Ready; query: Record<string, string>; setQuery: Ctx["setQuery"]; go: Ctx["go"]; more: Ctx["more"]; addWait: (w: Waiting) => void; embedded?: boolean; onDealPage?: boolean }) {
   const session = useViewerSession();
+  const { body, notice } = useModulePageVersion(view);
   const startPreview = useStartPreview();
   // What the workspace calls its deal stages and types, for `|stage` and `|dealType`.
   // Only read when the page joins Canon deals or formats a value as one (`|stage`, `|dealType`, a field's format).
@@ -820,7 +826,6 @@ function Page({ view, query, setQuery, go, more, addWait, embedded, onDealPage, 
   // A leading header is the page's frame header; the module's tabs and the rest sit in the frame's content. Several
   // leading headers, each with its `when`, are one header's variants: the first that shows is the frame's (the plan's
   // name over a plan's period, the period's name over the whole period), and the others are left out.
-  const body = view.page.body as Node[];
   const lead = body.findIndex((n) => n.c !== "header");
   const leading = lead < 0 ? body.length : lead;
   const head = body.slice(0, leading).find((n) => shows(n, ctx)) ?? null;
@@ -835,7 +840,7 @@ function Page({ view, query, setQuery, go, more, addWait, embedded, onDealPage, 
   }
   const content = (
     <FormEnvProvider value={{ module: view.module.slug, members: view.members, inactive: view.inactive, refLabels: view.refLabels, files: view.files, collectionLabels: view.collectionLabels, text }}>
-    <div className={embedded ? "grid gap-3" : "view-frame print-document"}>
+    <div className={embedded ? "grid gap-3" : "view-frame print-document"} data-shape-page={embedded ? undefined : ""}>
       {head && !embedded && RENDERERS.header(head as Of<"header">, ctx)}
       <div className={embedded ? "grid gap-3" : "view-frame-content"}>
         {head && !embedded && <div className="mb-4 empty:hidden"><Results items={(head as Of<"header">).actions ?? []} ctx={ctx} /></div>}
@@ -848,6 +853,7 @@ function Page({ view, query, setQuery, go, more, addWait, embedded, onDealPage, 
             })}
           </nav>
         )}
+        {notice}
         <LoadErrors loaded={loaded} retry={reloadAll} />
         <Nodes nodes={leading ? body.slice(leading) : body} ctx={ctx} />
       </div>
@@ -940,8 +946,16 @@ function LoadErrors({ loaded, retry }: { loaded: Record<string, Loaded>; retry: 
 /** An error as a person reads it: Convex's request and server wrapping left out. */
 const NOT_LOADED = "Not loaded. See above.";
 
+/** The URL names a tab the person's version hides: the page reads by that name, so it goes, and the page is read for the tab that opens. */
+function LeaveHiddenTab({ leave }: { leave: () => void }) {
+  const now = useRef(leave);
+  useEffect(() => { now.current = leave; });
+  useEffect(() => { now.current(); }, []);
+  return null;
+}
+
 function Nodes({ nodes, ctx }: { nodes: Node[]; ctx: Ctx }) {
-  return <>{nodes.filter((n) => shows(n, ctx)).map((n, i) => <div key={i} className="mb-6">{RENDERERS[n.c](n as never, ctx)}</div>)}</>;
+  return <>{nodes.filter((n) => shows(n, ctx)).map((n, i) => <div key={partOf(n) ?? i} data-shape-section={n.c === "header" ? undefined : partOf(n)} className="mb-6">{RENDERERS[n.c](n as never, ctx)}</div>)}</>;
 }
 
 /**
@@ -964,7 +978,7 @@ const PublicFormLink = ({ path }: { path: string }) => (
 const RENDERERS: { [C in ComponentName]: (n: Of<C>, ctx: Ctx) => ReactNode } = {
   prose: (n, ctx) => <ModuleProse text={renderText(n.text, ctx.text)} />,
   header: (n, ctx) => (
-    <header className="view-frame-header">
+    <header className="view-frame-header" data-shape-section={partOf(n)}>
       <div className="view-frame-title-row">
         <h1 className="view-frame-identity font-display text-2xl font-semibold">{renderText(n.title, ctx.text) || ctx.view.module.title}</h1>
         {!!n.actions?.length && <div className="view-frame-actions" role="group"><Actions items={n.actions} ctx={ctx} /></div>}
@@ -988,12 +1002,17 @@ const RENDERERS: { [C in ComponentName]: (n: Of<C>, ctx: Ctx) => ReactNode } = {
     // A tabs node with a `param` opens the tab the URL names (`?view=`), and names the one the person opens.
     const id = (t: { id?: string }, i: number) => t.id ?? String(i);
     const named = n.param ? ctx.query[n.param] : undefined;
-    const open = named && n.tabs.some((t, i) => id(t, i) === named) ? named : id(n.tabs[0], 0);
+    // A person's own order of the tabs doesn't change which one opens.
+    const first = opensOn(n) ?? id(n.tabs[0], 0);
+    const open = named && n.tabs.some((t, i) => id(t, i) === named) ? named : first;
     return (
-      <Tabs {...(n.param ? { value: open, onValueChange: (v: string) => ctx.setQuery({ [n.param!]: v === id(n.tabs[0], 0) ? null : v }) } : { defaultValue: "0" })}>
+      <>
+      {named && hiddenTabs(n).includes(named) && <LeaveHiddenTab leave={() => ctx.setQuery({ [n.param!]: null })} />}
+      <Tabs {...(n.param ? { value: open, onValueChange: (v: string) => ctx.setQuery({ [n.param!]: v === first ? null : v }) } : { key: n.tabs.map(partOf).join(), defaultValue: "0" })}>
         <TabsList variant="line">{n.tabs.map((t, i) => <TabsTrigger key={i} value={n.param ? id(t, i) : String(i)}>{renderText(t.label, ctx.text)}</TabsTrigger>)}</TabsList>
         {n.tabs.map((t, i) => <TabsContent key={i} value={n.param ? id(t, i) : String(i)} className="pt-4"><Nodes nodes={t.body as Node[]} ctx={ctx} /></TabsContent>)}
       </Tabs>
+      </>
     );
   },
   table: (n, ctx) => <Table n={n} ctx={ctx} />,
@@ -2272,7 +2291,7 @@ function Table({ n: declared, ctx, given }: { n: TableLike; ctx: Ctx; given?: Ro
           {totals && complete && (
             <tfoot><tr className="border-t border-border">
               {selecting && <td className="print:hidden" />}
-              {n.columns.map((c, i) => <td key={i} className={cn("px-3 py-2 text-xs font-medium", c.align === "end" && "text-right tabular-nums")}>{i === 0 ? "Total" : sumCell(sections.flatMap((x) => x.rows), c)}</td>)}
+              {n.columns.map((c, i) => <td key={i} className={cn("px-3 py-2 text-xs font-medium", c.align === "end" && "text-right tabular-nums")}>{i === 0 && !c.total ? "Total" : sumCell(sections.flatMap((x) => x.rows), c)}</td>)}
               {actions.length > 0 && <td />}
             </tr></tfoot>
           )}

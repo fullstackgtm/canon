@@ -108,6 +108,8 @@ import { resolveRoomAttribution } from "./lib/modules/roomAttribution";
 import { canonicalJson } from "../modules/kernel/integrity.ts";
 import { moduleObjectName } from "../modules/kernel/objects.ts";
 import { interfaceOf, isInterface, INTERFACES, resolveProvider, type InterfaceName } from "../modules/kernel/interfaces.ts";
+import { versionedPage } from "./lib/modules/pageVersions";
+import { pageParts } from "../modules/kernel/pageVersion.ts";
 import { interfaceChoice, interfaceProviders, resolveInterface } from "./lib/modules/interfaceChoices";
 import { sha256 } from "./lib/modules/shares";
 
@@ -1367,6 +1369,8 @@ export const page = query({
     module: v.string(), path: v.array(v.string()),
     // The URL's parameters (`?period=`), which bindings and job status lines may read, and "Show more" per binding.
     query: v.optional(v.record(v.string(), v.string())), limits: v.optional(v.record(v.string(), v.number())),
+    // The person's own version of the page (docs/module-page-versions.md): "edit" adds what its editor needs, "none" is the module's page.
+    version: v.optional(v.union(v.literal("edit"), v.literal("none"))),
   },
   handler: async (ctx, args) => {
     // For the seconds an upgrade's cutover swaps its migrated docs in, the page says so rather than failing.
@@ -1486,7 +1490,6 @@ export const page = query({
         const back = fb ? { label: fb.back.label, href: `/dashboard/m/${scope.slug}/${fillPath(fb.back.path, hit.params)}` } : { label: `Back to ${m.title}`, href: navOf(m)?.href ?? "/dashboard" };
         return { ...base, page: null, missing: { text: fb?.missing ?? null, heading: fb?.heading ?? null, actions: fallbackActions(scope.slug, fb, hit.params), back } };
       }
-      const prune = (nodes: readonly Node[]): Node[] => nodes.filter((n) => sees(n.roles)).map((n) => (n.c === "tabs" ? { ...n, tabs: n.tabs.filter((t) => sees(t.roles)).map((t) => ({ ...t, body: prune(t.body) })) } : n)).filter((n) => n.c !== "tabs" || n.tabs.length > 0);
       // A field shows as the module's forms show it, on any page: its label and widget belong to the collection.
       const hints = new Map<string, { label: string; widget?: Widget }>();
       const walk = (nodes: readonly Node[]) => nodes.forEach((n) => {
@@ -1540,8 +1543,10 @@ export const page = query({
         .flatMap(([f, spec]) => { const all = literalChoices(coreOf(spec.fieldType)); return all ? [[f, all.map(String)]] : []; }))]));
       // What each binding's row values are, for a table's filters: a choice, a member, a ref, true/false, a number or text.
       const kinds = Object.fromEntries(Object.entries(hit.page.bind ?? {}).map(([b, binding]) => [b, fieldKinds(m, viewOf(binding)?.collection, binding.join ?? [], Object.keys(binding.count ?? {}))]));
+      // Everything below reads for the module's own page, whatever the person's version of it shows.
+      const body = pageParts(hit.page, scope.role);
+      const versioned = pkg && args.version !== "none" && m.pages.includes(hit.page) ? await versionedPage(ctx, pkg, scope, hit.page, body, args.version === "edit") : null;
       // The audit trail of each doc a timeline shows.
-      const body = prune(hit.page.body);
       const events: Record<string, (ModuleEvent & { agentName?: string })[] | null> = {};
       const flat = (nodes: readonly Node[]): Node[] => nodes.flatMap((n) => (n.c === "tabs" ? [n, ...n.tabs.flatMap((t) => flat(t.body))] : [n]));
       const shown = flat(body);
@@ -1657,7 +1662,7 @@ export const page = query({
       }
       return {
         ...base,
-        page: { path: hit.page.path, title: hit.page.title, body, onOpen: await openReady(scope, hit.page.onOpen, data), fallback: hit.page.fallback ?? null, document: hit.page.document ?? null, persist: hit.page.persist ?? null }, reports: reportsOf,
+        page: { path: hit.page.path, title: hit.page.title, body: versioned?.body ?? body, version: versioned?.version ?? null, onOpen: await openReady(scope, hit.page.onOpen, data), fallback: hit.page.fallback ?? null, document: hit.page.document ?? null, persist: hit.page.persist ?? null }, reports: reportsOf,
         collections: Object.fromEntries(Object.entries(hit.page.bind ?? {}).flatMap(([b, binding]) => (viewOf(binding)?.collection ? [[b, viewOf(binding)!.collection]] : []))),
         // Per binding, the refs it joins that name Canon deals: their stage and type read as the workspace names them.
         dealJoins: Object.fromEntries(Object.entries(hit.page.bind ?? {}).map(([b, binding]) => [b, (binding.join ?? []).filter((f) => refsOf(m, viewOf(binding)?.collection, f)?.to === "deals")])),
@@ -2691,7 +2696,7 @@ export const exportPdfPage = internalQuery({
 
 /** A page as the document its PDF prints: read as the caller, the calls it loads run as the caller. */
 async function printedPage(ctx: ActionCtx, a: { module: string; path: string[]; query?: Record<string, string>; timeZone?: string }): Promise<PdfDoc> {
-  const view = await ctx.runQuery(api.modules.page, { module: a.module, path: a.path, query: a.query ?? {} });
+  const view = await ctx.runQuery(api.modules.page, { module: a.module, path: a.path, query: a.query ?? {}, version: "none" });
   if (!view || "upgrading" in view) throw new ConvexError(`This workspace has no module ${a.module} to print now.`);
   if ("failed" in view && view.failed) throw new ConvexError(view.failed.message);
   if (!view.page) throw new ConvexError(`${view.module.title} has no such page for you.`);

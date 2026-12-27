@@ -1767,6 +1767,13 @@ Excess items wait for the next pass. See [Connector feeds](connector-feeds.md).
 }
 ```
 
+- **`id`** (optional) is the page's name for good; without one it is the
+  `path`. People rename, hide and move a page's parts for themselves with the
+  pencil, and their version follows the id. So
+  when you move a page to a new path, set `id` to its old path. A part follows
+  its component's `id`, else what it reads, so give a table or a tab an `id`
+  before you publish. Nothing in your module changes for a version: Canon still
+  reads what your page declares, and only draws it differently.
 - **`path`** is segments of `a-z`, `0-9` and `-`, or `:param`. Pages with a
   `tab` show as tabs under the module's nav entry, by `order`. Each role's tab
   set is the tabs of the pages it sees, narrowed by the tab's own `roles`

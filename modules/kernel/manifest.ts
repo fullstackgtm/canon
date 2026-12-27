@@ -1361,6 +1361,11 @@ export const COMPONENTS = ["header", "prose", "recordEditor", "setMap", "table",
 export type ComponentName = (typeof COMPONENTS)[number];
 
 export type PageDecl = {
+  /**
+   * The page's name for good (docs/module-page-versions.md): people's own versions of it follow it. Its `path` when
+   * absent, so a page that moves to a new path keeps the old one here.
+   */
+  id?: string;
   /** "visits" or "visits/:key": `:name` segments are route parameters. */
   path: string;
   title: Text;
@@ -2236,13 +2241,14 @@ const MANIFEST: Check = lazyFunction(() => obj({
     columns: list(obj({ field: str(1, 40, FIELD, "a field of a row"), label: text(60), synonyms: list(text(60), 10, 1) }, ["label", "synonyms"]), 60, 1),
   }, ["batch"]), 10, DOTTED),
   pages: list(obj({
+    id: str(1, 200, /^(?!panel\/)[^\s#]+$/, "a page's id: the path it first had"),
     path: str(1, 200, /^(?!panel\/)/, "a path that doesn't start panel/ (Canon serves panels there)"), title: text(200), roles, tab: obj({ label: text(40), order: num(0, 100), roles }, ["roles"]),
     bind: pageBinds(MAX_PAGE_BINDS), body: nodes,
     onOpen: obj({ machine: str(1, 40, NAME, "a machine name"), transition: str(1, 40, NAME, "a transition name"), target: str(1, 40) }),
     fallback: obj({ text: text(300), missing: text(300), heading: text(80), actions: list(obj({ label: text(60), path: str(1, 200) }), 3, 1), back: obj({ label: text(60), path: str(1, 200) }) }, ["text", "missing", "heading", "actions"]),
     document: obj({ heading: text(80), wordmark: text(40), footer: text(120) }, ["heading", "wordmark", "footer"]),
     persist: list(str(1, 81, /^[a-zA-Z][a-zA-Z0-9_.]{0,80}$/, "a URL parameter's name"), 12, 1),
-  }, ["roles", "tab", "bind", "onOpen", "fallback", "document", "persist"]), 50),
+  }, ["id", "roles", "tab", "bind", "onOpen", "fallback", "document", "persist"]), 50),
   migrations: dict(list(obj({ from: str(1, 60, VERSION_RANGE, "a version range like <1.3.0 or >=1.0.0 <1.3.0"), call: str(1, 60, NAME, "the name of a function in the bundle's calls") }), 5, 1), MAX_COLLECTIONS),
   upgrade: obj({ job: str(1, 40, NAME, "a job's name"), key: list(str(1, 200), 8, 1) }, ["key"]),
   contributes: obj({
@@ -3624,6 +3630,7 @@ function crossChecks(declared: ModuleManifest, e: string[]) {
   e.push(...factsDeclProblems(m.facts));
 
   const paths = new Set<string>();
+  const pageIds = new Set<string>();
   /** Report ids name saved reports: one component per id in the module. */
   const reports = new Set<string>();
   const pacings = new Set<string>();
@@ -3633,6 +3640,9 @@ function crossChecks(declared: ModuleManifest, e: string[]) {
     const shape = segmentsOf(p.path).map((s) => (s.startsWith(":") ? ":" : s)).join("/");
     if (paths.has(shape)) e.push(`${at}.path ${p.path} is there twice`);
     paths.add(shape);
+    const pageId = p.id ?? p.path;
+    if (pageIds.has(pageId)) e.push(`${at}.id ${pageId} is another page's: a page without an id takes its path`);
+    pageIds.add(pageId);
     const params = paramsOf(p.path);
     // A column's `expand` reads views of its own per row (its args may name the row): the page's checks see them too.
     const rowBinds: Record<string, Binding> = {};

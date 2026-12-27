@@ -20,6 +20,10 @@ export type PageVersions = {
   switchable: boolean;
   selectVersion: (version: PageVersion) => void;
   deletePersonal?: () => void;
+  /** Said for a conflict, in place of the sentence for a recipe's page. */
+  conflictNote?: string;
+  /** What the version underneath is called, when it isn't the workspace's. */
+  beneathLabel?: string;
   promote?: () => void;
 };
 
@@ -36,14 +40,15 @@ export function PageVersionsShelf({ versions, conflict }: { versions?: PageVersi
   const [confirming, setConfirming] = useState(false);
   if (!showVersionShelf(versions, conflict)) return null;
   const v = versions;
-  const workspaceName = v?.roleLabel ? `${v.roleLabel} · Workspace` : "Workspace";
+  const workspaceName = v?.roleLabel ? `${v.roleLabel} · Workspace` : v?.beneathLabel ?? "Workspace";
   const status = !v ? null
     : v.active === "personal" && v.hasPersonal ? "Viewing your version"
     : v.roleLabel ? `Viewing ${v.roleLabel} version`
+    : v.beneathLabel ? "Viewing the module's page"
     : "Viewing workspace";
   const hint = !v?.hasPersonal ? null
     : !v.switchable ? "This page is only yours."
-    : v.active === "workspace" ? (v.canEditWorkspace ? "Your version is saved. Edits here save for everyone." : "Your version is saved. Editing switches back to it.")
+    : v.active === "workspace" ? (v.beneathLabel ? "Your version is saved." : v.canEditWorkspace ? "Your version is saved. Edits here save for everyone." : "Your version is saved. Editing switches back to it.")
     : null;
   const pills = Boolean(v?.switchable && v.hasPersonal);
   return (
@@ -70,7 +75,7 @@ export function PageVersionsShelf({ versions, conflict }: { versions?: PageVersi
       {hint && <p className="text-[11px] text-stone-500">{hint}</p>}
       {conflict && (
         <p role="status" className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-amber-200">
-          The workspace page changed since you saved your version. Yours is kept as it was; review it in Customization.
+          {v?.conflictNote ?? "The workspace page changed since you saved your version. Yours is kept as it was; review it in Customization."}
         </p>
       )}
       {v?.hasPersonal && (v.promote || v.deletePersonal) && (
