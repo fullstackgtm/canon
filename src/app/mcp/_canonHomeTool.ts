@@ -9,7 +9,7 @@ import type { FunctionReference, FunctionReturnType } from "convex/server";
 import { api } from "../../../convex/_generated/api.js";
 import { can } from "../../../convex/lib/capabilities.ts";
 import { companyWords, showsCustomers } from "../../../convex/lib/customers.ts";
-import { homeOrder, meetingsOn, type HomeItem } from "../../../convex/lib/homeOrder.ts";
+import { homeOf, type HomeItem } from "../../../convex/lib/homeOrder.ts";
 import { validTimezone, zoneOf } from "../../../convex/lib/timeZone.ts";
 import { MAX_PLAN_COMPANIES } from "../../../convex/lib/addRecords.ts";
 import { canSearch, onPlan } from "../../lib/fill-prefill.ts";
@@ -270,16 +270,11 @@ function said(item: HomeRow, day: string, zone: string): string {
 }
 
 /** Home's Today, top to bottom: each buyer once, with what else is due about them under `also`. */
-export function todayItems({ day, zone, meetings, ...lists }: Home): { items: Item[]; comingUp: Meeting[] } {
-  const met = meetingsOn(meetings, day, (ms) => new Date(ms).toLocaleDateString("en-CA", { timeZone: zone }));
-  const { items, deals } = homeOrder({
-    enquiries: lists.enquiries?.rows, replies: lists.replies?.rows, firstEmails: lists.firstEmails?.rows.filter((r) => r.likely), meetings: met, tasks: lists.tasks?.rows, unanswered: lists.unanswered?.rows, accounts: lists.accounts?.rows, calls: lists.calls?.rows, deals: lists.deals?.rows, renewals: lists.renewals?.rows, lost: lists.lost?.rows,
-  });
-  // Whom the words of their email didn't place.
-  const others = lists.firstEmails?.rows.filter((r) => !r.likely) ?? [];
+export function todayItems({ day, zone, ...lists }: Home): { items: Item[]; comingUp: Meeting[] } {
+  const { items, deals, others, later } = homeOf(lists, day, (ms) => new Date(ms).toLocaleDateString("en-CA", { timeZone: zone }));
   const some = <T,>(rows: T[]) => (rows.length ? rows : undefined);
   return {
-    comingUp: met.later,
+    comingUp: later,
     items: [
       ...items.map((item): Item => {
         const also = { tasks: some(item.tasks), meetings: some(item.meetings), calls: some(item.calls), dealsToSettle: some(item.settle.map(({ id, name, reasons }) => ({ id, name, reasons }))), renewals: some(item.renewals), lost: some(item.lost) };

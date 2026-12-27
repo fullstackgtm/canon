@@ -11,7 +11,8 @@ import { CAPABILITIES } from "../modules/kernel/capabilities.ts";
 import { ConvexError, v } from "convex/values";
 import { internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
-import { currentPairing, getCurrentUser, requireUser } from "./lib";
+import { currentPairing, getCurrentUser, memberInOrg, requireUser } from "./lib";
+import { awaitsLogin } from "./lib/clerkRoles";
 import { activeRoleIn } from "./lib/membership";
 import type { OwnerScope } from "./lib/objects/listSpec";
 import { accessOf, canSeeRecord, CONFIGURABLE_ROLES, hasOwnerField, hiddenFields, intersectScopes, narrowsReads, ownerScope, permissionOf, refuseNarrowed, unhideableFields, viewerAccessHash, type Access, type ObjectRule, type RoleKey } from "./lib/access";
@@ -61,6 +62,17 @@ export async function accessFor(ctx: QueryCtx, user: Doc<"users">): Promise<Acce
   }
   const access = await accessAs(ctx, user.orgId, user._id, user.role);
   return (await currentPairing(ctx))?.access === "readOnly" ? { ...access, readOnly: true } : access;
+}
+
+/** Whom an internal read is for, when a scheduled job reads as a member and nobody is signed in (records.memberCaller). */
+export const readAs = v.object({ orgId: v.id("organizations"), userId: v.id("users") });
+
+/** The signed-in caller with their access or, for a scheduled job, the member it names: never an admin's "view as". */
+export async function readerOf(ctx: QueryCtx, as?: { orgId: Id<"organizations">; userId: Id<"users"> }): Promise<{ user: Doc<"users"> & { capabilities?: readonly string[] }; access: Access } | null> {
+  const user = as ? await memberInOrg(ctx, as.userId, as.orgId) : await getCurrentUser(ctx);
+  // Nobody signs in as one of these, so nothing is read as them.
+  if (as && user && (user.isHidden || awaitsLogin(user.clerkUserId))) return null;
+  return user && { user, access: as ? await accessAs(ctx, user.orgId, user._id, user.role) : await accessFor(ctx, user) };
 }
 
 /**

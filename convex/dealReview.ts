@@ -148,61 +148,63 @@ export const list = action({
     /** `mine`, `everyone` or a member's id. Without it, the caller's own, else everyone's for someone who edits every deal. */
     owner: v.optional(v.string()),
   },
-  handler: async (ctx, args): Promise<DealReview | null> => {
-    const today = calendarDay(args.today);
-    const caller = await requireCaller(ctx, { read: true });
-    const { access } = caller;
-    const orgId = caller.orgId as Id<"organizations">;
-    const hidden = new Set(hiddenFields(access, "deal"));
-    if (!may(access, "deal", "read") || hidden.has("isClosed")) return null;
-    // Under "View as", the member being viewed.
-    const memberId = access.userId;
-    const editsAll = access.preview ? await ctx.runQuery(internal.dealReview.editsEveryDeal, { orgId, userId: memberId as Id<"users"> }) : can(caller, "deals.write");
-    const choose = editsAll && !hidden.has("ownerId");
-    // Without owners, whose a deal is can't be told, so there is no list of one's own.
-    if (hidden.has("ownerId") && !editsAll) return null;
-    const client = callerClient(ctx, caller);
-    const open = (filter: ListFilter[]) => asListError(() => client.listObjects(orgId, "deal", {
-      filter: [{ field: "isClosed", op: "eq", value: false }, ...filter], limit: LIST_LIMIT_MAX,
-      // The earliest to close first, so what one read leaves out closes last.
-      ...(hidden.has("closeDate") ? {} : { sort: { field: "closeDate", dir: "asc" as const } }),
-    }));
-    const of = async (owner: string) => {
-      const page = await open(owner === "everyone" ? [] : [{ field: "ownerId", op: "eq", value: owner }]);
-      return { rows: page.rows, total: page.total, through: page.projectedThrough };
-    };
-    const owner = hidden.has("ownerId") ? "everyone" : choose ? args.owner : "mine";
-    const own = owner === undefined || owner === "mine";
-    // Someone who edits every deal also settles the ones nobody owns.
-    const first = own && choose ? await theirsFirst(open, memberId, false) : null;
-    const whose = !own ? owner : first?.whose === "everyone" && owner === undefined ? "everyone" : "mine";
-    const found = !own ? await of(owner) : !first ? await of(memberId) : whose === "everyone" || first.whose === "mine" ? first : { rows: [], total: 0, through: first.through };
-
-    const [off, model] = await Promise.all([
-      ctx.runQuery(internal.dealReview.putOffBy, { orgId, userId: memberId as Id<"users">, today }),
-      ctx.runQuery(internal.hygiene.modelFor, { orgId }),
-    ]);
-    const held = new Set(off);
-    const deals = found.rows.filter((d) => !held.has(d.id));
-    const through: ProjectedThrough[] = [found.through];
-
-    const rows: ReviewRow[] = [];
-    const { read, readable } = dealFacts(ctx, caller, client, today, model, through);
-    for (const batch of inBatches(deals, DEALS_AT_ONCE)) rows.push(...(await read(batch)).filter((r) => r.reasons.length));
-    const sums = new Map<string, number>();
-    for (const d of found.rows) {
-      const currency = text(d.values.currency)?.toUpperCase(), amount = num(d.values.amount);
-      if (currency && amount) sums.set(currency, (sums.get(currency) ?? 0) + amount);
-    }
-    return {
-      rows: rows.sort(byUrgency), whose, choose, open: found.rows.length, putOff: found.rows.length - deals.length, partial: found.total > found.rows.length,
-      pipeline: hidden.has("amount") || hidden.has("currency") ? null : [...sums].map(([currency, amount]) => ({ currency, amount })).sort((a, b) => b.amount - a.amount),
-      dates: !hidden.has("closeDate") && !model.disabledRules.includes("past-close-date"),
-      activity: !readable ? "none" : isRestricted(access) ? "some" : "all",
-      projectedThrough: lowestThrough(through),
-    };
-  },
+  handler: async (ctx, args): Promise<DealReview | null> => dealsToReview(ctx, await requireCaller(ctx, { read: true }), args),
 });
+
+/** The same as `list` for a caller already known: the morning email reads it as its member (homeMorningRead.ts). */
+export async function dealsToReview(ctx: ActionCtx, caller: ActionCaller, args: { today: string; owner?: string }): Promise<DealReview | null> {
+  const today = calendarDay(args.today);
+  const { access } = caller;
+  const orgId = caller.orgId as Id<"organizations">;
+  const hidden = new Set(hiddenFields(access, "deal"));
+  if (!may(access, "deal", "read") || hidden.has("isClosed")) return null;
+  // Under "View as", the member being viewed.
+  const memberId = access.userId;
+  const editsAll = access.preview ? await ctx.runQuery(internal.dealReview.editsEveryDeal, { orgId, userId: memberId as Id<"users"> }) : can(caller, "deals.write");
+  const choose = editsAll && !hidden.has("ownerId");
+  // Without owners, whose a deal is can't be told, so there is no list of one's own.
+  if (hidden.has("ownerId") && !editsAll) return null;
+  const client = callerClient(ctx, caller);
+  const open = (filter: ListFilter[]) => asListError(() => client.listObjects(orgId, "deal", {
+    filter: [{ field: "isClosed", op: "eq", value: false }, ...filter], limit: LIST_LIMIT_MAX,
+    // The earliest to close first, so what one read leaves out closes last.
+    ...(hidden.has("closeDate") ? {} : { sort: { field: "closeDate", dir: "asc" as const } }),
+  }));
+  const of = async (owner: string) => {
+    const page = await open(owner === "everyone" ? [] : [{ field: "ownerId", op: "eq", value: owner }]);
+    return { rows: page.rows, total: page.total, through: page.projectedThrough };
+  };
+  const owner = hidden.has("ownerId") ? "everyone" : choose ? args.owner : "mine";
+  const own = owner === undefined || owner === "mine";
+  // Someone who edits every deal also settles the ones nobody owns.
+  const first = own && choose ? await theirsFirst(open, memberId, false) : null;
+  const whose = !own ? owner : first?.whose === "everyone" && owner === undefined ? "everyone" : "mine";
+  const found = !own ? await of(owner) : !first ? await of(memberId) : whose === "everyone" || first.whose === "mine" ? first : { rows: [], total: 0, through: first.through };
+
+  const [off, model] = await Promise.all([
+    ctx.runQuery(internal.dealReview.putOffBy, { orgId, userId: memberId as Id<"users">, today }),
+    ctx.runQuery(internal.hygiene.modelFor, { orgId }),
+  ]);
+  const held = new Set(off);
+  const deals = found.rows.filter((d) => !held.has(d.id));
+  const through: ProjectedThrough[] = [found.through];
+
+  const rows: ReviewRow[] = [];
+  const { read, readable } = dealFacts(ctx, caller, client, today, model, through);
+  for (const batch of inBatches(deals, DEALS_AT_ONCE)) rows.push(...(await read(batch)).filter((r) => r.reasons.length));
+  const sums = new Map<string, number>();
+  for (const d of found.rows) {
+    const currency = text(d.values.currency)?.toUpperCase(), amount = num(d.values.amount);
+    if (currency && amount) sums.set(currency, (sums.get(currency) ?? 0) + amount);
+  }
+  return {
+    rows: rows.sort(byUrgency), whose, choose, open: found.rows.length, putOff: found.rows.length - deals.length, partial: found.total > found.rows.length,
+    pipeline: hidden.has("amount") || hidden.has("currency") ? null : [...sums].map(([currency, amount]) => ({ currency, amount })).sort((a, b) => b.amount - a.amount),
+    dates: !hidden.has("closeDate") && !model.disabledRules.includes("past-close-date"),
+    activity: !readable ? "none" : isRestricted(access) ? "some" : "all",
+    projectedThrough: lowestThrough(through),
+  };
+}
 
 /** The caller's own answer on a deal they can see. */
 async function answerOf(ctx: MutationCtx, dealId: string) {

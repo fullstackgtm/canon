@@ -7,7 +7,7 @@
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
-import { action, internalQuery } from "./_generated/server";
+import { action, internalQuery, type ActionCtx } from "./_generated/server";
 import { settleAfterCommit } from "./associations";
 import { companyRef } from "./buyerReplies";
 import { contactHistory, inBatches, latestOf, peopleOnDeals, whoToCall } from "./contactHistory";
@@ -25,7 +25,7 @@ import { atLeastVersion } from "./lib/recordClient";
 import { localTime, zoneOf } from "./lib/timeZone";
 import { asListError, readStore, registerStreamOf } from "./objects";
 import { dealVisible } from "./permissions";
-import { callerClient, requireCaller } from "./records";
+import { callerClient, requireCaller, type ActionCaller } from "./records";
 
 /** Customers listed at once. */
 const LISTED = 10;
@@ -136,99 +136,101 @@ export const atCompanies = internalQuery({
 export const forHome = action({
   /** `today`: the caller's calendar day (YYYY-MM-DD). `settle`: read past a save just made. */
   args: { today: v.string(), settle: v.optional(v.boolean()) },
-  handler: async (ctx, args): Promise<Renewals | null> => {
-    const today = calendarDay(args.today);
-    const caller = await requireCaller(ctx, { read: true });
-    const { access } = caller;
-    const hidden = new Set(hiddenFields(access, "account"));
-    if (!seesCustomers(access) || hidden.has("renewalDate")) return null;
-    const orgId = caller.orgId as Id<"organizations">;
-    const client = callerClient(ctx, caller);
-    // An older record service keeps no renewal dates: during an update, or on an own install not updated yet.
-    if (client.mode === "http" && !atLeastVersion(await client.contractVersion(), "1.76.0")) return null;
-    if (args.settle) await settleAfterCommit(ctx, client, orgId);
-    const now = Date.now(), { from, to } = renewalWindow(today);
-
-    // Whose: under "View as", those of the member being viewed. One nobody owns is its last deal's owner's, read below.
-    const owners: ListFilter[][] = hidden.has("ownerId") ? [[]] : [[{ field: "ownerId", op: "eq", value: access.userId }], [{ field: "ownerId", op: "empty" }]];
-    const customers = async (which: ListFilter[], limit: number) => (await asListError(() => Promise.all(owners.map((owner) => client.listRegister(orgId, "account", {
-      filter: [CUSTOMERS, ...owner, ...which], sort: { field: "renewalDate", dir: "asc" }, limit,
-    })))));
-    const ending = await ctx.runQuery(internal.renewals.fromWonDeals, { orgId, today });
-    const found = await Promise.all([
-      customers([{ field: "renewalDate", op: "gte", value: from }, { field: "renewalDate", op: "lte", value: to }], LIST_LIMIT_MAX),
-      ...inBatches(ending, LIST_LIMIT_MAX).map((ids) => customers([{ field: "id", op: "in", value: ids }], ids.length)),
-      // In the first minute after the update that brought renewals, the register doesn't know the field yet.
-    ]).catch((e: unknown) => { if (e instanceof ConvexError && /^unknown (sort )?field renewalDate$/.test(String(e.data))) return null; throw e; });
-    if (!found) return null;
-    const [said, ...ended] = found;
-    // By their own day, then in the order their contracts end.
-    const companies = new Map<string, RegisterListRow>([...said.flatMap((p) => p.rows).sort((a, b) => String(a.values.renewalDate).localeCompare(String(b.values.renewalDate))), ...ended.flat().flatMap((p) => p.rows).sort((a, b) => ending.indexOf(a.id) - ending.indexOf(b.id))].map((r) => [r.id, r]));
-
-    const taskHidden = new Set(hiddenFields(access, "task"));
-    const seesTasks = may(access, "task", "read") && !["status", "dueDate"].some((f) => taskHidden.has(f));
-
-    async function read(batch: readonly RegisterListRow[]): Promise<Renewal[]> {
-      const found = await ctx.runQuery(internal.renewals.atCompanies, { orgId, access, companies: batch.map(companyRef) });
-      const due = batch.flatMap((company, i) => {
-        const { deals, setAt, setOn } = found[i]!;
-        const next = renewalOf({ date: text(company.values.renewalDate), setAt, setOn }, deals, today);
-        if (!next) return [];
-        const won = deals.filter((d) => d.isWon).sort((a, b) => (b.closeDate ?? "").localeCompare(a.closeDate ?? ""));
-        const bought = next.from ?? won[0] ?? null;
-        const owner = hidden.has("ownerId") || text(company.values.ownerId) ? null : bought?.ownerId ?? null;
-        if (owner && owner !== access.userId) return [];
-        return [{ company, next, bought, since: next.saidAt }];
-      });
-      if (!due.length) return [];
-
-      // The buyer on that deal, or when they are to be left alone someone else there.
-      const { contacts, of } = await peopleOnDeals(ctx, caller, client, due.flatMap(({ company, bought }) => [{ id: bought?.stream ?? null, companyId: company.id }, { id: null, companyId: company.id }]));
-      const phoneOf = (id: string) => text(contacts.get(id)?.values.phone);
-      const officeOf = (company: RegisterListRow) => (hidden.has("phone") ? null : text(company.values.phone));
-      const rules = await callRules(ctx, orgId, of.flat(), phoneOf, due.map((d) => officeOf(d.company)));
-      const askable = due.flatMap((d, i) => {
-        const everyone = [...new Set([...of[2 * i]!, ...of[2 * i + 1]!])];
-        const people = [of[2 * i]!, of[2 * i + 1]!].map((ids) => ids.filter((id) => !rules.alone.has(id))).find((ids) => ids.length) ?? [];
-        // Everyone on record there asked to be left alone.
-        return everyone.length && !people.length ? [] : [{ ...d, everyone, reach: whoToCall(people, phoneOf, officeOf(d.company), rules) }];
-      });
-      if (!askable.length) return [];
-
-      const ids = { dealId: askable.flatMap((d) => d.bought?.stream ?? []), contactId: [...new Set(askable.flatMap((d) => d.everyone))], accountId: askable.map((d) => d.company.id) };
-      const links = (["dealId", "contactId", "accountId"] as const).filter((f) => ids[f].length && !taskHidden.has(f));
-      const [history, pages] = await Promise.all([
-        contactHistory(ctx, caller, client, { dealIds: ids.dealId, contactIds: ids.contactId, companyIds: ids.accountId, rows: contacts.values() }, now),
-        seesTasks && links.length ? asListError(() => client.listBatch(orgId, links.map((field) => ({ kind: "projection" as const, object: "task", body: {
-          filter: [{ field, op: "in" as const, value: ids[field] }, { field: "status", op: "neq" as const, value: "completed" }, { field: "dueDate", op: "gt" as const, value: today }], sort: { field: "dueDate", dir: "asc" as const }, limit: LIST_LIMIT_MAX, skipCount: true,
-        } })))) : [],
-      ]);
-      const planned = pages.flatMap((p) => p.rows);
-      const open = askable.filter(({ company, bought, everyone, since }) => {
-        const about = new Set([company.id, ...everyone, ...(bought?.stream ? [bought.stream] : [])]);
-        // Someone has it planned within the month. What is later than that doesn't cover it.
-        if (planned.some((t) => text(t.values.dueDate)! <= to && links.some((f) => about.has(text(t.values[f]) ?? "")))) return false;
-        if ([...about].some((id) => history.ahead.get(id)?.some((m) => new Date(m.at).toISOString().slice(0, 10) <= to))) return false;
-        const last = latestOf(history.last, [...about])?.at ?? 0;
-        return !(last > since && now - last < HANDLED_MS);
-      });
-      const toWrite = [...new Set(open.flatMap(({ reach }) => reach.personId ?? []))];
-      const ways = new Map((await waysToWrite(ctx, orgId, toWrite.map((id) => ({ id, values: contacts.get(id)!.values })), false)).map((by, i) => [toWrite[i]!, by]));
-      return open.map(({ company, next, bought, reach: { personId, phone, personMayCall, doNotCall } }): Renewal => {
-        const person = personId ? contacts.get(personId)! : null;
-        return {
-          id: company.id, company: { id: company.id, name: company.title || company.id, customer: true }, date: next.date, from: next.contract ? "contract" : "said",
-          bought: bought && { id: bought.stream, name: bought.name, amount: bought.amount, currency: bought.currency, closeDate: bought.closeDate },
-          person: person && { id: person.id, name: person.title || person.id, title: text(person.values.title) },
-          ...(personMayCall ? { phone: null, personMayCall } : reachOf(phone, ways.get(personId ?? ""))), ...(doNotCall && { doNotCall }),
-        };
-      });
-    }
-
-    const batches = inBatches([...companies.values()], READ_AT_ONCE), rows: Renewal[] = [];
-    let reads = 0;
-    while (reads < Math.min(batches.length, READS) && rows.length <= LISTED) rows.push(...await read(batches[reads++]!));
-    rows.sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
-    return { rows: rows.slice(0, LISTED), more: rows.length > LISTED || reads < batches.length, projectedThrough: null };
-  },
+  handler: async (ctx, args): Promise<Renewals | null> => renewalsOnHome(ctx, await requireCaller(ctx, { read: true }), args),
 });
+
+/** The same as `forHome` for a caller already known: the morning email reads it as its member (homeMorningRead.ts). */
+export async function renewalsOnHome(ctx: ActionCtx, caller: ActionCaller, args: { today: string; settle?: boolean }): Promise<Renewals | null> {
+  const today = calendarDay(args.today);
+  const { access } = caller;
+  const hidden = new Set(hiddenFields(access, "account"));
+  if (!seesCustomers(access) || hidden.has("renewalDate")) return null;
+  const orgId = caller.orgId as Id<"organizations">;
+  const client = callerClient(ctx, caller);
+  // An older record service keeps no renewal dates: during an update, or on an own install not updated yet.
+  if (client.mode === "http" && !atLeastVersion(await client.contractVersion(), "1.76.0")) return null;
+  if (args.settle) await settleAfterCommit(ctx, client, orgId);
+  const now = Date.now(), { from, to } = renewalWindow(today);
+
+  // Whose: under "View as", those of the member being viewed. One nobody owns is its last deal's owner's, read below.
+  const owners: ListFilter[][] = hidden.has("ownerId") ? [[]] : [[{ field: "ownerId", op: "eq", value: access.userId }], [{ field: "ownerId", op: "empty" }]];
+  const customers = async (which: ListFilter[], limit: number) => (await asListError(() => Promise.all(owners.map((owner) => client.listRegister(orgId, "account", {
+    filter: [CUSTOMERS, ...owner, ...which], sort: { field: "renewalDate", dir: "asc" }, limit,
+  })))));
+  const ending = await ctx.runQuery(internal.renewals.fromWonDeals, { orgId, today });
+  const found = await Promise.all([
+    customers([{ field: "renewalDate", op: "gte", value: from }, { field: "renewalDate", op: "lte", value: to }], LIST_LIMIT_MAX),
+    ...inBatches(ending, LIST_LIMIT_MAX).map((ids) => customers([{ field: "id", op: "in", value: ids }], ids.length)),
+    // In the first minute after the update that brought renewals, the register doesn't know the field yet.
+  ]).catch((e: unknown) => { if (e instanceof ConvexError && /^unknown (sort )?field renewalDate$/.test(String(e.data))) return null; throw e; });
+  if (!found) return null;
+  const [said, ...ended] = found;
+  // By their own day, then in the order their contracts end.
+  const companies = new Map<string, RegisterListRow>([...said.flatMap((p) => p.rows).sort((a, b) => String(a.values.renewalDate).localeCompare(String(b.values.renewalDate))), ...ended.flat().flatMap((p) => p.rows).sort((a, b) => ending.indexOf(a.id) - ending.indexOf(b.id))].map((r) => [r.id, r]));
+
+  const taskHidden = new Set(hiddenFields(access, "task"));
+  const seesTasks = may(access, "task", "read") && !["status", "dueDate"].some((f) => taskHidden.has(f));
+
+  async function read(batch: readonly RegisterListRow[]): Promise<Renewal[]> {
+    const found = await ctx.runQuery(internal.renewals.atCompanies, { orgId, access, companies: batch.map(companyRef) });
+    const due = batch.flatMap((company, i) => {
+      const { deals, setAt, setOn } = found[i]!;
+      const next = renewalOf({ date: text(company.values.renewalDate), setAt, setOn }, deals, today);
+      if (!next) return [];
+      const won = deals.filter((d) => d.isWon).sort((a, b) => (b.closeDate ?? "").localeCompare(a.closeDate ?? ""));
+      const bought = next.from ?? won[0] ?? null;
+      const owner = hidden.has("ownerId") || text(company.values.ownerId) ? null : bought?.ownerId ?? null;
+      if (owner && owner !== access.userId) return [];
+      return [{ company, next, bought, since: next.saidAt }];
+    });
+    if (!due.length) return [];
+
+    // The buyer on that deal, or when they are to be left alone someone else there.
+    const { contacts, of } = await peopleOnDeals(ctx, caller, client, due.flatMap(({ company, bought }) => [{ id: bought?.stream ?? null, companyId: company.id }, { id: null, companyId: company.id }]));
+    const phoneOf = (id: string) => text(contacts.get(id)?.values.phone);
+    const officeOf = (company: RegisterListRow) => (hidden.has("phone") ? null : text(company.values.phone));
+    const rules = await callRules(ctx, orgId, of.flat(), phoneOf, due.map((d) => officeOf(d.company)));
+    const askable = due.flatMap((d, i) => {
+      const everyone = [...new Set([...of[2 * i]!, ...of[2 * i + 1]!])];
+      const people = [of[2 * i]!, of[2 * i + 1]!].map((ids) => ids.filter((id) => !rules.alone.has(id))).find((ids) => ids.length) ?? [];
+      // Everyone on record there asked to be left alone.
+      return everyone.length && !people.length ? [] : [{ ...d, everyone, reach: whoToCall(people, phoneOf, officeOf(d.company), rules) }];
+    });
+    if (!askable.length) return [];
+
+    const ids = { dealId: askable.flatMap((d) => d.bought?.stream ?? []), contactId: [...new Set(askable.flatMap((d) => d.everyone))], accountId: askable.map((d) => d.company.id) };
+    const links = (["dealId", "contactId", "accountId"] as const).filter((f) => ids[f].length && !taskHidden.has(f));
+    const [history, pages] = await Promise.all([
+      contactHistory(ctx, caller, client, { dealIds: ids.dealId, contactIds: ids.contactId, companyIds: ids.accountId, rows: contacts.values() }, now),
+      seesTasks && links.length ? asListError(() => client.listBatch(orgId, links.map((field) => ({ kind: "projection" as const, object: "task", body: {
+        filter: [{ field, op: "in" as const, value: ids[field] }, { field: "status", op: "neq" as const, value: "completed" }, { field: "dueDate", op: "gt" as const, value: today }], sort: { field: "dueDate", dir: "asc" as const }, limit: LIST_LIMIT_MAX, skipCount: true,
+      } })))) : [],
+    ]);
+    const planned = pages.flatMap((p) => p.rows);
+    const open = askable.filter(({ company, bought, everyone, since }) => {
+      const about = new Set([company.id, ...everyone, ...(bought?.stream ? [bought.stream] : [])]);
+      // Someone has it planned within the month. What is later than that doesn't cover it.
+      if (planned.some((t) => text(t.values.dueDate)! <= to && links.some((f) => about.has(text(t.values[f]) ?? "")))) return false;
+      if ([...about].some((id) => history.ahead.get(id)?.some((m) => new Date(m.at).toISOString().slice(0, 10) <= to))) return false;
+      const last = latestOf(history.last, [...about])?.at ?? 0;
+      return !(last > since && now - last < HANDLED_MS);
+    });
+    const toWrite = [...new Set(open.flatMap(({ reach }) => reach.personId ?? []))];
+    const ways = new Map((await waysToWrite(ctx, orgId, toWrite.map((id) => ({ id, values: contacts.get(id)!.values })), false)).map((by, i) => [toWrite[i]!, by]));
+    return open.map(({ company, next, bought, reach: { personId, phone, personMayCall, doNotCall } }): Renewal => {
+      const person = personId ? contacts.get(personId)! : null;
+      return {
+        id: company.id, company: { id: company.id, name: company.title || company.id, customer: true }, date: next.date, from: next.contract ? "contract" : "said",
+        bought: bought && { id: bought.stream, name: bought.name, amount: bought.amount, currency: bought.currency, closeDate: bought.closeDate },
+        person: person && { id: person.id, name: person.title || person.id, title: text(person.values.title) },
+        ...(personMayCall ? { phone: null, personMayCall } : reachOf(phone, ways.get(personId ?? ""))), ...(doNotCall && { doNotCall }),
+      };
+    });
+  }
+
+  const batches = inBatches([...companies.values()], READ_AT_ONCE), rows: Renewal[] = [];
+  let reads = 0;
+  while (reads < Math.min(batches.length, READS) && rows.length <= LISTED) rows.push(...await read(batches[reads++]!));
+  rows.sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  return { rows: rows.slice(0, LISTED), more: rows.length > LISTED || reads < batches.length, projectedThrough: null };
+}

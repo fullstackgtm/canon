@@ -57,6 +57,7 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.salesforceActions.getAuthUrl": "a person signs in to the chosen Salesforce org and grants access",
   "api.leadConversion.convert": "an upsert can reuse a hidden match outside the preview, so agent conversion waits for bound matches (docs/agent-write-parity.md)",
   "api.organizations.startInRegion": "reads the clock and languages of the browser a new workspace was opened in; an agent sets either with update_settings",
+  "api.homeMorning.opened": "says that a person has Canon open, which decides whether the morning email still tells them of Home",
   "api.nightlyEmails.visit": "only a member visiting the dashboard can refresh workspace activity for nightly email searches",
   "api.cliAuth.approve": "a person checks the requesting device and pairing code before granting workspace access",
   "api.cliAuth.approveConnection": "a person checks which app is asking and where its answer goes before granting workspace access",

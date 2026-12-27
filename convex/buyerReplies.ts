@@ -17,11 +17,11 @@ import { ownerThreadWith } from "./lib/conversations/store";
 import { colleagueName, sameColleague, writerOf, type Colleague } from "./lib/email/colleagues";
 import type { ReplyClass } from "./lib/email/replies";
 import { nextMeetings } from "./lib/meetings";
-import { accessFor } from "./permissions";
+import { accessFor, readAs, readerOf } from "./permissions";
 import type { ProjectedThrough, RegisterListRow } from "./lib/objects/listSpec";
 import type { RecordClient } from "./lib/recordClient";
 import { appendObservations } from "./observations";
-import { callerClient, requireCaller } from "./records";
+import { callerClient, requireCaller, type ActionCaller } from "./records";
 
 /** People listed at once. */
 const PEOPLE_MAX = 20;
@@ -73,9 +73,9 @@ export type HomeReply = Omit<WaitingReply, "colleagues"> & {
 export type HomeReplies = { rows: HomeReply[]; projectedThrough: ProjectedThrough | null };
 
 /** One entry per person, as their latest reply reads. In a "view as" preview, the member previewed's, like the bell. */
-async function waitingFor(ctx: QueryCtx, user: Doc<"users"> | null): Promise<WaitingReply[]> {
-  if (!user) return [];
-  const { userId } = await accessFor(ctx, user);
+async function waitingFor(ctx: QueryCtx, reader: Awaited<ReturnType<typeof readerOf>>): Promise<WaitingReply[]> {
+  if (!reader) return [];
+  const { user, access: { userId } } = reader;
   const people = new Map<string, WaitingReply>();
   for (const { notice, reply, contactId } of await waitingReplies(ctx, user.orgId, userId as Id<"users">)) {
     const wrote = !writerOf(reply), held = people.get(contactId);
@@ -166,7 +166,7 @@ export async function openDealsOf(ctx: ActionCtx, caller: { orgId: string; acces
   })).flatMap((d) => (d.isClosed || !d.streamId ? [] : [{ id: d.streamId as string, name: d.name }])) };
 }
 
-export const waitingInFull = internalQuery({ args: {}, handler: async (ctx) => waitingFor(ctx, await getCurrentUser(ctx)) });
+export const waitingInFull = internalQuery({ args: { as: v.optional(readAs) }, handler: async (ctx, { as }) => waitingFor(ctx, await readerOf(ctx, as)) });
 
 /** Messages of the conversation a drafted answer is written from. */
 const ANSWER_FROM = 10;
@@ -240,18 +240,20 @@ async function knownColleagues(ctx: ActionCtx, caller: Awaited<ReturnType<typeof
 export const forHome = action({
   /** One person's, for their page. */
   args: { contactId: v.optional(v.string()) },
-  handler: async (ctx, args): Promise<HomeReplies> => {
-    const caller = await requireCaller(ctx, { read: true });
-    const rows = (await ctx.runQuery(internal.buyerReplies.waitingInFull, {})).filter((r: WaitingReply) => !args.contactId || r.contactId === args.contactId);
-    const people = await homePeople(ctx, caller, rows.map((r) => r.contactId));
-    const { next: meetings, projectedThrough } = await nextMeetings(callerClient(ctx, caller), caller.access, caller.orgId, [...people.keys()], Date.now());
-    const colleagues = await knownColleagues(ctx, caller, rows.flatMap((r) => (people.has(r.contactId) ? r.colleagues : [])));
-    return { projectedThrough, rows: rows.flatMap((r) => {
-      const p = people.get(r.contactId);
-      return p ? [{ ...r, colleagues: colleagues.splice(0, r.colleagues.length), person: p.person, company: p.company, phone: p.phone, ...(p.mayText && { mayText: true as const }), ...(p.personMayCall && { personMayCall: true as const }), deals: p.deals, meetingAt: meetings.get(r.contactId) ?? null }] : [];
-    }) };
-  },
+  handler: async (ctx, args): Promise<HomeReplies> => repliesOnHome(ctx, await requireCaller(ctx, { read: true }), args),
 });
+
+/** The same as `forHome` for a caller already known: the morning email reads it as its member (homeMorningRead.ts). */
+export async function repliesOnHome(ctx: ActionCtx, caller: ActionCaller, args: { contactId?: string }): Promise<HomeReplies> {
+  const rows = (await ctx.runQuery(internal.buyerReplies.waitingInFull, { as: caller.as })).filter((r: WaitingReply) => !args.contactId || r.contactId === args.contactId);
+  const people = await homePeople(ctx, caller, rows.map((r) => r.contactId));
+  const { next: meetings, projectedThrough } = await nextMeetings(callerClient(ctx, caller), caller.access, caller.orgId, [...people.keys()], Date.now());
+  const colleagues = await knownColleagues(ctx, caller, rows.flatMap((r) => (people.has(r.contactId) ? r.colleagues : [])));
+  return { projectedThrough, rows: rows.flatMap((r) => {
+    const p = people.get(r.contactId);
+    return p ? [{ ...r, colleagues: colleagues.splice(0, r.colleagues.length), person: p.person, company: p.company, phone: p.phone, ...(p.mayText && { mayText: true as const }), ...(p.personMayCall && { personMayCall: true as const }), deals: p.deals, meetingAt: meetings.get(r.contactId) ?? null }] : [];
+  }) };
+}
 
 /**
  * What a reply of the caller's says, in their own words for it: where Canon couldn't tell, or read it wrong. Home, the

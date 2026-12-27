@@ -14,7 +14,7 @@ import { action, internalAction, internalMutation, internalQuery, type ActionCtx
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser } from "./lib";
-import { accessFor } from "./permissions";
+import { accessFor, type readerOf } from "./permissions";
 import { canSeeRecord, mayUpsertPeople, permissionOf, refuseLockedWrite, requireRowAccess, type Access } from "./lib/access";
 
 export { requireRowAccess };
@@ -457,13 +457,20 @@ export function clientFor(ctx: ActionCtx, by?: Id<"users">): RecordClient {
  * The caller of an action, with their access (CP14, convex/permissions.ts
  * accessFor): every record read an action serves is narrowed by it.
  */
-export type ActionCaller = { orgId: string; userId: string; name: Doc<"users">["name"]; role: Doc<"users">["role"]; capabilities?: readonly string[]; access: Access };
+export type ActionCaller = { orgId: string; userId: string; name: Doc<"users">["name"]; role: Doc<"users">["role"]; capabilities?: readonly string[]; access: Access;
+  /** Set when a scheduled job reads as this member with nobody signed in: internal queries that ask who is there are told by it. */
+  as?: { orgId: Id<"organizations">; userId: Id<"users"> } };
 
 /** The signed-in caller as an action sees them (callerContext), read in the caller's query. */
 export async function callerOf(ctx: QueryCtx): Promise<ActionCaller | null> {
   const user = await getCurrentUser(ctx);
   if (!user) return null;
   return { orgId: user.orgId as string, userId: user._id as string, name: user.name, role: user.role, ...(user.capabilities ? { capabilities: user.capabilities } : {}), access: await accessFor(ctx, user) };
+}
+
+/** A member as a scheduled job reads for them, with the access they have now (permissions.readerOf). For reads: nobody is there to write. */
+export function memberCaller({ user, access }: NonNullable<Awaited<ReturnType<typeof readerOf>>>, as: NonNullable<ActionCaller["as"]>): ActionCaller {
+  return { orgId: as.orgId, userId: as.userId, name: user.name, role: user.role, ...(user.capabilities ? { capabilities: user.capabilities } : {}), access, as };
 }
 
 export const callerContext = internalQuery({

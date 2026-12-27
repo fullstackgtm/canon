@@ -8,6 +8,11 @@ and verify releases.
 ## [Unreleased]
 
 ### Added
+- On workday mornings Canon emails each person what waits for them on Home, such
+  as "2 buyers wait for an answer, 3 people to call", also when they set no
+  task. It names nobody, comes less often and then stops when they don't open
+  Canon, and has its own switch at the end of Home. It goes through their own
+  linked mailbox where the install has no other way to send.
 - Canon backs itself up every night, to `canon-backups` next to the install
   folder. It clears old backups by itself, and Settings shows when the last good
   one was made. If one fails or is late, Home says so and what to do. An install gets this

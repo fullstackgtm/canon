@@ -952,6 +952,22 @@ export default defineSchema({
   // The last day each workspace's members were told of their due tasks (convex/dueTasks.ts).
   dueTaskDays: defineTable({ orgId: v.id("organizations"), day: v.string() }).index("by_orgId", ["orgId"]),
 
+  // What waited on Home for a member in the morning, and when to look next (convex/homeMorning.ts).
+  homeMornings: defineTable({
+    orgId: v.id("organizations"),
+    userId: v.id("users"),
+    // They last had Canon open here, and how many emails told them of Home since.
+    openedAt: v.number(),
+    emailed: v.number(),
+    // None: not until they open Canon again.
+    nextAt: v.optional(v.number()),
+    tries: v.optional(v.number()),
+    // Counts only. `sight`: a digest of what they could see then (lib/homeMorning.ts).
+    read: v.optional(v.object({ day: v.string(), sight: v.string(), parts: v.array(v.object({ kind: v.string(), n: v.number() })) })),
+  })
+    .index("by_orgId_and_userId", ["orgId", "userId"])
+    .index("by_nextAt", ["nextAt"]),
+
   // Every change to a workspace's prepaid credits, in USD millionths (signed).
   // `ref` makes each change happen once: a Checkout Session for a purchase,
   // a provider call for a spend.
