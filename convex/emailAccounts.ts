@@ -33,7 +33,7 @@ import { dayOrder } from "./lib/region";
 import { emailMessageKey, emailReceivedKey } from "./lib/conversations/intake";
 import { intakeView } from "./lib/conversations/intakeJob";
 import { messageIdForms } from "./lib/email/messageIds";
-import { answerColleagues, answerReplies, answersMember, tellReply, waitingReplies } from "./lib/buyerReplies";
+import { answerAddresses, answerReplies, tellReply, waitingReplies, writtenToMember } from "./lib/buyerReplies";
 import { forget, restored, stopped } from "./lib/connectionStops";
 import { awaitAnswer, notDelivered, threadOf, wroteElsewhere } from "./lib/unanswered";
 import { colleagueValidator, replyClassValidator } from "./lib/signals/observations";
@@ -441,7 +441,7 @@ async function wentOut(ctx: MutationCtx, send: Doc<"emailSends">, args: { provid
   await ctx.db.patch(send._id, { state: "sent", error: undefined, onDeal: undefined, ...told(send), ...(args.providerId ? { providerId: args.providerId } : {}) });
   await markOnboardingStep(ctx, send.orgId, "send_email");
   await answerReplies(ctx, send);
-  await answerColleagues(ctx, { ...send, to: [send.to, ...send.cc ?? []] });
+  await answerAddresses(ctx, { ...send, to: [send.to, ...send.cc ?? []], copied: send.cc });
   const key = `email:${send._id}`;
   // An invitation is answered in the calendar, and a cancellation not at all.
   if (!send.invitation) await awaitAnswer(ctx, { orgId: send.orgId, userId: send.userId, contactId: send.contactId, key, at: send.at });
@@ -530,8 +530,13 @@ export const logReceived = internalMutation({
     colleagues: v.optional(v.array(colleagueValidator)),
     /** An old one, from before they were added: it waits on Home, and the bell says nothing. */
     quiet: v.optional(v.literal(true)),
+    /** It reads as a person's own email, so its owner is told also when it answers nothing (lib/buyerReplies.ts). */
+    personal: v.optional(v.literal(true)),
+    /** It says what a buyer says: where they wrote first, "unsubscribe" in it is what they ask about ("do you support unsubscribe pages?"). */
+    asks: v.optional(v.literal(true)),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, { asks, ...given }) => {
+    const args = asks && given.class === "unsubscribe" && await writtenToMember(ctx, given) === "first" ? { ...given, class: undefined } : given;
     const logged = (key: string) => ctx.db.query("observations")
       .withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", args.orgId).eq("subject.contactId", args.contactId).eq("body.key", key)).first();
     const key = emailReceivedKey(args.messageId);
@@ -539,7 +544,7 @@ export const logReceived = internalMutation({
     /** A copy in another mailbox may have been logged first, unread for what it asks. */
     const unread = !before || (before.body.type === "email" && before.body.event.kind === "received" && !before.body.event.class);
     // A stop holds at once, whoever read it: someone here then confirms it, or says they never asked (suppressions.release). Before the notice, which shows it.
-    if (unread && (args.reply ?? "reply") === "reply" && args.class === "unsubscribe" && await answersMember(ctx, args)) await holdPerson(ctx, args);
+    if (unread && (args.reply ?? "reply") === "reply" && args.class === "unsubscribe" && await writtenToMember(ctx, args)) await holdPerson(ctx, args);
     const writer = writerOf(args);
     if (writer?.class === "unsubscribe" && writer.address) await holdAddress(ctx, { orgId: args.orgId, address: writer.address, messageId: args.messageId });
     if ((args.reply ?? "reply") === "reply" && !args.accepted && (!args.colleague || writer)) await tellReply(ctx, args);
@@ -548,7 +553,7 @@ export const logReceived = internalMutation({
     // Before the checks below: conversation intake may have logged this email first, and without its class.
     if (did) await tellBuyerEvents(ctx, args.orgId, args.contactId, [{ ...did, ref: args.messageId, at: args.at }]);
     if (known) return false;
-    const { orgId, userId, contactId, from, to, subject, body: _b, messageId: _m, at, backOn: _back, accepted: _accepted, colleagues: _colleagues, quiet: _quiet, ...detail } = args;
+    const { orgId, userId, contactId, from, to, subject, body: _b, messageId: _m, at, backOn: _back, accepted: _accepted, colleagues: _colleagues, quiet: _quiet, personal: _personal, ...detail } = args;
     const occurredAt = Math.min(at, Date.now());
     const intake = await logged(emailMessageKey(args.messageId));
     // Intake's line holds no text to read, so it is told what was read here. A colleague's answer says nothing of this person.
@@ -578,7 +583,7 @@ export const logReceived = internalMutation({
 export const logSent = internalMutation({
   args: {
     accountId: v.id("emailAccounts"), subject: v.string(), messageId: v.string(), inReplyTo: v.optional(v.string()), at: v.number(),
-    to: v.array(v.string()), providerIds: v.array(v.string()),
+    to: v.array(v.string()), /** Those of `to` who were only copied. */ copied: v.optional(v.array(v.string())), providerIds: v.array(v.string()),
     people: v.array(v.object({ contactId: v.string(), address: v.string(), addressed: v.boolean() })), awaits: v.boolean(),
     /** Someone outside the team was on it who is not in Canon, or whom the owner can't see. */
     others: v.optional(v.literal(true)),
@@ -589,7 +594,7 @@ export const logSent = internalMutation({
     const { orgId, userId } = account;
     const now = Date.now();
     const at = Math.min(args.at, now);
-    await answerColleagues(ctx, { orgId, userId, at, to: args.to });
+    await answerAddresses(ctx, { orgId, userId, at, to: args.to, copied: args.copied });
     for (const { contactId, address, addressed } of args.people) {
       const lines = await Promise.all(messageIdForms(args.messageId).map((id) => ctx.db.query("observations")
         .withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", orgId).eq("subject.contactId", contactId).eq("body.key", emailMessageKey(id))).first()));

@@ -10,6 +10,7 @@
 // - The buyer asks for something to read -> the answer and its PDF, a second answer and a draft all go on in one thread.
 // - A reply with a colleague in copy -> its text read live from the mailbox and kept nowhere, and the answer sent to both.
 // - mail_sent for that send and for an answer written in Gmail itself -> only the answer is new, and Home lets go of the reply.
+// - Two strangers write first -> both on Home; one is added at the company there and answered in thread, one answered from Gmail.
 // - Inbound email reply webhook -> Unipile twin delivers mail_received -> the reply is on the person's timeline.
 // - A mailbox at another host (IMAP), from its link to an answer in the buyer's thread and its end at Unipile.
 // - LinkedIn hosted connect (linkedinActions.startConnect -> /linkedin/unipile/notify -> bound account).
@@ -171,8 +172,8 @@ test("a company with nobody to a first email and its reply, then LinkedIn, throu
   // Another reply waits on Home. Unipile then tells of Canon's own send, and of the answer written in Gmail itself. Under
   // ids of this run: the twin counts its own from 1 again after a reset, and Canon tells of one message once.
   const hook = (await canon.twins.state("unipile")).webhooks.find((w: { source: string }) => w.source === "email")!;
-  const mail = async (event: "mail_received" | "mail_sent", messageId: string, mailSubject: string, quoted = "") => {
-    const [us, them] = [{ identifier: senderEmail }, { identifier: contactEmail }];
+  const mail = async (event: "mail_received" | "mail_sent", messageId: string, mailSubject: string, quoted = "", who = contactEmail) => {
+    const [us, them] = [{ identifier: senderEmail }, { identifier: who }];
     const res = await fetch(hook.url ?? hook.request_url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
       event, account_id: gmailCallback.accountId, email_id: messageId, message_id: `<${messageId}@mail.example>`, subject: mailSubject, date: new Date().toISOString(), cc_attendees: [], origin: "external", body: `Thursday works.${quoted}`,
       ...(event === "mail_sent" ? { from_attendee: us, to_attendees: [them], role: "sent", folders: ["SENT"] } : { from_attendee: them, to_attendees: [us], role: "inbox", folders: ["INBOX"] }),
@@ -187,6 +188,25 @@ test("a company with nobody to a first email and its reply, then LinkedIn, throu
   await canon.eventually("the answer from Gmail takes the reply off Home", async () => (await waiting()).length === 0, 30_000);
   const lines = (await canon.client.query(api.observations.forContact, { contactId }))!.log.flatMap((o) => (o.body.type === "email" && o.body.event.kind !== "received" ? [o.body.key] : []));
   assert.ok(lines.length === 5 && lines.includes(`email:msg:answer-${id}@mail.example`), `Canon’s four sends and the answer, once each: ${lines}`);
+
+  // Two people not in Canon write first. One is added at the company already there and answered in their thread, the other is answered from Gmail and never added.
+  const wroteFirst = async () => (await canon.client.action(api.firstEmails.forHome, {})).rows.filter((r) => r.from.includes(id));
+  const [newcomer, stranger] = [`lena-${id}@mail.${domain}`, `omar-${id}@elsewhere.example`];
+  const asksDemo = await canon.twins.unipileDeliverMail({ accountId: gmailCallback.accountId, from: { address: newcomer, name: "Lena Ortiz" }, subject: `A demo ${id}`, body: "We saw your site. Can you show us a demo?", messageId: `<lena-${id}@mail.example>` });
+  assert.equal(asksDemo.webhookStatus, 200);
+  await mail("mail_received", `omar-${id}`, `Prices ${id}`, " How much does it cost?", stranger);
+  const first = await canon.eventually("both on Home", async () => { const rows = await wroteFirst(); return rows.length === 2 ? rows : null; }, 30_000);
+  const lena = first.find((r) => r.from === newcomer)!;
+  assert.deepEqual([lena.name, lena.company?.id, lena.contactId, lena.likely], ["Lena Ortiz", accountId, null, true]);
+  await mail("mail_sent", `to-omar-${id}`, `Re: Prices ${id}`, "", stranger);
+  await canon.eventually("the one answered from Gmail off Home", async () => (await wroteFirst()).length === 1, 30_000);
+  const now = await canon.client.action(api.firstEmails.add, { id: lena.ids[0]! });
+  assert.deepEqual([now.added, now.name, await wroteFirst()], [true, "Lena Ortiz", []]);
+  const theirs = (await canon.client.action(api.buyerReplies.forHome, { contactId: now.contactId })).rows[0]!;
+  assert.deepEqual([theirs.first, theirs.company?.id], [true, accountId]);
+  assert.equal((await canon.client.action(api.emailActions.sendToContact, { accountId: mailbox._id, contactId: now.contactId, subject: `Re: A demo ${id}`, body: "Gladly.", reply: theirs.ids[0]! })).threaded, true);
+  await canon.eventually("the answer takes her off Home", async () => (await canon.client.action(api.buyerReplies.forHome, { contactId: now.contactId })).rows.length === 0, 30_000);
+  assert.equal((await canon.crm.findContacts(stranger)).length, 0);
 
   // 5. LinkedIn hosted connect -> complete callback -> Canon binds LinkedIn account.
   const liLink = await canon.linkedin.startConnect({

@@ -149,7 +149,8 @@ test("an email is known before an answer to it is read, however much mail there 
   };
   let reading = "";
   while (next) { const args: Record<string, unknown> = next; next = null; await actions.catchUp.handler(ctx, args); }
-  assert.deepEqual(order, ["sent", "answer", "sent", "gapDone"]);
+  // Then once more, so whoever wrote first and was answered since leaves Home.
+  assert.deepEqual(order, ["sent", "answer", "sent", "answer", "sent", "gapDone"]);
 });
 
 test("without a mail service a person's notices go through their own mailbox to itself, never a teammate's, once, and Canon doesn't read them back", async (t) => {

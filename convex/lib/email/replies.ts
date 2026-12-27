@@ -100,6 +100,11 @@ export const stripQuoted = (text: string): string => cut(text, true);
  * language. The quoted one can be the seller's own "reply unsubscribe and I won't write again".
  */
 export const ownWords = (text: string): string => cut(text, false);
+/** What stands under it: the email they answer, from the line that says who wrote it. */
+export const quotedPart = (text: string): string => {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  return lines.slice(quoteAt(lines, false)).join("\n");
+};
 
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 

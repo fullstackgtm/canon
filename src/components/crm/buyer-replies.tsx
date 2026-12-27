@@ -52,7 +52,7 @@ export type Replies = WaitingRows<HomeReply>;
 const idsOf = (row: HomeReply) => row.ids;
 
 /**
- * Buyers who replied to the viewer's linked inbox and still wait (convex/buyerReplies.ts), or one person's (`contactId`).
+ * Buyers who replied or wrote to the viewer's linked inbox and still wait (convex/buyerReplies.ts), or one person's (`contactId`).
  * It asks for nothing while none waits, and a new reply arrives by itself.
  */
 export function useReplies(contactId?: string): Replies {
@@ -156,8 +156,8 @@ function ColleagueRow({ row, writer, others, place, also }: { row: HomeReply; wr
   );
 }
 
-const rowClass = (place?: number) => cn("grid gap-2 px-3 py-3 text-sm sm:gap-3", place === undefined ? "sm:grid-cols-[minmax(0,1fr)_auto]" : "sm:grid-cols-[1.25rem_minmax(0,1fr)_auto]");
-const Place = ({ place }: { place?: number }) => (place === undefined ? null : <span aria-hidden className="hidden text-xs tabular-nums text-muted-foreground sm:block sm:pt-0.5">{place}</span>);
+export const rowClass = (place?: number) => cn("grid gap-2 px-3 py-3 text-sm sm:gap-3", place === undefined ? "sm:grid-cols-[minmax(0,1fr)_auto]" : "sm:grid-cols-[1.25rem_minmax(0,1fr)_auto]");
+export const Place = ({ place }: { place?: number }) => (place === undefined ? null : <span aria-hidden className="hidden text-xs tabular-nums text-muted-foreground sm:block sm:pt-0.5">{place}</span>);
 
 /** One reply: who, what they said as Canon read it, and what to do next. `place` is its number in Home's Today, and `also` what else is due about them. */
 export function ReplyRow(props: { row: HomeReply; reload: () => Promise<void>; place?: number; also?: ReactNode; onBusy?: (open: boolean) => void; askedAbove?: boolean }) {
@@ -185,7 +185,7 @@ function OwnReplyRow({ row, reload, place, also, onBusy, askedAbove }: { row: Ho
           {(person.title || company) && <span className="text-muted-foreground"> · {[person.title, companyWords(company)].filter(Boolean).join(", ")}</span>}
         </p>
         <p className="break-words">
-          Replied {formatRelativeTime(row.receivedAt)}: {row.subject || "(No subject)"}
+          {row.first ? "Wrote to you" : "Replied"} {formatRelativeTime(row.receivedAt)}: {row.subject || "(No subject)"}
           {row.class && <span className="ml-2 whitespace-nowrap border border-border px-1.5 py-0.5 text-xs">{REPLY_CLASS_LABEL[row.class]}</span>}
           {row.class && !optedOut && !mine.preview && !changing && <button type="button" className="ml-2 text-xs text-muted-foreground underline hover:text-foreground" onClick={() => setChanging(true)}>Not right?</button>}
         </p>
@@ -198,7 +198,7 @@ function OwnReplyRow({ row, reload, place, also, onBusy, askedAbove }: { row: Ho
           <p>Canon read that they want to be left alone, so nobody here contacts them until you say if that is right.</p>
           <ConfirmStop person={who} seen={row.toldAt} onDone={() => void reload()} />
         </>}
-        {!optedOut && !mine.preview && (row.class === null || changing) && <WhatTheyMeant row={row} onSaid={() => { setChanging(false); void reload(); }} />}
+        {!optedOut && !mine.preview && ((row.class === null && !row.first) || changing) && <WhatTheyMeant row={row} onSaid={() => { setChanging(false); void reload(); }} />}
         {row.colleagues.map((c) => <ColleagueLine key={c.address ?? c.name} colleague={c} row={row} />)}
         {also}
         {!optedOut && <OfferedTimes to={{ person: who }} onBusy={onBusy} />}

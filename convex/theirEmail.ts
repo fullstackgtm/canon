@@ -10,7 +10,9 @@ import { action, internalQuery } from "./_generated/server";
 import { rowsById } from "./associations";
 import { teamOfOrg } from "./conversationActions";
 import { currentContact } from "./dealCommittee";
+import { waits as stillWaits, writersInCanon } from "./firstEmails";
 import { agentClientOf, getCurrentUser } from "./lib";
+import { mayAddWriter } from "./lib/access";
 import { isOurSide } from "./lib/calls/suggestions";
 import { ownerMessage } from "./lib/conversations/store";
 import { withDeadline } from "./lib/deadline";
@@ -44,14 +46,17 @@ export const source = internalQuery({
   handler: async (ctx, { id }) => {
     const user = await getCurrentUser(ctx);
     const notice = user && await ctx.db.get(id);
-    if (!user || !notice?.reply || notice.userId !== user._id || notice.orgId !== user.orgId || notice.reply.state !== "waiting") return null;
-    const { messageId, inbox, contactId } = notice.reply;
+    if (!user || !notice || notice.userId !== user._id || notice.orgId !== user.orgId) return null;
+    // Someone not in Canon who wrote first (firstEmails.ts) is read the same way, before the member says who they are to them.
+    const { reply, firstEmail: first } = notice, waits = reply?.state === "waiting" ? reply : first && await stillWaits(ctx, notice) ? first : null;
+    if (!waits) return null;
+    const { messageId, inbox } = waits;
     const own = (await ctx.db.query("emailAccounts").withIndex("by_userId", (q) => q.eq("userId", user._id)).take(50)).filter((a) => a.orgId === user.orgId);
     const linked = own.filter((a) => a.status !== "disconnected" && a.address.toLowerCase() === inbox.toLowerCase());
     const account = linked.find((a) => a.status === "ok") ?? linked[0];
     return {
-      messageId, inbox, /** The address it came from, null on a notice from before Canon kept it. */ from: (notice.reply.from ?? writerOf(notice.reply)?.address)?.toLowerCase() ?? null,
-      /** Written by the person themselves, not a colleague of theirs. */ byThem: !writerOf(notice.reply), contactId: await currentContact(ctx, user.orgId, contactId) ?? contactId,
+      messageId, inbox, /** The address it came from, null on a notice from before Canon kept it. */ from: (waits.from ?? writerOf(reply)?.address)?.toLowerCase() ?? null,
+      /** Written by the person themselves, not a colleague of theirs. */ byThem: !writerOf(reply), contactId: reply ? await currentContact(ctx, user.orgId, reply.contactId) ?? reply.contactId : null,
       account: account ? { ref: account.unipileAccountId, works: account.status === "ok", waits: account.adminFix ? account.statusReason ?? null : null } : null,
       mine: [user.email, ...own.map((a) => a.address)].map((a) => a.toLowerCase()),
       stored: await ownerMessage(ctx, user.orgId, user._id, messageId),
@@ -67,10 +72,10 @@ export const read = action({
     const caller = await requireCaller(ctx);
     const orgId = caller.orgId as Id<"organizations">;
     const at = await ctx.runQuery(internal.theirEmail.source, { id });
-    const contact = at && (await rowsById(callerClient(ctx, caller), orgId, "contact", [at.contactId])).get(at.contactId);
-    if (!at || !contact) return { email: null, problem: "This reply no longer waits for you.", answer: null };
+    const contact = at?.contactId ? (await rowsById(callerClient(ctx, caller), orgId, "contact", [at.contactId])).get(at.contactId) : undefined;
+    if (!at || (at.contactId ? !contact : !mayAddWriter(caller.access) || (await writersInCanon(ctx, caller, [at.from!])).hidden.size > 0)) return { email: null, problem: "This reply no longer waits for you.", answer: null };
 
-    const theirs = new Set(allValuesOf(contact.values.email, contact.values.additionalEmails).map((a) => a.toLowerCase()));
+    const theirs = new Set(allValuesOf(contact?.values.email, contact?.values.additionalEmails).map((a) => a.toLowerCase()));
     let found: TheirEmail | null = null;
     let problem: string | null = null;
     if (!at.account) problem = `${at.inbox} isn’t linked to Canon any more, so Canon can’t open this email.`;
@@ -100,7 +105,7 @@ export const read = action({
 
     const { recipients, ...email } = found;
     const everyone = [...new Map([email.from, ...recipients].map((p) => [p.email.toLowerCase(), p])).values()], on = everyone.slice(0, PEOPLE_READ);
-    const to = String(contact.values.email ?? "").trim().toLowerCase();
+    const to = String(contact ? contact.values.email ?? "" : at.from ?? "").trim().toLowerCase();
     const [team, mailboxes, barred] = await Promise.all([
       teamOfOrg(ctx, orgId), ctx.runQuery(internal.emailAccounts.addressesOf, { orgId }),
       ctx.runQuery(api.suppressions.barredCopies, { addresses: on.map((p) => p.email) }),

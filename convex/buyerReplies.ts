@@ -46,6 +46,8 @@ export type WaitingReply = {
   wrote: boolean;
   colleagues: WaitingColleague[];
   contactId: string; subject: string; class: ReplyClass | null; receivedAt: number; inbox: string;
+  /** It answers nothing of the member's: they wrote first. */
+  first?: true;
   /** The day (YYYY-MM-DD) they asked to hear from the member again, when they named one. */
   backOn: string | null;
   /** When Canon told the member of the latest of them, for suppressions.release. */
@@ -77,7 +79,7 @@ async function waitingFor(ctx: QueryCtx, user: Doc<"users"> | null): Promise<Wai
   const people = new Map<string, WaitingReply>();
   for (const { notice, reply, contactId } of await waitingReplies(ctx, user.orgId, userId as Id<"users">)) {
     const wrote = !writerOf(reply), held = people.get(contactId);
-    const said = { wrote, subject: reply.subject, class: reply.class ?? null, receivedAt: reply.receivedAt, inbox: reply.inbox, backOn: reply.backOn ?? null, toldAt: notice.at };
+    const said = { wrote, subject: reply.subject, class: reply.class ?? null, receivedAt: reply.receivedAt, inbox: reply.inbox, ...(reply.first ? { first: true as const } : {}), backOn: reply.backOn ?? null, toldAt: notice.at };
     const row = held ?? { ids: [], contactId, colleagues: [], ...said };
     // What they said themselves goes before what a colleague did, whichever came last.
     const theirs = held && wrote && !held.wrote;
@@ -118,7 +120,7 @@ async function seenNow(client: RecordClient, access: Access, orgId: string, cont
 /** Who the caller's reply notices are about, for the bell. The notices themselves name nobody (lib/buyerReplies.ts). */
 export const named = action({
   args: { ids: v.array(v.id("notifications")) },
-  handler: async (ctx, args): Promise<Array<{ id: Id<"notifications">; contactId: string; name: string; company: string | null; class: ReplyClass | null; /** Who answered in their place. */ writer?: string }>> => {
+  handler: async (ctx, args): Promise<Array<{ id: Id<"notifications">; contactId: string; name: string; company: string | null; class: ReplyClass | null; /** They wrote first. */ first?: true; /** Who answered in their place. */ writer?: string }>> => {
     const caller = await requireCaller(ctx, { read: true });
     if (!may(caller.access, "contact", "read")) return [];
     const told = await ctx.runQuery(internal.buyerReplies.toldOf, args);
@@ -133,7 +135,7 @@ export const named = action({
 /** The caller's own reply notices among `ids`, each under the person it is about now. */
 export const toldOf = internalQuery({
   args: { ids: v.array(v.id("notifications")) },
-  handler: async (ctx, args): Promise<Array<{ id: Id<"notifications">; contactId: string; class: ReplyClass | null; writer?: string }>> => {
+  handler: async (ctx, args): Promise<Array<{ id: Id<"notifications">; contactId: string; class: ReplyClass | null; first?: true; writer?: string }>> => {
     const user = await getCurrentUser(ctx);
     if (!user) return [];
     const { userId } = await accessFor(ctx, user);
@@ -141,7 +143,7 @@ export const toldOf = internalQuery({
     return Promise.all(rows.flatMap((n) => (n?.reply && n.orgId === user.orgId && n.userId === userId ? [{ id: n._id, reply: n.reply }] : []))
       .map(async ({ id, reply }) => {
         const writer = writerOf(reply);
-        return { id, contactId: await currentContact(ctx, user.orgId, reply.contactId) ?? reply.contactId, class: (writer ?? reply).class ?? null, ...(writer ? { writer: colleagueName(writer) } : {}) };
+        return { id, contactId: await currentContact(ctx, user.orgId, reply.contactId) ?? reply.contactId, class: (writer ?? reply).class ?? null, ...(reply.first ? { first: true as const } : {}), ...(writer ? { writer: colleagueName(writer) } : {}) };
       }));
   },
 });

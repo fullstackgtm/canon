@@ -41,7 +41,7 @@ export const HELP_TOOL = "canon_tool_help";
 export const MAX_HELD = 10;
 export const RUN_TOOL = "canon";
 /** What canon_tool_help may spend on a description: the schema comes first, and the whole result fits one tool result. */
-const HELP_DESCRIPTION_MAX = 4_000;
+const HELP_DESCRIPTION_MAX = 3_500;
 
 const riskOf = (tool: CanonTool, args: Record<string, unknown>): ToolRisk => tool.riskFor?.(args) ?? tool.risk;
 export const argsHash = (args: unknown) => createHash("sha256").update(approvalArgsJson(args)).digest("hex");

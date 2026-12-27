@@ -1424,7 +1424,9 @@ test("Home lists each buyer once and loses nothing that is theirs to do", () => 
       return { id: d.id, object: "deal" as const, reason: task ? "due" : tc.draw(gs.sampledFrom(["asked", "value", "handled"])), person: maybe("p"), company: maybe("c"), task };
     });
     const accounts = many((i) => ({ id: `c${i}`, person: maybe("p") }));
-    const { items, deals: left } = homeOrder({ replies, meetings: { today, ask }, tasks, unanswered: many((i) => ({ id: `u${i}`, ...wrote() })), accounts, calls, deals });
+    // Not in Canon yet: the company is only what their address says.
+    const firstEmails = many((i) => ({ from: `f${i}`, contactId: null, company: maybe("c") }));
+    const { items, deals: left } = homeOrder({ replies, firstEmails, meetings: { today, ask }, tasks, unanswered: many((i) => ({ id: `u${i}`, ...wrote() })), accounts, calls, deals });
 
     const people = items.flatMap((i) => personIn(i) ?? []);
     assert.equal(new Set(people).size, people.length);
@@ -1435,7 +1437,7 @@ test("Home lists each buyer once and loses nothing that is theirs to do", () => 
     // Whom to start with at an account is there, unless a deal started it or a row about the whole company stands for it.
     const started = new Set(calls.flatMap((c) => c.company?.id ?? []));
     for (const { id: account, person } of accounts) if (person && !started.has(account)) assert.ok(items.some((i) => (i.kind === "account" && i.row.id === account) || personIn(i) === person.id
-      || i.calls.some((c) => c.person?.id === person.id) || (personIn(i) === undefined && "company" in i.row && i.row.company?.id === account)));
+      || i.calls.some((c) => c.person?.id === person.id) || (i.kind !== "first_email" && personIn(i) === undefined && "company" in i.row && i.row.company?.id === account)));
     const followUps = items.flatMap((i) => [...new Set([...(i.kind === "task" ? [i.row.id] : []), ...i.tasks.map((t) => t.id), ...[...(i.kind === "call" ? [i.row] : []), ...i.calls].flatMap((c) => c.task?.id ?? [])])]);
     assert.equal(new Set(followUps).size, followUps.length);
     assert.deepEqual(listed([...items.flatMap((i) => i.settle), ...left]), listed(deals));

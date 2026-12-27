@@ -236,6 +236,12 @@ export async function holdAddress(ctx: MutationCtx, a: { orgId: Id<"organization
   await setSuppression(ctx, { orgId: a.orgId, kind: "email", value, source: "reply", state: "active", actor: { kind: "canon", messageId: a.messageId } });
 }
 
+/** Whether they asked to be left alone and Canon heard of it after `at`: an older email of theirs that comes in late asks for nothing. */
+export const stoppedSince = async (ctx: ReadCtx, orgId: Id<"organizations">, address: string, at: number): Promise<boolean> => {
+  const value = normalizeSuppression("email", address), row = value ? await suppressionRow(ctx, orgId, "email", value, "reply") : null;
+  return row?.state === "active" && row.updatedAt >= at;
+};
+
 /** The unconfirmed stops on this person, on these channels, and on the address `onFile` where it was held before they were in Canon (holdAddress). */
 export const heldRows = async (ctx: ReadCtx, a: { orgId: Id<"organizations">; contactId: string; onFile: SuppressionIdentifiers; channels: readonly SuppressionChannel[] }) =>
   [...await rowsNaming(ctx, a.orgId, await namesOf(ctx, a.orgId, a.contactId) ?? [a.contactId]), ...(await identifierRows(ctx, a.orgId, a.onFile)).rows.filter((r) => r.state === "active" && !r.contactId)]

@@ -19,6 +19,7 @@ import { MissingHistory, MissingLeads, useMissingHistory } from "@/components/cr
 import { useDealReview } from "@/components/crm/deal-review";
 import { useDealStages } from "@/components/crm/deal-stages";
 import { AskedEnquiry, EnquiryEmailSwitch, useEnquiries } from "@/components/crm/enquiries";
+import { OthersWhoWrote, useFirstEmails } from "@/components/crm/first-emails";
 import { useUnanswered } from "@/components/crm/unanswered";
 import { useHeld, WaitingFailed } from "@/components/crm/waiting-rows";
 import { buyerSearchHref, FIND_BUYERS_HREF, useBuyerSearch } from "@/components/icps/find-buyers";
@@ -38,11 +39,13 @@ import { NextMeetings, useMeetings } from "./meetings";
 import { TodayRow, type Item } from "./today-rows";
 import { useYourAccounts } from "./your-accounts";
 
-/** Shown before "Show more". What is due, and whoever wrote, always shows. */
+/** Shown before "Show more". What is due, and whoever replied, always shows. */
 const FIRST_CALLS = 5;
 /** Leads beside them, so a rep with a full pipeline still sees whom to win next. */
 const FIRST_LEADS = 3;
 const FIRST_SILENT = 3;
+/** People not in Canon who wrote first. */
+const FIRST_NEW = 5;
 /** Follow-ups planned for many people at once come due on one day. */
 const FIRST_PLANNED = 5;
 /** A calendar just connected brings two weeks of meetings to ask about. */
@@ -79,6 +82,7 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   const linked = useSearchParams().get("enquiry");
   const enquiries = useEnquiries();
   const replies = useReplies();
+  const firstEmails = useFirstEmails(), others = firstEmails.rows.filter((r) => !r.likely);
   const meetings = useMeetings();
   const unanswered = useUnanswered();
   const yours = useYourAccounts(asks.accounts), accounts = sees.accounts ? yours : { ...yours, list: null, failed: false };
@@ -106,7 +110,7 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   }, [notIn, loadCalls]);
 
   // Whoever left another list since the calls were read was dealt with: their call goes too, and the calls are read again.
-  const waiting = [...enquiries.rows, ...replies.rows, ...unanswered.rows].flatMap((r) => r.contactId ?? []);
+  const waiting = [...enquiries.rows, ...replies.rows, ...firstEmails.rows, ...unanswered.rows].flatMap((r) => r.contactId ?? []);
   const [seen, setSeen] = useState<{ calls: unknown; people: readonly string[] }>({ calls: undefined, people: [] });
   if (seen.calls !== calls.value) setSeen({ calls: calls.value, people: waiting });
   else if (waiting.some((id) => !seen.people.includes(id))) setSeen({ ...seen, people: [...new Set([...seen.people, ...waiting])] });
@@ -136,13 +140,13 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
 
   // Rows come in from the top, so nothing moves down under the reader's finger.
   const settled = (read: { value: unknown; failed: boolean }) => read.value !== undefined || read.failed;
-  const reached = !(enquiries.ready && replies.ready && meetings.ready) ? 0 : !(loaded && settled(tasks) && settled(calls) && settled(renewals)) ? 1
+  const reached = !(enquiries.ready && replies.ready && firstEmails.ready && meetings.ready) ? 0 : !(loaded && settled(tasks) && settled(calls) && settled(renewals)) ? 1
     : !(unanswered.ready && (accounts.list !== undefined || accounts.failed) && settled(review)) ? 2 : 3;
   const [stage, setStage] = useState(reached);
   if (reached > stage) setStage(reached);
 
   const { items, deals: left } = homeOrder({
-    ...(stage > 0 ? { enquiries: enquiries.rows, replies: replies.rows, meetings: meetings.lists } : {}),
+    ...(stage > 0 ? { enquiries: enquiries.rows, replies: replies.rows, firstEmails: firstEmails.rows.filter((r) => r.likely), meetings: meetings.lists } : {}),
     ...(stage > 1 ? { renewals: toRenew, tasks: dueTasks, calls: stage > 2 ? toCall : toCall?.filter((c) => c.reason === "due" || c.reason === "asked") } : {}),
     ...(stage > 2 ? { unanswered: unanswered.rows, accounts: accounts.list?.rows, deals: review.value?.rows, lost: toTryAgain } : {}),
   });
@@ -150,18 +154,18 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   // A call half written up on a row further down is in sight again on coming back.
   const [all, setAll] = useState(useKeptCall("call-list:", "unanswered:"));
   const held = useHeld<Item>((kept, row) => { const person = personIn(kept); return person !== undefined && person === personIn(row); });
-  let silent = 0, asked = 0, planned = 0, others = 0, leads = 0;
-  const first = items.filter((i) => all || (i.kind === "no_reply" ? ++silent <= FIRST_SILENT : i.kind === "meeting_over" ? ++asked <= FIRST_ASKED : i.kind === "task" && i.row.planned ? ++planned <= FIRST_PLANNED : i.kind !== "call" || i.row.reason === "due" || (i.row.lead ? ++leads <= FIRST_LEADS : ++others <= FIRST_CALLS)));
+  let silent = 0, fresh = 0, asked = 0, planned = 0, rest = 0, leads = 0;
+  const first = items.filter((i) => all || (i.kind === "no_reply" ? ++silent <= FIRST_SILENT : i.kind === "first_email" ? ++fresh <= FIRST_NEW : i.kind === "meeting_over" ? ++asked <= FIRST_ASKED : i.kind === "task" && i.row.planned ? ++planned <= FIRST_PLANNED : i.kind !== "call" || i.row.reason === "due" || (i.row.lead ? ++leads <= FIRST_LEADS : ++rest <= FIRST_CALLS)));
   const shown = held.keep(first);
   const unsettled = left.filter((d) => !shown.some((i) => i.settle.some((s) => s.id === d.id)));
   const failures = [
-    { what: "your website enquiries", failed: enquiries.failed, reload: enquiries.reload }, { what: "who replied", failed: replies.failed, reload: replies.reload }, { what: "your meetings", failed: meetings.failed, reload: meetings.reload },
+    { what: "your website enquiries", failed: enquiries.failed, reload: enquiries.reload }, { what: "who replied", failed: replies.failed, reload: replies.reload }, { what: "who wrote to you first", failed: firstEmails.failed, reload: firstEmails.reload }, { what: "your meetings", failed: meetings.failed, reload: meetings.reload },
     { what: "your follow-ups", failed: tasks.failed, reload: () => loadTasks() }, { what: "who to call", failed: calls.failed, reload: () => loadCalls() }, { what: "who hasn’t answered", failed: unanswered.failed, reload: unanswered.reload },
     { what: "which lost buyers to try again", failed: lost.failed, reload: () => loadLost() },
     { what: "which customers to renew", failed: renewals.failed, reload: () => loadRenewals() }, { what: "your accounts", failed: accounts.failed, reload: accounts.reload }, { what: "which deals need a decision", failed: review.failed, reload: () => review.load() },
   ];
   // Lost buyers come last, so the rest never waits for them.
-  const nothing = stage === 3 && settled(lost) && !shown.length && !unsettled.length && !failures.some((f) => f.failed);
+  const nothing = stage === 3 && settled(lost) && !shown.length && !unsettled.length && !others.length && !failures.some((f) => f.failed);
   const quiet = nothing && setup !== undefined;
   const list = calls.value;
   // Their companies all buy already, so what comes next is more like them.
@@ -209,6 +213,7 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
       </ol>}
       {(stage < 3 || (!shown.length && !settled(lost)) || (nothing && !quiet)) && <LoadingRows count={shown.length ? 1 : 3} />}
       {items.length > first.length && <button type="button" className="view-action mt-2" onClick={() => setAll(true)}>Show {items.length - first.length} more</button>}
+      {stage > 0 && <OthersWhoWrote rows={others} />}
       {unsettled.length > 0 && <p className="mt-2 text-sm">
         {unsettled.length} {has("call") || items.some((i) => i.settle.length) ? "more " : ""}open {(unsettled.length === 1 ? deals.label : deals.pluralLabel).toLowerCase()} {unsettled.length === 1 ? "needs" : "need"} a decision. <Link className="underline" href="/dashboard/deals/review">Go through {unsettled.length === 1 ? "it" : "them"}</Link>
       </p>}

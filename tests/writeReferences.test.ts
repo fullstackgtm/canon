@@ -60,6 +60,7 @@ const NOT_A_CALLER: Record<string, string> = {
   "convex/reach.ts#takeGuess": "an address Canon worked out: the email and its status only, no record references",
   "convex/reachActions.ts#keep": "an address, profile or number a page shows: no record references",
   "convex/failedEmails.ts#sayOnPerson": "whether a person's address works: the email status only, no record references",
+  "convex/firstEmails.ts#add": "the address someone wrote from, kept on the person already at that company: the email only, no record references",
   "convex/lib/researchEnrich.ts#saveDeparture": "a job change check's answer",
   "convex/moduleRecords.ts#applyMeeting": "a module proposal a person approved",
   "convex/moduleRecords.ts#applyRecordRows": "a module proposal a person approved",

@@ -14,6 +14,7 @@ import { ConvexError, v, type Infer, type ObjectType } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import type { RegisterListRow } from "./lib/objects/listSpec";
 import { answeredFor, colleaguesIn, nameOf, spokenName } from "./lib/email/colleagues";
+import { firstEmail } from "./lib/email/firstEmails";
 import { answersAnEmail, comeBackOn, isAutomated, readReceived } from "./lib/email/replies";
 import { languageOf } from "./lib/email/languages";
 import { internal } from "./_generated/api";
@@ -35,13 +36,15 @@ import { createUnipileClient, inThread, mailRefused, UnipileError, type UnipileC
 import { convexSiteUrl, isLoopback, siteUrl } from "./linkedinActions";
 import { DSN_SHAPE, unipileEnv } from "./lib/providers/linkedin";
 import { twinFetch, twinsE2eMode } from "./lib/twins";
-import { rowsById } from "./associations";
+import { peopleByEmail, rowsById } from "./associations";
 import { contactsByEmail, teamOfOrg } from "./conversationActions";
 import { isOurSide } from "./lib/calls/suggestions";
 import { BULK_RECIPIENTS } from "./lib/conversations/email";
 import { addressBounced } from "./failedEmails";
 import { allValuesOf } from "./lib/objects/registry";
-import { callerClient, principalClient, requireCaller } from "./records";
+import { may, mayAddWriter, type Access } from "./lib/access";
+import { domainOfEmail } from "./lib/objects/leadConversion";
+import { callerClient, clientFor, principalClient, requireCaller } from "./records";
 
 function clientOrThrow(): { client: UnipileClient; apiKey: string } {
   const env = unipileEnv();
@@ -312,7 +315,8 @@ export const draftToContact = action({
  * bounce notice (lib/email/replies.ts). It is logged, without its text, on the one contact the inbox's owner can see
  * whose address sent it, or for a bounce the address that bounced. A reply the words can't place goes to the owner's
  * ChatGPT plan; a deal's play reads a real reply. An answer to the owner's own email that someone else wrote is logged
- * on the person that email went to (lib/email/colleagues.ts). Anyone else's mail is ignored here; conversation intake
+ * on the person that email went to (lib/email/colleagues.ts). Someone not in Canon who writes first, and may be a buyer,
+ * is told of on Home (firstEmails.ts). Anyone else's mail is ignored here; conversation intake
  * (conversationActions.ingestEmail) reads it, with its text, for an inbox whose owner opted in.
  */
 const received = {
@@ -321,6 +325,8 @@ const received = {
   /** Who else is on it, and what its headers say where they came along (lib/linkedin/inbound.ts emailReplyOf). */
   fromName: v.optional(v.string()), recipients: v.optional(v.array(v.object({ email: v.string(), name: v.optional(v.string()) }))),
   emailId: v.optional(v.string()), headers: v.optional(v.object({ references: v.array(v.string()), automatic: v.boolean(), automated: v.boolean() })),
+  /** The mailbox put it with spam or advertising itself. */
+  aside: v.optional(v.literal(true)),
 };
 /** Every address of theirs. */
 const addressesOn = (row: RegisterListRow) => allValuesOf(row.values.email, row.values.additionalEmails).map((e) => e.toLowerCase());
@@ -341,7 +347,8 @@ async function headersOf(args: ObjectType<typeof received>): Promise<ObjectType<
 
 export const receive = internalAction({ args: received, handler: (ctx, args): Promise<boolean> => receiveMail(ctx, args) });
 
-export async function receiveMail(ctx: ActionCtx, args: ObjectType<typeof received>): Promise<boolean> {
+/** `sentRead`: what the mailbox sent since is read after it anyway. */
+export async function receiveMail(ctx: ActionCtx, args: ObjectType<typeof received>, sentRead = isOwnMailbox(args.unipileAccountId)): Promise<boolean> {
   const inbox = await ctx.runQuery(internal.emailAccounts.byUnipileId, { unipileAccountId: args.unipileAccountId });
   if (!inbox) return false;
   const owner = await ctx.runQuery(internal.dealPlays.principalCaller, { orgId: inbox.orgId, userId: inbox.userId });
@@ -387,12 +394,22 @@ export async function receiveMail(ctx: ActionCtx, args: ObjectType<typeof receiv
   if (read.kind === "bounce" && read.bounce.hard) {
     await addressBounced(ctx, { ...inbox, access: owner.access }, { address, status: read.bounce.status, at, contactIds: rows.map((r) => r.id) });
   }
-  if (!about) return false;
+  // What it is where it answers nothing of the owner's: a person's own email, a mailing, a pitch.
+  const own = read.kind === "reply" && mayAnswer ? firstEmail({ ...args, body: args.body ?? "", headers }, ours) : null;
+  if (!about) {
+    if (own === "likely" || own === "may" || own === "stop") {
+      const told = await firstFrom(ctx, { ...account, access: owner.access }, args, { inbox: inbox.address, at, is: own, known: rows.length > 0, body: args.body ?? "" });
+      if (told && !sentRead && Date.now() - at > LATE_MS) await answeredSince(ctx, { ref: args.unipileAccountId, address: inbox.address }, args.from, at);
+    }
+    return false;
+  }
   if (read.kind === "reply" && !args.headers && headers?.automatic) read = reading(true);
   // Their calendar's own word that they accepted: it goes on the timeline, and unless they wrote something with it there is nothing to answer.
   const accepted = contact !== undefined && read.kind === "reply" && await ctx.runMutation(internal.meetingInvitations.accepted, { ...account, contactId: contact.id, subject: args.subject }) && saysOnlyAccepted(read.body);
   const reply = !accepted && read.kind === "reply" ? read : null;
   const asked = reply?.askModel ? await ctx.runAction(internal.emailReplyActions.classify, { userId: inbox.userId, subject: args.subject, body: reply.said }).catch(() => null) : null;
+  // A pitch from someone in Canon is theirs to read too. What a mailbox or its headers call a mailing is not.
+  const personal = contact !== undefined && contact === writer && (own === "likely" || own === "may" || own === "pitch" || own === "stop");
   const cls = reply && (reply.class ?? asked?.class ?? null);
   const backOn = cls === "not_now" && reply ? comeBackOn(reply.said, at, inbox.dayOrder) : null;
   const language = reply && languageOf(reply.said);
@@ -401,18 +418,62 @@ export async function receiveMail(ctx: ActionCtx, args: ObjectType<typeof receiv
   if (!contact) {
     return ctx.runMutation(internal.emailAccounts.logReceived, { ...line, contactId: about, colleague: true, colleagues: [{ how: "wrote", address: args.from, ...nameOf(args.fromName), ...said }] });
   }
-  const own = addressesOn(contact);
-  const theirs = new Set([...own, ...written?.on ?? []]);
-  const colleagues = reply ? colleaguesIn({ from: { email: args.from, name: args.fromName ?? (contact.title || undefined) }, own, recipients: args.recipients ?? [], body: reply.said },
+  const addresses = addressesOn(contact);
+  const theirs = new Set([...addresses, ...written?.on ?? []]);
+  const colleagues = reply ? colleaguesIn({ from: { email: args.from, name: args.fromName ?? (contact.title || undefined) }, own: addresses, recipients: args.recipients ?? [], body: reply.said },
     (email) => theirs.has(email) || ours(email) || isAutomated(new Map(), email), asked?.colleague ?? null, cls === "unsubscribe") : [];
   const logged = await ctx.runMutation(internal.emailAccounts.logReceived, {
-    ...line, contactId: contact.id, ...(accepted ? { accepted } : {}), ...said, ...(language ? { language } : {}), ...(colleagues.length ? { colleagues } : {}),
+    ...line, contactId: contact.id, ...(accepted ? { accepted } : {}), ...(personal ? { personal } : {}), ...(personal && own === "likely" ? { asks: true as const } : {}), ...said, ...(language ? { language } : {}), ...(colleagues.length ? { colleagues } : {}),
     ...(read.kind === "auto_reply" ? { returnOn: read.auto.returnOn } : {}),
     ...(read.kind === "bounce" ? { hardBounce: read.bounce.hard, bounced: address, ...(read.bounce.status ? { bounceStatus: read.bounce.status } : {}) } : {}),
   });
   // Someone in Canon who answered in another's place: the person emailed has their answer too, and it is told of once.
   if (instead && reply) await ctx.runMutation(internal.emailAccounts.logReceived, { ...line, contactId: instead, colleague: true });
   return logged;
+}
+
+/**
+ * Someone the inbox's owner has never written to wrote first. Told only where the owner may add people, so nobody is
+ * named who then can't be answered here, and not of a person in Canon whom their role hides.
+ */
+async function firstFrom(ctx: ActionCtx, owner: { orgId: Id<"organizations">; userId: Id<"users">; access: Access }, mail: Pick<ObjectType<typeof received>, "from" | "fromName" | "subject" | "messageId">, m: { inbox: string; at: number; is: "likely" | "may" | "stop"; known: boolean; body: string }): Promise<boolean> {
+  const { orgId, userId, access } = owner;
+  // A stop counts whoever's mailbox it came to: nobody is named for it.
+  if (m.is === "stop") return ctx.runMutation(internal.firstEmails.tell, { orgId, userId, from: mail.from, messageId: mail.messageId, subject: "", inbox: m.inbox, at: m.at, likely: false, stop: true });
+  if (!mayAddWriter(access)) return false;
+  if (!m.known && (await peopleByEmail(clientFor(ctx), orgId, [mail.from])).size) return false;
+  const language = languageOf(m.body), domain = domainOfEmail(mail.from);
+  // Someone at a company already in Canon is no stranger's guess.
+  const likely = m.is === "likely" || m.known || (domain !== null && may(access, "account", "read") && (await principalClient(ctx, orgId, [access]).listRegister(orgId, "account", { filter: [{ field: "domain", op: "eq", value: domain }], limit: 1 })).rows.length > 0);
+  return ctx.runMutation(internal.firstEmails.tell, {
+    orgId, userId, from: mail.from, ...nameOf(mail.fromName), messageId: mail.messageId, subject: mail.subject, inbox: m.inbox, at: m.at, likely, ...(language ? { language } : {}),
+  });
+}
+
+/** An email Canon hears of this long after it came may have been answered already, and that answer read before it. */
+const LATE_MS = 60_000;
+const LATE_PAGES = 4;
+/**
+ * Whoever wrote first may have been answered from the mailbox before Canon heard of their email. An answer to someone
+ * not in Canon leaves nothing to know that by, so the mailbox is asked for what it sent since.
+ */
+async function answeredSince(ctx: ActionCtx, box: { ref: string; address: string }, from: string, at: number): Promise<void> {
+  const env = unipileEnv();
+  if (!env || box.ref.startsWith("local-")) return;
+  const client = mailTransport(ctx, box.ref, () => createUnipileClient({ ...env, fetchImpl: twinFetch }));
+  try {
+    for (let page = 0, cursor: string | null = null; page === 0 || (cursor && page < LATE_PAGES); page++) {
+      const { items, cursor: next }: { items: unknown[]; cursor: string | null } = await client.listEmails(box.ref, { afterMs: at, limit: CATCH_UP_PAGE, ...(cursor ? { cursor } : {}) });
+      for (const raw of items) {
+        const seen = intakeMailOf(raw, box.address), out = seen && sentMailOf(webhookEventOf(raw, seen, box.ref));
+        if (out?.to.some((email) => email.toLowerCase() === from.toLowerCase())) return await sentMail(ctx, out);
+      }
+      cursor = next;
+    }
+  } catch (cause) {
+    // They stay on Home, where one press settles it.
+    console.warn(`What a mailbox sent since a first email couldn't be read: ${cause instanceof Error ? cause.name : "unknown error"}`);
+  }
 }
 
 /** Mail read per step of a catch-up, and the wait between steps. */
@@ -456,7 +517,7 @@ export const catchUp = internalAction({
         const out = sentMailOf(event);
         if (out) await sentMail(ctx, out);
         const mail = args.sentRead ? emailReplyOf(event) : null;
-        if (mail) await receiveMail(ctx, { ...receivedArgs(mail), unipileAccountId: gap.unipileAccountId });
+        if (mail) await receiveMail(ctx, { ...receivedArgs(mail), unipileAccountId: gap.unipileAccountId }, true);
       }
     } catch (cause) {
       const retry = client ? CATCH_UP_RETRIES_MS[failures] : undefined;
@@ -469,8 +530,8 @@ export const catchUp = internalAction({
     }
     if (page.cursor) await again(CATCH_UP_GAP_MS, { cursor: page.cursor, sentRead: args.sentRead, second: args.second });
     else if (!args.sentRead) await again(CATCH_UP_GAP_MS, { sentRead: true, second: args.second });
-    // A person's own mailbox answers from the mailbox itself: one time over has it all.
-    else if (!args.second && !own) await again(SECOND_PASS_MS, { second: true });
+    // A person's own mailbox answers from the mailbox itself, so it has it all. It is read once more to take off Home whoever wrote first and was answered since.
+    else if (!args.second) await (own ? again(CATCH_UP_GAP_MS, { sentRead: true, second: true }) : again(SECOND_PASS_MS, { second: true }));
     else await ctx.runMutation(internal.connectionStops.gapDone, { ref, endedAt, ...(gap.from < oldest ? { missingUntil: oldest } : {}) });
     return null;
   },
@@ -501,6 +562,6 @@ export async function sentMail(ctx: ActionCtx, { accountId, inReplyTo, to, cc, .
   // Also with nobody in Canon on it: it may be to someone who answered in another's place.
   if (!people.length && !addressed.length) return;
   await ctx.runMutation(internal.emailAccounts.logSent, {
-    ...mail, accountId: inbox.accountId, to: [...to, ...cc], people, awaits: addressed.length === 1 && !copied.length, ...(others ? { others } : {}), ...(inReplyTo ? { inReplyTo } : {}),
+    ...mail, accountId: inbox.accountId, to: [...to, ...cc], ...(cc.length ? { copied: cc } : {}), people, awaits: addressed.length === 1 && !copied.length, ...(others ? { others } : {}), ...(inReplyTo ? { inReplyTo } : {}),
   });
 }

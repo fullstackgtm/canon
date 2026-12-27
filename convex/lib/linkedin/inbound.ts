@@ -119,7 +119,11 @@ export type EmailReply = {
   recipients: MailPerson[];
   /** What its headers say, where they came along: the emails before it, latest first, and whether a machine answered for the person (`automatic`), or it or a mailing list wrote it. */
   headers: { references: string[]; automatic: boolean; automated: boolean } | null;
+  /** The mailbox put it with spam or advertising itself. */
+  aside?: true;
 };
+/** Folders and labels a mailbox sorts what nobody asked for into: Gmail's tabs, junk and trash. */
+const ASIDE = /SPAM|JUNK|TRASH|DELETED|CATEGORY_(PROMOTIONS|SOCIAL|FORUMS)/;
 /** The most people on one email that are read. */
 const RECIPIENTS_READ = 30;
 /** A thread's emails read, latest first. */
@@ -153,5 +157,6 @@ export function emailReplyOf(body: unknown): EmailReply | null {
   return {
     accountId, from, fromName: mailPersonOf(b.from_attendee)?.name ?? null, subject: (str(b.subject) ?? "").slice(0, 300), body: text, inReplyTo, messageId: bareMessageId(messageId).slice(0, 300), at: when(b.date),
     emailId: str(b.email_id) ?? str(b.id), recipients, headers: Array.isArray(b.headers) && b.headers.length ? threadHeaders(mailHeadersOf(b), from) : null,
+    ...(["spam", "junk", "trash"].includes(str(b.role)?.toLowerCase() ?? "") || folders.some((f) => ASIDE.test(f)) ? { aside: true } : {}),
   };
 }
