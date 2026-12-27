@@ -127,6 +127,31 @@ test("a HubSpot company brings its country, from a snapshot already seen too, an
   assert.deepEqual([await country(), w.claims()], ["Canada", ["account.country:hubspot:null"]]);
 });
 
+test("a Salesforce company brings its country, keeps it while the user can't read it, and only Salesforce's own blank clears it", async () => {
+  const w = world();
+  const send = (v: Record<string, unknown>) => w.crm.salesforceSync("account", v);
+  const country = async () => { const v = await w.values("account", "salesforce"); return v.country ?? null; };
+  // Synced before Canon read countries, and a blank from the start says nothing.
+  await send({});
+  await send({ country: null, rawData: { BillingCountry: null } });
+  assert.ok(!w.db.rows("ledgerEntries").some((e: any) => JSON.stringify(e.body).includes('"country"')));
+  await send({ country: "USA" });
+  assert.equal(await country(), "USA");
+  assert.deepEqual(await cost(w, () => send({ country: "USA" })), { writes: 0, entries: 0 });
+  // Unread: kept, and not said again over what the two-way sync brought since.
+  await canon.saveSyncedRecordPatch.handler(w.ctx(), {
+    orgId: "org", object: "account", recordId: "acc_1", sfId: "C1", streamId: await w.stream("account", "salesforce"), patch: { country: "UK" }, at: TickingDate.now(), idempotencyKey: "uk",
+  });
+  await send({ industry: "Fintech" });
+  assert.equal(await country(), "UK");
+  assert.equal(w.db.rows("crmAccounts")[0].country, "USA");
+  await send({ country: null });
+  assert.equal(await country(), null);
+  await w.edit("account", { country: "Canada" }, "salesforce");
+  await send({ country: "US" });
+  assert.equal(await country(), "Canada");
+});
+
 test("an untouched company takes the Salesforce register sync's change as before", async () => {
   const w = world();
   await w.crm.salesforceSync("account");

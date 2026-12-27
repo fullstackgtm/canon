@@ -13,8 +13,8 @@ import { signInRefused, UNAUTHORIZED } from "./lib/signInRefused";
 import { decryptFromStorage } from "./lib/tokenHelpers";
 import type { FieldMappings } from "./lib/crmMappings";
 import { createSalesforceConnector } from "../engine/src/index.ts";
-import type { SalesforceWritableConnector } from "../engine/src/connectors/salesforce.ts";
-import type { CanonicalAccount, CanonicalContact, CanonicalDeal } from "../engine/src/types.ts";
+import type { SalesforceSyncAccount, SalesforceWritableConnector } from "../engine/src/connectors/salesforce.ts";
+import type { CanonicalContact, CanonicalDeal } from "../engine/src/types.ts";
 import { CRM_SYNC_STAGES, type ProgressEmitter } from "../engine/src/progress.ts";
 import { SyncRunEnded, stopIfEnded, syncRunProgressEmitter } from "./lib/syncRunProgress";
 import type { Id } from "./_generated/dataModel";
@@ -683,7 +683,7 @@ async function syncAllForOrg(
     // Before the deals, so their totals are in the workspace's currency from the first sync on.
     const currency = integration && !currencyRead(integration) ? await connector.organizationCurrency() : undefined;
     if (integration && currency) await ctx.runMutation(internal.organizations.noteCrmCurrency, { integrationId: integration._id, connectedAt: integration.connectedAt, currency });
-    const key = mappingsKey({ mappings: fieldMappings ?? null, opportunityCreatedDate: true, accountType: true });
+    const key = mappingsKey({ mappings: fieldMappings ?? null, opportunityCreatedDate: true, accountType: true, accountCountry: true });
     const plan = planHubspotSync(baseline.cursors, { hasCounts: Boolean(baseline.counts), mappingsKey: key, now: until });
 
     await stopIfEnded(ctx, syncRunId);
@@ -920,7 +920,7 @@ async function runSyncLane(
 type SyncRun = { ended: boolean; writing: Map<SyncObject, number> };
 
 
-function mirrorAccount(account: CanonicalAccount, ownerMap: Record<string, Id<"users">>) {
+function mirrorAccount(account: SalesforceSyncAccount, ownerMap: Record<string, Id<"users">>) {
   return {
     crmId: account.crmId ?? account.id,
     name: account.name,
@@ -928,6 +928,7 @@ function mirrorAccount(account: CanonicalAccount, ownerMap: Record<string, Id<"u
     industry: account.industry,
     employeeCount: account.employeeCount === undefined ? undefined : Math.round(account.employeeCount),
     annualRevenue: account.annualRevenue === undefined ? undefined : toCents(account.annualRevenue),
+    country: account.countryBlank ? null : account.country,
     crmOwnerId: account.ownerId,
     ownerId: account.ownerId ? ownerMap[account.ownerId] : undefined,
     rawData: account.raw,
@@ -989,7 +990,7 @@ async function writeSyncPage(
 ) {
   const { orgId, totals } = state;
   if (object === "accounts") {
-    await writeInShardGroups((rows as CanonicalAccount[]).map((account) => mirrorAccount(account, ownerMap)), {
+    await writeInShardGroups((rows as SalesforceSyncAccount[]).map((account) => mirrorAccount(account, ownerMap)), {
       size: PARTY_SYNC_BATCH,
       writeSlot,
       changed: (batch) => changedRows(ctx, batch, internal.salesforce.unchangedAccounts, { orgId, accounts: batch }),

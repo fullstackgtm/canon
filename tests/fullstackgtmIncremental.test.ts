@@ -65,6 +65,7 @@ test("hubspot fetchChanges uses the search API with modified-date filters and pa
 test("salesforce fetchChanges filters every SOQL query on SystemModstamp", async () => {
   const queries: string[] = [];
   const fetchImpl = (async (input: string | URL | Request) => {
+    if (String(input).endsWith("/describe")) return jsonResponse({ fields: [] });
     const soql = decodeURIComponent(new URL(String(input)).searchParams.get("q") ?? "");
     queries.push(soql);
     if (soql.includes("FROM Opportunity")) {

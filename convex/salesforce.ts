@@ -436,6 +436,8 @@ const syncAccountRow = v.object({
   industry: v.optional(v.string()),
   employeeCount: v.optional(v.number()),
   annualRevenue: v.optional(v.number()),
+  // Null: Salesforce has none. Absent: the connected user can't read it, so the row and the record keep theirs.
+  country: v.optional(v.union(v.string(), v.null())),
   crmOwnerId: v.optional(v.string()),
   ownerId: v.optional(v.id("users")),
   rawData: v.optional(v.any()),
@@ -527,6 +529,7 @@ function accountSyncValue(existing: Doc<"crmAccounts"> | null, account: Infer<ty
     industry: account.industry,
     employeeCount: account.employeeCount,
     annualRevenue: account.annualRevenue,
+    ...(account.country !== undefined ? { country: account.country ?? undefined } : {}),
     ownerId: hasManualOwnerOverride ? existing.ownerId : account.ownerId,
     crmOwnerId: account.crmOwnerId,
     rawData: { ...syncedRawData, ...manualAssignmentMetadata },
@@ -719,7 +722,7 @@ export const upsertAccounts = internalMutation({
       }
       const saved = await ctx.db.get(accountId);
       // The `facts` mirror follows from its queue, off this transaction (convex/canon.ts queuePartyMirror).
-      if (saved) await saveCrmAccount(ctx, saved, {}, { deferMirror: true });
+      if (saved) await saveCrmAccount(ctx, saved, {}, { deferMirror: true, countryRead: account.country !== undefined });
       synced++;
     };
     // Rows past the transaction's facts-read budget go back to the action, which resubmits them.
