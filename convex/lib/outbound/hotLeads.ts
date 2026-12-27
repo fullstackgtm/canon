@@ -8,6 +8,7 @@
  *
  * Pure: no database access, no Node-only imports.
  */
+import { MAILBOX_ONLY_DOMAINS } from "../../../engine/src/freeEmailDomains.ts";
 import { normalizeDomain } from "../recordClient.ts";
 import type { AccountInput, ContactInput } from "../recordContract.ts";
 import type { PlannedObservation } from "../signals/observations.ts";
@@ -18,11 +19,6 @@ export const HOT_LEAD_PAGES_MAX = 25;
 /** The integration card lists this many of the latest imports. */
 export const RECENT_MAX = 10;
 
-const FREEMAIL = new Set([
-  "gmail.com", "googlemail.com", "yahoo.com", "hotmail.com", "outlook.com", "live.com", "msn.com",
-  "icloud.com", "me.com", "aol.com", "proton.me", "protonmail.com", "gmx.com", "comcast.net",
-]);
-
 export const hotLeadKey = (lead: Pick<ExpleeHotLead, "campaignId" | "personId">) => `explee:${lead.campaignId}:${lead.personId}`;
 
 export type HotLeadPlan =
@@ -32,9 +28,9 @@ export type HotLeadPlan =
 /** The company a lead belongs to: Explee's domain, else its work email's. A personal mailbox names no company. */
 function domainOf(lead: ExpleeHotLead, email: string): string | null {
   const given = lead.companyDomain ? normalizeDomain(lead.companyDomain) : "";
-  if (given && given.includes(".") && !FREEMAIL.has(given)) return given;
+  if (given && given.includes(".") && !MAILBOX_ONLY_DOMAINS.has(given)) return given;
   const fromEmail = email.split("@")[1] ?? "";
-  return fromEmail && !FREEMAIL.has(fromEmail) ? fromEmail : null;
+  return fromEmail && !MAILBOX_ONLY_DOMAINS.has(fromEmail) ? fromEmail : null;
 }
 
 export function planHotLead(lead: ExpleeHotLead, observedAt: number): HotLeadPlan {

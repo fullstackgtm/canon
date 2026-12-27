@@ -50,6 +50,8 @@ test("the employer a line names is not overruled by an email somewhere else", ()
   assert.equal(company("Jane Doe, VP Sales, Acme, jane@mail.acme.co.uk"), "mail.acme.co.uk");
   assert.equal(company("Jane Doe, VP Sales, Acme, jane@acme.uk.com"), "acme.uk.com");
   assert.equal(company("Jane Doe, VP Sales, jane@acme.com"), "acme.com");
+  // A personal mailbox names no employer, and GMX is still a company to whoever gives its website.
+  assert.deepEqual([company("Uwe Kern, uwe@web.de"), company("Uwe Kern, CEO, Kern GmbH, uwe@web.de"), company("Uwe Kern, uwe@gmx.de, gmx.de")], [undefined, "Kern GmbH", "gmx.de"]);
   assert.deepEqual(readEntry("Jane Doe, VP Sales, Acme Holdings, jane@staffing.example", "account"), { kind: "companies", accounts: [], names: ["Acme Holdings"], unread: [] });
 });
 

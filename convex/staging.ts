@@ -26,7 +26,7 @@ import type { RecordClient } from "./lib/recordClient";
 import type { AccountInput, ContactInput } from "./lib/recordContract";
 import { linkedinKey } from "./lib/objects/duplicates";
 import { companyRootDomain } from "./lib/tam/siteExtract";
-import { resolveWorkspaceDomain } from "./lib/workspaceDomain";
+import { workspaceDomainOf } from "./lib/workspaceDomain";
 import { batchKey, normDomain } from "./lib/peopleSources";
 import {
   LANDED_MAX, NONE, accountDims, cellFromKey, cellKey, choiceFor, choiceKeeps, contactDims, contactKey, hasKeywords, keywordsPass, needsCount, selects, seniorityOf, totalsOf,
@@ -179,10 +179,8 @@ export const runFor = internalQuery({
 /** The workspace's own company, which no search offers. */
 export async function ownDomain(ctx: QueryCtx, job: Doc<"backgroundJobs">): Promise<string | undefined> {
   const org = await ctx.db.get(job.orgId);
-  const session = org?.domain ? null : await ctx.db.query("researchSessions")
-    .withIndex("by_claimedByOrgId", q => q.eq("claimedByOrgId", job.orgId)).order("desc").first();
   const user = job.fillStarter && await ctx.db.get(job.fillStarter);
-  return resolveWorkspaceDomain({ stored: org ?? undefined, researchDomain: session?.domain, email: user?.email })?.domain;
+  return (await workspaceDomainOf(ctx, job.orgId, org, user ? user.email : undefined))?.domain;
 }
 
 /** Why a web search would not offer a company, or some of the people named there: ours, in this run already, or left out of a review before. */

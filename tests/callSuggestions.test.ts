@@ -13,6 +13,7 @@ test("a meeting suggests the other side's new people with a name, their new comp
     { email: "noname@brightwave.example", name: null },
     { email: "sam@acme.example", name: "Sam Lee" },
     { email: "pat@gmail.com", name: "Pat Kim" },
+    { email: "uwe@web.de", name: "Uwe Kern" },
   ];
   const read = {
     companyNames: { "brightwave.example": "Brightwave Labs" },
@@ -24,6 +25,7 @@ test("a meeting suggests the other side's new people with a name, their new comp
     ["account", "brightwave.example", "Brightwave Labs", null],
     ["contact", "jamie@brightwave.example", "Jamie Fox", "Head of RevOps"],
     ["contact", "pat@gmail.com", "Pat Kim", null],
+    ["contact", "uwe@web.de", "Uwe Kern", null],
     ["deal", "call:c1", "Brightwave - CRM", null],
   ]);
   // Someone on personal email joins the meeting's one other company; with two to choose from, they wait for research, without one.
@@ -79,8 +81,8 @@ test("adding a suggestion holds its fields to the role's field rules: a read-onl
 
 test("our team: members, their company domains and listed entries count as our side; each meeting says why it suggested nothing", () => {
   assert.deepEqual(["Example.com", "@acme.io", "teammate@old.example", "not a domain", "x@"].map(teamEntry), ["example.com", "acme.io", "teammate@old.example", null, null]);
-  const team = teamOf(["teammate@seller.example.org", "pat@gmail.com"], ["example.com"]);
-  assert.deepEqual(["teammate@example.com", "sam@seller.example.org", "pat@gmail.com", "kim@gmail.com", "casey@northwind.example"].map((e) => isOurSide(team, e)), [true, true, true, false, false]);
+  const team = teamOf(["teammate@seller.example.org", "pat@gmail.com", "ada@web.de"], ["example.com", "web.de"]);
+  assert.deepEqual(["teammate@example.com", "sam@seller.example.org", "pat@gmail.com", "kim@gmail.com", "casey@northwind.example", "ada@web.de", "buyer@web.de"].map((e) => isOurSide(team, e)), [true, true, true, false, false, true, false]);
   assert.deepEqual([
     suggestionReason({ ourMeeting: false, others: 2, planned: 0 }),
     suggestionReason({ ourMeeting: true, others: 0, planned: 0 }),

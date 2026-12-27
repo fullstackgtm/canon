@@ -6,6 +6,7 @@
  * The hard rules (`rules`) default to the safe setting and are per workspace: a workspace can relax them only by
  * saying so in its policy.
  */
+import { FREE_EMAIL_DOMAINS } from "../freeEmailDomains.ts";
 
 export type HierarchyRules = {
   /** Never choose or change an account owner. Default true: routing decides owners. */
@@ -52,7 +53,7 @@ export const DEFAULT_POLICY: HierarchyPolicy = {
   rules: DEFAULT_RULES,
   fillableFields: ["domain", "industry"],
   shellBatches: [],
-  ignoredDomains: ["gmail.com", "yahoo.com", "hotmail.com", "outlook.com", "icloud.com", "aol.com"],
+  ignoredDomains: [...FREE_EMAIL_DOMAINS],
   poolOwnerNames: [],
 };
 

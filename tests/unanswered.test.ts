@@ -505,6 +505,9 @@ test("a colleague's answer is tied to the member's own email, ends the silence, 
   await sent("mixed@acme", true);
   await sent("alone@acme");
   assert.deepEqual([await answered(["mixed@acme"], "x@two.example"), await answered(["mixed@acme"], "x@one.example"), await answered(["alone@acme"], "x@two.example")], [null, "ann", "ann"]);
+  // Two buyers at one mail provider are strangers: an answer from there is not put on either.
+  const strangers = [{ addresses: ["uwe@web.de"] }, { addresses: ["jo@one.example"] }];
+  assert.equal(answeredFor(strangers, { on: ["uwe@web.de", "jo@one.example"], others: false }, () => false, "ina@web.de"), undefined);
   // A teammate's email that the member's inbox was copied on is not the member's.
   await line("ann", "bobs@acme", "bob@acme.example", "ann@one.example");
   assert.equal(await answered(["bobs@acme"], "x@one.example"), null);

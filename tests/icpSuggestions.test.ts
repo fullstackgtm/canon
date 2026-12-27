@@ -79,6 +79,31 @@ test("the email-derived domain is stored so every admin asks about one; accept r
   assert.equal(late.inserted.length, 0);
 });
 
+test("whoever may change the website can give the right one in any state, and the suggestion starts from it within the day's limit", async () => {
+  const rows = (db: ReturnType<typeof setup>["db"]) => db.rows("icpSuggestions").map((r) => [r.domain, r.status]);
+  for (const status of ["running", "ready", "failed", "dismissed", null]) {
+    for (const org of [{ domain: "old.example", domainSource: "email" }, { domain: "old.example", domainSource: "manual" }]) {
+      const { mod, ctx, db, scheduled } = setup({ org });
+      if (status) await db.insert("icpSuggestions", { orgId: "org", domain: "old.example", status, requestedBy: "u1", createdAt: 1, updatedAt: Date.now() });
+      await mod.request.handler(ctx, { domain: "https://www.acme.com" });
+      assert.deepEqual([(await db.get("org"))?.domain, (await db.get("org"))?.domainSource, scheduled.length], ["acme.com", "manual", 1]);
+      assert.deepEqual(rows(db).at(-1), ["acme.com", "running"]);
+      for (let i = 0; i < 40; i++) await mod.request.handler(ctx, { domain: `site${i}.example` }).catch((e: Error) => assert.match(e.message, /Daily ICP derivation limit/));
+      assert.ok(scheduled.length < 40);
+    }
+  }
+  // Signup research on another site gives way to it; research on this one is still offered instead.
+  for (const [domain, started] of [["acme.com", 1], ["wrong.example", 0]] as const) {
+    const { mod, ctx, scheduled } = setup({ org: { domain: "wrong.example", domainSource: "research" }, session: { domain: "wrong.example", icp: {}, icpSource: "model" } });
+    await mod.request.handler(ctx, { domain });
+    assert.equal(scheduled.length, started);
+  }
+  // May edit ICPs but not the workspace.
+  const limited = setup({ org: { domain: "typed.example", domainSource: "manual" }, user: { ...admin, role: "member", capabilities: ["strategy.edit"] } as typeof admin });
+  await assert.rejects(limited.mod.request.handler(limited.ctx, { domain: "acme.com" }));
+  assert.equal((await limited.db.get("org"))?.domain, "typed.example");
+});
+
 test("an accepted suggestion whose ICP was deleted gives way to a new one", async () => {
   const { mod, ctx, db, scheduled } = setup();
   const id = await db.insert("icpSuggestions", { orgId: "org", domain: "acme.com", status: "accepted", icpId: "gone", requestedBy: "u1", createdAt: 1, updatedAt: 1 });
@@ -97,7 +122,7 @@ test("research copied from the waitlist page reads back as what a claim would sa
 
 test("pasted research saves once and says so the second time, and replaces no website the workspace has except one guessed from an email", async () => {
   const text = 'Company: Beta\nWebsite: beta.com\nIdeal customer: {"market":{"employeeBands":["11-50"]},"persona":{"titles":["Head of Care (Ops)"]}}';
-  for (const [org, domain] of [[{}, "beta.com"], [{ domain: "gamma.com", domainSource: "email" }, "beta.com"], [{ domain: "acme.com", domainSource: "research" }, "acme.com"], [{ domain: "acme.com" }, "acme.com"]] as const) {
+  for (const [org, domain] of [[{}, "beta.com"], [{ domain: "gamma.com", domainSource: "email" }, "beta.com"], [{ domain: "acme.com", domainSource: "research" }, "acme.com"], [{ domain: "gmx.de", domainSource: "research" }, "beta.com"], [{ domain: "acme.com" }, "acme.com"]] as const) {
     const db = memoryDb({ organizations: [{ _id: "org", name: "Acme", ...org }], users: [admin] });
     const mod = loadConvex(["icps.ts"], {
       "lib.ts": (real) => ({ ...real, getCurrentUser: async () => admin, requireUser: async () => admin, requireCap: async () => admin }),

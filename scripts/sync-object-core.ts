@@ -40,6 +40,7 @@ export const COPIES = [...CORE_FILES, ...KERNEL_FILES.map((file) => `${KERNEL_CO
 /** Copy path -> source path, both repo-relative. */
 export const WHOLE_COPIES: Record<string, string> = {
   "services/recipe-runtime/src/bundleHash.ts": "modules/kernel/bundleHash.ts",
+  "services/record-service/src/core/freeEmailDomains.ts": "engine/src/freeEmailDomains.ts",
   "services/record-service/src/core/portable/domain.ts": "engine/src/portable/domain.ts",
   "services/record-service/src/core/portable/hash.ts": "engine/src/portable/hash.ts",
 };
@@ -67,14 +68,14 @@ function copyText(copy: string, text: string): string {
   }
   const up = "../".repeat(copy.split("/").length - 1);
   const kernel = `${up}../../modules/kernel/`;
-  const portable = `${up}../../engine/src/portable/`;
+  const engine = `${up}../../engine/src/`;
   return text.replace(IMPORT_FROM, (all, open: string, spec: string, close: string) => {
-    if (spec.startsWith(portable)) {
-      const file = spec.slice(portable.length);
-      if (!WHOLE_COPIES[`services/record-service/src/core/portable/${file}`]) {
-        throw new Error(`convex/lib/${copy} imports engine/src/portable/${file}: add it to WHOLE_COPIES`);
+    if (spec.startsWith(engine)) {
+      const file = spec.slice(engine.length);
+      if (!WHOLE_COPIES[`services/record-service/src/core/${file}`]) {
+        throw new Error(`convex/lib/${copy} imports engine/src/${file}: add it to WHOLE_COPIES`);
       }
-      return `${open}${up || "./"}portable/${file}${close}`;
+      return `${open}${up || "./"}${file}${close}`;
     }
     if (!spec.startsWith(kernel)) return all;
     const file = spec.slice(kernel.length);

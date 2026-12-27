@@ -14,6 +14,7 @@ import { validTimezone, zoneOf } from "../../../convex/lib/timeZone.ts";
 import { MAX_PLAN_COMPANIES } from "../../../convex/lib/addRecords.ts";
 import { canSearch, onPlan } from "../../lib/fill-prefill.ts";
 import { siteUrl } from "../../lib/siteUrl.ts";
+import { researchIsOff } from "../../../convex/lib/workspaceDomain.ts";
 import type { CanonTool } from "./_canonTools.ts";
 import { groupTool, local, readAction, type ToolClient } from "./_canonJobTools.ts";
 import { ToolArgumentError } from "./_outcome.ts";
@@ -176,8 +177,8 @@ async function startState(convex: ToolClient): Promise<{ workspace: string | nul
   // Reviewing what a search found takes seeing every record.
   const staged = adding?.canChoose ? fills?.find((f) => f.state === "ready") : undefined;
   const chatgpt = { offered: offers?.chatgpt === true, connected: offers?.chatgpt === true && plan?.status === "connected" };
-  // A research guess that only filled a template is not one to save.
-  const research = icps?.canEdit && icps.research && !icps.research.heuristic ? icps.research.domain : null;
+  // A research guess that only filled a template is not one to save, nor is one on a website that is not theirs.
+  const research = icps?.canEdit && icps.research && !icps.research.heuristic && !researchIsOff(suggested?.domain ?? null, icps.research.domain) ? icps.research.domain : null;
   return {
     workspace: me.workspaceName, failed,
     state: {

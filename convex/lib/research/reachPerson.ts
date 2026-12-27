@@ -7,7 +7,8 @@
 import { emailGuesses, type EmailPattern } from "../emailFinder.ts";
 import { isSharedMailbox } from "../personName.ts";
 import { rootDomain } from "../tam/dedupe.ts";
-import { FREE_MAIL, SHARED_SITES } from "../workspaceDomain.ts";
+import { FREE_EMAIL_DOMAINS } from "../../../engine/src/freeEmailDomains.ts";
+import { SHARED_SITES } from "../workspaceDomain.ts";
 import { SENIORITY, classifyTitle } from "../../../modules/kernel/titles.ts";
 import { brandName } from "./agentLoop.ts";
 import { ADDRESS, emailOf, escaped, JOINS, NO_LONGER, openWebsite, ownWebsite, PEOPLE_LINKS, profileOf, rankLink, squeezed, textOf, wordPairs, type WebDeps, type WebPage } from "./webProspects.ts";
@@ -165,7 +166,7 @@ export function guessAddress(fullName: string, domain: string | null, colleagues
   if (!name) return null;
   const theirs = colleagues.flatMap(({ name: whose, email: raw }) => {
     const email = raw.trim().toLowerCase(), [local, host] = email.split("@");
-    if (!local || !host || isSharedMailbox(local) || FREE_MAIL.has(host) || SHARED_SITES.has(host) || (root && rootDomain(host) !== root)) return [];
+    if (!local || !host || isSharedMailbox(local) || FREE_EMAIL_DOMAINS.has(host) || SHARED_SITES.has(host) || (root && rootDomain(host) !== root)) return [];
     const known = plainName(whose);
     // How an umlaut or a double name was written says nothing about a plain one.
     return known ? [{ email, host, patterns: patternsOf(known, email) }] : [];

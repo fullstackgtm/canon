@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAILBOX_ONLY_DOMAINS } from "../../engine/src/freeEmailDomains.ts";
 import { SESSION_CACHE_MS } from "./researchPipeline.ts";
 
 export function researchAvailable(
@@ -20,19 +21,9 @@ export const waitlistInput = z.object({
     .email()
     .max(254)
     .transform((email) => email.toLowerCase())
+    // Someone whose only address is at gmx.de or orange.fr may still wait: only the plain mailboxes are turned away.
     .refine(
-      (email) =>
-        !new Set([
-          "gmail.com",
-          "googlemail.com",
-          "yahoo.com",
-          "hotmail.com",
-          "outlook.com",
-          "icloud.com",
-          "aol.com",
-          "proton.me",
-          "protonmail.com",
-        ]).has(email.split("@")[1]),
+      (email) => !MAILBOX_ONLY_DOMAINS.has(email.split("@")[1]),
       "Use your work email.",
     ),
   role: z.string().trim().max(100).optional(),

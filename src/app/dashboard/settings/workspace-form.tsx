@@ -80,18 +80,21 @@ export function WorkspaceForm() {
   const updateSettings = useMutation(api.organizations.updateSettings);
   const workspaceDomain = useQuery(api.organizations.domain);
 
+  // A mail provider's domain, saved as a guess before Canon knew that provider, is not theirs (convex/lib/workspaceDomain.ts).
+  const guessGone = workspaceDomain !== undefined && !workspaceDomain?.stored;
+
   // The saved values, and the form's: null until the workspace has loaded, so nothing can be saved from defaults.
   const saved = useMemo(() => (org ? {
     name: org.name,
     industry: org.industry ?? "",
-    domain: org.domain ?? "",
+    domain: guessGone ? "" : org.domain ?? "",
     fiscalYearStartMonth: org.fiscalYearStartMonth || 1,
     defaultCurrency: currencyCode(org.defaultCurrency),
     currencyDecimals: moneyDecimals(org.currencyDecimals),
     timezone: org.timezone,
     syncSchedule: (org.syncSchedule ?? "daily") as SyncSchedule,
     hierarchySource: (org.hierarchySource ?? "hubspot") as HierarchySource,
-  } : null), [org]);
+  } : null), [org, guessGone]);
   type Draft = NonNullable<typeof saved>;
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState(false);

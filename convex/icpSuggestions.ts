@@ -15,7 +15,7 @@ import { needsChatgpt } from "./chatgptAuth";
 import { can, refusal } from "./lib/capabilities";
 import { readIcps } from "./lib/icpsInterface";
 import { interfaceOwner } from "./lib/modules/interfaceOwnership";
-import { companyDomain, resolveWorkspaceDomain } from "./lib/workspaceDomain";
+import { researchIsOff, typedWebsite, workspaceDomainOf } from "./lib/workspaceDomain";
 import { reserveDaily, ICP_DERIVATIONS_PER_DAY } from "./lib/spendLimits";
 import { insertIcp } from "./icps";
 import { icpSpecValidator } from "../modules/kernel/icpSpec";
@@ -30,10 +30,7 @@ async function latest(ctx: QueryCtx, orgId: Id<"organizations">) {
 
 async function domainFor(ctx: QueryCtx, user: Doc<"users">) {
   const org = await ctx.db.get(user.orgId);
-  if (!org) return null;
-  const session = org.domain ? null : await ctx.db
-    .query("researchSessions").withIndex("by_claimedByOrgId", (q) => q.eq("claimedByOrgId", user.orgId)).order("desc").first();
-  return resolveWorkspaceDomain({ stored: org, researchDomain: session?.domain, email: user.email });
+  return org && workspaceDomainOf(ctx, org._id, org, user.email);
 }
 
 /** The workspace's name and website, for an email drafted in a member's name (emailDraftActions.ts). */
@@ -61,7 +58,7 @@ export const current = query({
   },
 });
 
-/** The company website of a workspace that has none yet. One already saved is changed in Settings. */
+/** The company's website as the person gives it: where none is known, or in place of the one Canon has. */
 const websiteArg = { domain: v.optional(v.string()) };
 
 /**
@@ -72,17 +69,17 @@ async function claim(ctx: MutationCtx, { retry, domain: given }: { retry?: boole
   const user = await requireUser(ctx);
   if (!mayEdit(user) || await interfaceOwner(ctx, user.orgId)) return null;
   if ((await readIcps(ctx, user.orgId)).length > 0) return null;
-  // The signup research already found one: the card offers to save that instead, with no model call.
-  const session = await ctx.db.query("researchSessions").withIndex("by_claimedByOrgId", (q) => q.eq("claimedByOrgId", user.orgId)).order("desc").first();
-  if (session?.icp && session.icpSource !== "heuristic") return null;
-  if (given !== undefined && !await domainFor(ctx, user)) {
-    // The same workspace setting organizations.update guards.
+  if (given !== undefined) {
+    // The same workspace setting organizations.updateSettings guards.
     if (!can(user, "workspace.edit")) throw new ConvexError(refusal("workspace.edit"));
-    const typed = companyDomain(given);
+    const typed = typedWebsite(given);
     if (!typed) throw new ConvexError(`"${given.trim()}" is not a company website. Enter one like acme.com.`);
     await ctx.db.patch(user.orgId, { domain: typed, domainSource: "manual" });
   }
   const resolved = await domainFor(ctx, user);
+  // The signup research already found one: the card offers to save that instead, with no model call.
+  const session = await ctx.db.query("researchSessions").withIndex("by_claimedByOrgId", (q) => q.eq("claimedByOrgId", user.orgId)).order("desc").first();
+  if (session?.icp && session.icpSource !== "heuristic" && !researchIsOff(resolved, session.domain)) return null;
   // Without a model it could only fail: the card has them connect a plan first.
   if (!resolved || !await hasModel(user)) return null;
   const domain = resolved.domain;
@@ -94,7 +91,7 @@ async function claim(ctx: MutationCtx, { retry, domain: given }: { retry?: boole
     // An accepted row with no ICPs left means its ICP was deleted: start afresh, as for no row at all.
     if (row.status !== "accepted") {
       const again = row.status === "failed" || stale || row.status === "dismissed";
-      if (!again || (!retry && !stale)) return { suggestionId: row._id, fresh: false };
+      if (!again || (!retry && given === undefined && !stale)) return { suggestionId: row._id, fresh: false };
     }
   }
   if (!await reserveDaily(ctx, `icp:derive:${user.orgId}`, ICP_DERIVATIONS_PER_DAY)) {

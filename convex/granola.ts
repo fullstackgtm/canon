@@ -23,6 +23,7 @@ import { callerClient, requireCaller } from "./records";
 import { admitThenRead } from "./lib/scopedRecordClient";
 import { fieldLevel, type Access } from "./lib/access";
 import { DAY_MS, GRANOLA_DEFAULT_LOOKBACK_DAYS, GRANOLA_FOLDERS_MAX, GRANOLA_LOOKBACK_DAYS, pickDeal, TIMINGS_VERSION, type CandidateDeal } from "./lib/calls/granola";
+import { FREE_EMAIL_DOMAINS } from "../engine/src/freeEmailDomains.ts";
 import { isOurSide, OUR_TEAM_MAX, teamEntry, teamOf } from "./lib/calls/suggestions";
 import { isBroughtIn } from "./lib/calls/broughtIn";
 import { purgeCall } from "./lib/calls/purge";
@@ -399,6 +400,7 @@ export const setOurTeam = mutation({
       if (!raw.trim()) continue;
       const entry = teamEntry(raw);
       if (!entry) throw new ConvexError(`"${raw.trim()}" is not an email or a domain such as acme.com`);
+      if (FREE_EMAIL_DOMAINS.has(entry)) throw new ConvexError(`Everyone can have an address at ${entry}, buyers too. List your teammates' full addresses instead.`);
       if (!entries.includes(entry)) entries.push(entry);
     }
     if (entries.length > OUR_TEAM_MAX) throw new ConvexError(`List at most ${OUR_TEAM_MAX} emails or domains`);

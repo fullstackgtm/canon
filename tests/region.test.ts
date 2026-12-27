@@ -69,4 +69,12 @@ test("a new workspace takes its first browser's clock and money, then its CRM's 
   await orgs.updateSettings.handler(ctx, { defaultCurrency: "GBP" });
   assert.equal(await orgs.otherCurrency.handler(ctx, {}), null, "asked once");
   assert.equal((db.rows("organizations").find((o) => o._id === "old")!.crmCounts as { currency: string }).currency, "USD", "the last sync's total stays in dollars");
+
+  // The form shows a mail provider's domain saved as a guess as empty: left so nothing changes, and typed it is confirmed.
+  await db.patch("old", { domain: "gmx.de", domainSource: "email" });
+  const website = () => { const o = db.rows("organizations").find((r) => r._id === "old")!; return [o.domain, o.domainSource]; };
+  await orgs.updateSettings.handler(ctx, { domain: "" });
+  assert.deepEqual(website(), ["gmx.de", "email"]);
+  await orgs.updateSettings.handler(ctx, { domain: "gmx.de" });
+  assert.deepEqual(website(), ["gmx.de", "manual"]);
 });

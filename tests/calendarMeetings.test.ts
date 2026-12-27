@@ -32,7 +32,7 @@ test("a calendar event is a meeting only when someone from outside the team on i
   assert.deepEqual(plain(decideEvent(event({ attendees: [...people("grace@example.org", "alan@example.org", "pat@gmail.com"), { email: "bob@example.com", response: "accepted" }] }), ctx)), {
     log: true, contactIds: ["contact-grace"], accountIds: ["acc-example-org"],
     outside: [{ email: "grace@example.org", response: "pending" }, { email: "alan@example.org", response: "pending" }, { email: "pat@gmail.com", response: "pending" }],
-    unknown: [{ email: "alan@example.org", response: "pending" }],
+    unknown: [{ email: "alan@example.org", response: "pending" }, { email: "pat@gmail.com", response: "pending" }],
   });
   const cases: Array<[string, Partial<CalendarEvent>]> = [
     ["log", { attendees: people("someone@example.net") }],

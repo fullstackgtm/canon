@@ -249,17 +249,15 @@ export function createGranolaClient(opts: { apiKey: string; fetchImpl?: typeof f
 export const domainOfEmail = (email: string) => email.slice(email.lastIndexOf("@") + 1).toLowerCase();
 
 /**
- * Who a meeting was with, outside the workspace: attendees whose email domain
- * is none of the workspace's own (its members' and the note owner's), and the
- * company domains among them (free-mail domains name no company).
+ * Who a meeting was with, outside the workspace: attendees who are none of
+ * its members or the note's owner and whose email domain is none of theirs,
+ * and the company domains among them (free-mail domains name no company, so
+ * a buyer at a member's mail provider is still a buyer).
  */
 export function externalParticipants(meeting: Pick<GranolaMeeting, "attendees" | "owner">, workspaceEmails: readonly string[]) {
-  const internal = new Set(
-    [...workspaceEmails, ...(meeting.owner ? [meeting.owner.email] : [])]
-      .map((e) => domainOfEmail(e))
-      .filter((d) => !FREE_EMAIL_DOMAINS.has(d)),
-  );
-  const people = meeting.attendees.filter((p) => !internal.has(domainOfEmail(p.email)));
+  const ours = new Set([...workspaceEmails, ...(meeting.owner ? [meeting.owner.email] : [])].map((e) => e.toLowerCase()));
+  const internal = new Set([...ours].map((e) => domainOfEmail(e)).filter((d) => !FREE_EMAIL_DOMAINS.has(d)));
+  const people = meeting.attendees.filter((p) => !ours.has(p.email.toLowerCase()) && !internal.has(domainOfEmail(p.email)));
   const domains = [...new Set(people.map((p) => domainOfEmail(p.email)).filter((d) => !FREE_EMAIL_DOMAINS.has(d)))];
   return { people, domains };
 }

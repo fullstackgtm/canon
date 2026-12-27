@@ -51,7 +51,7 @@ export type EventDecision =
  * or works at a Canon company (by business domain). Skipped: instances outside the window, private or confidential
  * events, all-day events, time blocks (out of office, focus time, working location), events with more than
  * `ATTENDEES_MAX` people, events the member declined, and events with no one from outside. `unknown` are the outside
- * people with a business domain who match nothing: suggestions, never records.
+ * people who are not in Canon, one with a personal address too as the meeting is a buyer's: suggestions, never records.
  */
 export function decideEvent(
   event: CalendarEvent,
@@ -76,7 +76,7 @@ export function decideEvent(
     const accountId = FREE_EMAIL_DOMAINS.has(domain) ? undefined : ctx.accounts.get(domain);
     if (contactId && !contactIds.includes(contactId)) contactIds.push(contactId);
     if (accountId && !accountIds.includes(accountId)) accountIds.push(accountId);
-    if (!contactId && !FREE_EMAIL_DOMAINS.has(domain)) unknown.push(a);
+    if (!contactId) unknown.push(a);
   }
   if (!contactIds.length && !accountIds.length) return { log: false, reason: "no_match" };
   return { log: true, contactIds, accountIds, outside, unknown };
