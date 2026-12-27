@@ -516,6 +516,28 @@ test("salesforce connector reads a sync's pages in Id order from a resumable cur
   assert.equal(named.length, 2000);
 });
 
+test("a sync asks for an account's billing country only where the user may read it, and tells a blank from one it can't read", async () => {
+  const read = async (readable: string[] | null, field = "BillingCountry") => {
+    const connector = createSalesforceConnector({
+      getConnection: () => ({ accessToken: "t", instanceUrl: "https://org.my.salesforce.com" }),
+      ...(field !== "BillingCountry" ? { fieldMappings: { accounts: { country: field } } } : {}),
+      fetchImpl: (async (input: string | URL | Request) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/describe")) return readable ? Response.json({ fields: readable.map((name) => ({ name })) }) : new Response(null, { status: 403 });
+        const asked = url.searchParams.get("q")!.includes(field);
+        if (asked && !readable?.includes(field)) return Response.json([{ errorCode: "INVALID_FIELD" }], { status: 400 });
+        return Response.json({ records: ["USA", null].map((country, i) => ({ Id: `00100000000000${i}`, Name: "A", ...(asked ? { [field]: country } : {}) })) });
+      }) as typeof fetch,
+    });
+    return (await connector.readPage("accounts", null)).rows.map((r) => r.country ?? (r.countryBlank ? "blank" : "unread"));
+  };
+  assert.deepEqual(await read(["BillingCountry"]), ["USA", "blank"]);
+  assert.deepEqual(await read(["Name"]), ["unread", "unread"]);
+  assert.deepEqual(await read(null), ["unread", "unread"]);
+  assert.deepEqual(await read(["Country__c"], "Country__c"), ["USA", "blank"]);
+  assert.deepEqual(await read(["BillingCountry"], "Country__c"), ["unread", "unread"]);
+});
+
 test("Salesforce reads back off with jitter, Retry-After seconds and dates", async () => {
   let now = Date.UTC(2026, 0, 1);
   const delays: number[] = [];

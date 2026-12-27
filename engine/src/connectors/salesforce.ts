@@ -38,9 +38,11 @@ export type SalesforceConnection = {
 export type SalesforceSyncObject = "accounts" | "contacts" | "deals";
 /** Records modified in [since, until), by SystemModstamp (epoch ms). */
 export type SalesforceSyncWindow = { since: number; until: number };
+/** An account a sync read. `countryBlank`: its country was read and there is none; neither, and this user can't read it. */
+export type SalesforceSyncAccount = CanonicalAccount & { countryBlank?: true };
 /** One page of a sync's read: `next` is the last Id read, where the next page starts; null after the last page. */
 export type SalesforceSyncPage<O extends SalesforceSyncObject> = {
-  rows: O extends "accounts" ? CanonicalAccount[] : O extends "contacts" ? CanonicalContact[] : CanonicalDeal[];
+  rows: O extends "accounts" ? SalesforceSyncAccount[] : O extends "contacts" ? CanonicalContact[] : CanonicalDeal[];
   next: string | null;
 };
 // Records per page a sync reads. SOQL's largest batch; a page with many fields may arrive in several (query follows).
@@ -52,7 +54,7 @@ export type SalesforceWritableConnector = GtmConnector & Required<Pick<GtmConnec
   readDeal(id: string): Promise<CanonicalDeal | null>;
   countRecords(object: SalesforceSyncObject, window?: SalesforceSyncWindow): Promise<number | undefined>;
   deletedOpportunityIds(ids: readonly string[]): Promise<string[]>;
-  readAccountsByIds(ids: readonly string[]): Promise<CanonicalAccount[]>;
+  readAccountsByIds(ids: readonly string[]): Promise<SalesforceSyncAccount[]>;
   fetchUsers(): Promise<CanonicalUser[]>;
   /** The org's own currency (its corporate one when it has several); undefined when it can't be read. */
   organizationCurrency(): Promise<string | undefined>;
@@ -306,21 +308,30 @@ export function createSalesforceConnector(
   const ownCurrency = () => currencyFrom("SELECT DefaultCurrencyIsoCode FROM Organization", "DefaultCurrencyIsoCode");
   /** An org with several currencies keeps its corporate one in CurrencyType, which an org with one doesn't have. */
   const organizationCurrency = async () => await ownCurrency() ?? currencyFrom("SELECT IsoCode FROM CurrencyType WHERE IsCorporate = true", "IsoCode");
-  let accountType: Promise<boolean> | undefined;
+  const countryField = mappedField(mappings, "accounts", "country", "BillingCountry");
+  let readableAccountFields: Promise<Set<string>> | undefined;
   /**
-   * The fields a sync reads of an account: the mapped ones and its Type, where Salesforce says who is a customer. Type
-   * stays off the field mappings, which write-back follows, and is asked for only where this user may read it: one
-   * field they may not see would fail the whole query.
+   * The fields a read takes of an account: the mapped ones and its Type, where Salesforce says who is a customer. Type
+   * stays off the field mappings, which write-back follows. It and the country, whichever field is mapped to it, are
+   * added only where this user may read them: one field they may not see would fail the whole query.
    */
   async function accountFields(): Promise<string[]> {
-    const fields = selectFields("accounts").split(", ");
-    accountType ??= request(`/services/data/${apiVersion}/sobjects/Account/describe`)
-      .then((d) => Boolean(d?.fields?.some((f: { name: string }) => f.name === "Type")), (e) => {
+    const { country: _added, ...always } = SALESFORCE_DEFAULT_FIELD_MAPPINGS.accounts;
+    const fields = mappedFields(mappings, "accounts", always).map(soqlField);
+    readableAccountFields ??= request(`/services/data/${apiVersion}/sobjects/Account/describe`)
+      .then((d) => new Set<string>(d?.fields?.map((f: { name: string }) => f.name)), (e) => {
         // Refused, the accounts are still worth reading. An outage fails this read as it would any other, to be tried again.
-        if (/\(Salesforce API error 40[034]\b/.test(String(e))) return false;
+        if (/\(Salesforce API error 40[034]\b/.test(String(e))) return new Set<string>();
         throw e;
       });
-    return !fields.includes("Type") && await accountType ? [...fields, "Type"] : fields;
+    const readable = await readableAccountFields;
+    return [...new Set([...fields, ...[countryField, "Type"].filter((f) => readable.has(f))])];
+  }
+
+  /** An account as a sync reads it: a country asked for and not there is blank in Salesforce, not unread. */
+  function syncedAccount(row: any, fields: readonly string[]): SalesforceSyncAccount {
+    const account = mapAccount(row);
+    return fields.includes(countryField) && !account.country ? { ...account, countryBlank: true } : account;
   }
 
   // One Salesforce row as a canonical record: the snapshot and the sync's page reads (readPage) map rows alike.
@@ -356,6 +367,7 @@ export function createSalesforceConnector(
       annualRevenue: numberOrUndefined(
         readMapped(account, "accounts", "annualRevenue", "AnnualRevenue"),
       ),
+      country: stringOrUndefined(readMapped(account, "accounts", "country", "BillingCountry"))?.trim() || undefined,
       ownerId: stringOrUndefined(readMapped(account, "accounts", "ownerId", "OwnerId")),
       raw: account,
     };
@@ -451,7 +463,7 @@ export function createSalesforceConnector(
     const users: CanonicalUser[] = sfUsers.map(mapUser);
 
     const sfAccounts = await query(
-      `SELECT ${selectFields("accounts")} FROM Account${whereClause}`,
+      `SELECT ${(await accountFields()).join(", ")} FROM Account${whereClause}`,
       progressFor("account"),
     );
     const accounts: CanonicalAccount[] = sfAccounts.map(mapAccount);
@@ -524,7 +536,7 @@ export function createSalesforceConnector(
       `SELECT ${fields.join(", ")} FROM ${SYNC_SOBJECT[object]}${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY Id LIMIT ${SALESFORCE_SYNC_PAGE_SIZE}`,
     );
     const map: (row: any) => CanonicalAccount | CanonicalContact | CanonicalDeal =
-      object === "accounts" ? mapAccount : object === "contacts" ? mapContact : (row) => ({ ...mapDeal(row), ...(!currency?.multi ? { currency: currency?.defaultCurrency } : {}) });
+      object === "accounts" ? (row) => syncedAccount(row, fields) : object === "contacts" ? mapContact : (row) => ({ ...mapDeal(row), ...(!currency?.multi ? { currency: currency?.defaultCurrency } : {}) });
     return { rows: records.map((row) => map(row)) as SalesforceSyncPage<O>["rows"], last: records.at(-1)?.Id };
   }
 
@@ -548,15 +560,15 @@ export function createSalesforceConnector(
   }
 
   /** Accounts by Id, whenever modified: the accounts a sync's people and opportunities name that its window missed. */
-  async function readAccountsByIds(ids: readonly string[]): Promise<CanonicalAccount[]> {
+  async function readAccountsByIds(ids: readonly string[]): Promise<SalesforceSyncAccount[]> {
     const valid = [...new Set(ids)].filter((id) => /^[A-Za-z0-9]{15,18}$/.test(id));
     const fields = await accountFields();
     if (!fields.includes("Id")) fields.unshift("Id");
-    const out: CanonicalAccount[] = [];
+    const out: SalesforceSyncAccount[] = [];
     // 200 Ids keep the SOQL well under its length limit.
     for (let i = 0; i < valid.length; i += 200) {
       const list = valid.slice(i, i + 200).map((id) => `'${id}'`).join(", ");
-      out.push(...(await query(`SELECT ${fields.join(", ")} FROM Account WHERE Id IN (${list})`)).map(mapAccount));
+      out.push(...(await query(`SELECT ${fields.join(", ")} FROM Account WHERE Id IN (${list})`)).map((row) => syncedAccount(row, fields)));
     }
     return out;
   }

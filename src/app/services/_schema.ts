@@ -11,7 +11,7 @@ export const fail = (code: string, message: string): never => { throw new Salesf
 export const OBJECTS: Record<string, string> = { Account: 'account', Contact: 'contact', Opportunity: 'deal', Lead: 'lead', Task: 'task', Event: 'meeting', Note: 'note', Product2: 'product', User: 'user' };
 export const objectName = (canon: string) => Object.entries(OBJECTS).find(([, c]) => c === canon)?.[0] ?? `${canon}__c`;
 const aliases: Record<string, Record<string, string>> = {
-  account: { ...SALESFORCE_DEFAULT_FIELD_MAPPINGS.accounts, employees: 'NumberOfEmployees', phone: 'Phone', country: 'BillingCountry', city: 'BillingCity', description: 'Description' },
+  account: { ...SALESFORCE_DEFAULT_FIELD_MAPPINGS.accounts, employees: 'NumberOfEmployees', phone: 'Phone', city: 'BillingCity', description: 'Description' },
   contact: { ...SALESFORCE_DEFAULT_FIELD_MAPPINGS.contacts, fullName: 'Name' },
   deal: { ...SALESFORCE_DEFAULT_FIELD_MAPPINGS.deals, companyId: 'AccountId', primaryRepId: 'OwnerId', currency: 'CurrencyIsoCode', forecastCategory: 'ForecastCategoryName', description: 'Description' },
   lead: { firstName: 'FirstName', lastName: 'LastName', company: 'Company', title: 'Title', email: 'Email', phone: 'Phone', status: 'Status', leadSource: 'LeadSource' },

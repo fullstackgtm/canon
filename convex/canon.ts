@@ -1133,16 +1133,18 @@ async function sayCrmCustomer(ctx: MutationCtx, row: Doc<"crmAccounts">, provide
 }
 
 /**
- * Record a crmAccounts row a sync just wrote. Call it in the same mutation, after the insert or patch. A HubSpot company
- * with no country clears only the one HubSpot gave; the regular Salesforce sync doesn't read a country, so it says nothing.
+ * Record a crmAccounts row a sync just wrote. Call it in the same mutation, after the insert or patch. A CRM company
+ * with no country clears only the one that CRM gave. `countryRead`: whether the sync read the country at all. Where it
+ * couldn't, the CRM says nothing of it, not even the one the row keeps; left out, only HubSpot's blank is one.
  */
-export async function saveCrmAccount(ctx: MutationCtx, row: Doc<"crmAccounts">, extra: PartyValues = {}, opts: { deferMirror?: true } = {}) {
+export async function saveCrmAccount(ctx: MutationCtx, row: Doc<"crmAccounts">, extra: PartyValues = {}, { countryRead, ...opts }: { deferMirror?: true; countryRead?: boolean } = {}) {
   const provider = crmProvider(row.provider);
   if (!provider) return null;
   const out = await saveParty(ctx, {
     orgId: row.orgId, object: "account", seed: null, ...opts,
     identity: crmAccountIdentity(row, provider),
-    source: { kind: provider, crmId: row.crmId, rawData: row.rawData }, values: { ...(provider === "hubspot" ? { country: null } : {}), ...crmAccountValues(row) },
+    source: { kind: provider, crmId: row.crmId, rawData: row.rawData },
+    values: { ...(countryRead ?? provider === "hubspot" ? { country: null } : {}), ...crmAccountValues(countryRead === false ? { ...row, country: undefined } : row) },
     ownBlanks: ["country"],
     // Not always read: a company unchanged in its CRM since the last sync still says its country.
     reread: ["country"],

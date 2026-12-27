@@ -74,7 +74,7 @@ test("Salesforce client-credentials connect, sync, and external edit resync thro
 
   // Edit the account directly inside Salesforce; next sync carries the rename without writing to Salesforce.
   const newName = `SF Renamed ${id}`;
-  await canon.twins.salesforceEdit("Account", targetAcc.Id, { Name: newName, Type: "Customer - Direct" });
+  await canon.twins.salesforceEdit("Account", targetAcc.Id, { Name: newName, Type: "Customer - Direct", BillingCountry: "Portugal" });
   await resync();
 
   const updated = await canon.eventually(
@@ -83,6 +83,7 @@ test("Salesforce client-credentials connect, sync, and external edit resync thro
     90_000,
   );
   assert.equal(updated.id, imported.id, "external Salesforce rename updates the same Canon account");
+  await canon.eventually("its billing country arrives", async () => (await canon.client.action(api.records.get, { id: imported.id })).account.country === "Portugal", 60_000);
 
   // The account's Type says who is a customer, and takes back only what it said: a person's own answer stays.
   const saidOf = async () => {

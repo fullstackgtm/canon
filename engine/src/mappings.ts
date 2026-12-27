@@ -62,6 +62,7 @@ export const SALESFORCE_DEFAULT_FIELD_MAPPINGS: Record<
     industry: "Industry",
     employeeCount: "NumberOfEmployees",
     annualRevenue: "AnnualRevenue",
+    country: "BillingCountry",
     ownerId: "OwnerId",
   },
   contacts: {
