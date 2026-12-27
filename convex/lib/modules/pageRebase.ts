@@ -92,14 +92,16 @@ export function rebase(version: Version, now: readonly PartLine[], module: reado
   return { lines, conflicts: [...conflicts], lost: [...lost] };
 }
 
-/** What a row holds: a version, over the ones a shared row was promoted with before it, first to last. */
+/** What a row holds: a version, over the ones it was put on, first to last, each as it was saved. */
 export type Kept = Version & { earlier?: Version[] };
 export const versionsOf = (row: Kept): Version[] => [...(row.earlier ?? []), { text: row.text, base: row.base }];
+
+const rowOf = (versions: readonly Version[]): Kept => ({ ...versions.at(-1)!, ...(versions.length > 1 ? { earlier: versions.slice(0, -1) } : {}) });
 
 /** `lines`, the module's page unless `module` is given too, with each row moved onto the one beneath it. */
 export const over = (rows: readonly Kept[], lines: PartLine[], module: readonly PartLine[] = lines): PartLine[] => rows.flatMap(versionsOf).reduce((beneath, v) => rebase(v, beneath, module).lines, lines);
 
-/** What a shared row says of itself on the page beneath it. */
+/** What a row says of itself on the page beneath it. */
 export function standing(row: Kept, now: PartLine[], module: readonly PartLine[]): Pick<Rebased, "conflicts" | "lost"> {
   const conflicts = new Set<string>(), lost = new Set<string>();
   versionsOf(row).reduce((beneath, v) => {
@@ -129,7 +131,13 @@ export function changesOnly(version: Version): Version {
  * page becomes what the person's version makes of it, and nothing the row held before is written anew. Each of `now`,
  * `then` and `conflicts` is by the index in `unders`.
  */
-export function promoted(row: Version, existing: Kept | null, unders: readonly PartLine[][], module: readonly PartLine[], drawn: (lines: PartLine[]) => ReadonlySet<string>): { next: Kept; now: PartLine[][]; then: PartLine[][]; conflicts: string[][]; lost: string[] } {
+export function promoted(row: Kept, existing: Kept | null, unders: readonly PartLine[][], module: readonly PartLine[], drawn: (lines: PartLine[]) => ReadonlySet<string>): { next: Kept; now: PartLine[][]; then: PartLine[][]; conflicts: string[][]; lost: string[] } {
+  if (row.earlier) {
+    // Each of the person's versions in turn, on what the ones before it made of the shared row.
+    const [first, ...rest] = versionsOf(row).reduce<ReturnType<typeof promoted>[]>((done, v) => [...done, promoted({ text: v.text, base: v.base }, done.at(-1)?.next ?? existing, unders, module, drawn)], []), last = rest.at(-1)!;
+    const steps = [first, ...rest];
+    return { next: last.next, now: first.now, then: last.then, conflicts: unders.map((_, i) => [...new Set(steps.flatMap((s) => s.conflicts[i]))]), lost: [...new Set(steps.flatMap((s) => s.lost))] };
+  }
   const now = unders.map((u) => over(existing ? [existing] : [], u, module)), wanted = now.map((n) => rebase(row, n, module));
   const [base, text] = [row.base, row.text].map((t) => parseLines(t, Infinity).lines), B = new Map(base.map((l) => [l.id, l])), there = wanted.map((w) => drawn(w.lines));
   // What no member's page has a place for isn't in the preview, so it stays the person's: an edit to a part that is
@@ -142,6 +150,25 @@ export function promoted(row: Version, existing: Kept | null, unders: readonly P
     next: existing ? { ...next, earlier: versionsOf(existing) } : next, now, then: now.map((n) => rebase(next, n, module).lines),
     conflicts: wanted.map((w) => w.conflicts), lost: [...lost],
   };
+}
+
+/** Whether `version` says something of a part `beneath` doesn't have now, its place among others included, or words that can't stand. */
+export function waits(version: Version, beneath: readonly PartLine[], module: readonly PartLine[]): boolean {
+  const here = new Set(beneath.map((l) => l.id));
+  return rebase(version, beneath, module).lost.length > 0 || parseLines(changesOnly(version).base, Infinity).lines.some((l) => !here.has(l.id));
+}
+
+/**
+ * `saved`, the page as an agent leaves it for the person whose row is `own`. What they set that waits for the module
+ * isn't on the page, so the agent never saw it: their version stays as they saved it, with the agent's over it. One with
+ * nothing that waits is replaced, so a row grows only when the module drops something.
+ */
+export function savedOver(saved: Version, own: Kept, beneath: PartLine[], module: readonly PartLine[]): Kept {
+  const versions = versionsOf(own), top = versions.pop()!;
+  if (waits(top, over(versions, beneath, module), module)) versions.push(top);
+  if (!versions.length) return saved;
+  const base = renderLines(over(versions, beneath, module));
+  return saved.text === base ? rowOf(versions) : rowOf([...versions, changesOnly({ text: saved.text, base })]);
 }
 
 const ROLES = ["admin", "manager", "rep", "other"] as const;

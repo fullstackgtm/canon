@@ -245,6 +245,7 @@ export function changesIn(before: readonly PartInfo[], after: readonly PartInfo[
     if (b.shown !== p.shown) out.push({ id: p.id, says: `${p.shown ? "Shows" : "Hides"} ${partName(b)}${where(p)}` });
     if (b.label !== p.label) out.push({ id: p.id, says: `Calls ${partName(b)} “${plainWords(p.label ?? "")}”` });
   }
+  for (const b of before) if (b.shown && !is.has(b.id)) { const parent = is.get(b.parent.slice(0, -1)); out.push({ id: b.id, says: `Removes ${partName(b)}${parent ? ` from ${named(parent)}` : ""}` }); }
   for (const parent of new Set(after.map((p) => p.parent))) {
     const order = (parts: readonly PartInfo[], other: ReadonlyMap<string, PartInfo>) => parts.filter((p) => p.parent === parent && other.has(p.id)).map((p) => p.id).join("\n");
     if (order(before, is) !== order(after, was)) { const of = is.get(parent.slice(0, -1)); out.push({ id: of?.id ?? "page", says: of ? `Reorders ${named(of)}` : "Reorders the page" }); }
@@ -300,6 +301,17 @@ export type PartEdit =
   /** Before another part beside it, or null: last. */
   | { op: "move"; id: string; before: string | null }
   | { op: "addColumn"; table: string; field: string; before?: string | null };
+
+/** `body` as a version leaves it after `edits`, one after another, or why the first that can't be made can't. */
+export function editAll(body: readonly Node[], lines: readonly PartLine[], offered: Offered, edits: readonly PartEdit[]): Settled | { error: string; edit: PartEdit } {
+  let now = settle(body, lines, offered);
+  for (const edit of edits) {
+    const next = editParts(body, linesOf(now), offered, edit);
+    if ("error" in next) return { error: next.error, edit };
+    now = next;
+  }
+  return now;
+}
 
 /** `body` as a version leaves it after one more edit, or why the edit can't be made. */
 export function editParts(body: readonly Node[], lines: readonly PartLine[], offered: Offered, edit: PartEdit): Settled | { error: string } {

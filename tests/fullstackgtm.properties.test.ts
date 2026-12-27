@@ -30,8 +30,9 @@ import { seriesUid } from "../convex/lib/calendar/providers.ts";
 import { UnipileError } from "../convex/lib/linkedin/unipile.ts";
 import { localTime } from "../convex/lib/timeZone.ts";
 import { readPastedCall } from "../convex/lib/calls/pastedCall.ts";
-import { changesOnly, over, promoted, rebase, stored, wholePage } from "../convex/lib/modules/pageRebase.ts";
-import { editParts, keptWords, linesOf, offeredColumns, pageParts, parseLines, renderLines, settle, type PartEdit, type PartLine } from "../modules/kernel/pageVersion.ts";
+import { partsForAgent, readEdits } from "../convex/lib/modules/pageAsk.ts";
+import { changesOnly, over, promoted, rebase, savedOver, stored, waits, wholePage, type Kept } from "../convex/lib/modules/pageRebase.ts";
+import { editAll, editParts, keptWords, linesOf, offeredColumns, pageParts, parseLines, renderLines, settle, type PartEdit, type PartLine } from "../modules/kernel/pageVersion.ts";
 import type { ModuleManifest, Node, Role } from "../modules/kernel/manifest.ts";
 import { readdirSync, readFileSync } from "node:fs";
 import assert from "node:assert/strict";
@@ -1947,18 +1948,61 @@ test("a version promoted to a team makes of each role's page what it made of the
     };
     const everyone = over([on(source)], source), role = over([on(everyone)], everyone, source), gone: PartLine = { id: "prose:gone", shown: true, label: "Gone" };
     const first = on(everyone), team = tc.draw(gs.booleans()) ? { text: `${first.text}\n${renderLines([{ ...gone, label: "Kept" }])}`, base: `${first.base}\n${renderLines([gone])}` } : null;
-    const beneath = team && tc.draw(gs.booleans()) ? over([team], role, source) : tc.draw(gs.booleans()) ? role : everyone, row = on(beneath);
+    const beneath = team && tc.draw(gs.booleans()) ? over([team], role, source) : tc.draw(gs.booleans()) ? role : everyone, mine = on(beneath);
+    const row: Kept = tc.draw(gs.booleans()) ? { ...on(over([mine], beneath, source)), earlier: [mine] } : mine;
     const got = promoted(row, team, [everyone, role], source, (lines) => new Set(settle(whole.parts, lines, offered).parts.map((p) => p.id)));
     [everyone, role].forEach((under, i) => {
       const says = (lines: PartLine[]) => renderLines(lines.filter((l) => !got.lost.includes(l.id)));
-      assert.equal(says(got.then[i]), says(rebase(row, over(team ? [team] : [], under, source), source).lines), "in the same order too");
+      assert.equal(says(got.then[i]), says(over([row], over(team ? [team] : [], under, source), source)), "in the same order too");
       assert.deepEqual(over([got.next], under, source), got.then[i], "the page is drawn from the row as the preview was");
       const back = over([got.next], [...under, gone], [...source, gone]).find((l) => l.id === gone.id);
       assert.equal(back?.label, team ? "Kept" : "Gone", "a part the module brings back is as the team had it");
     });
     // What says nothing is left out of a shared row: whatever the page beneath becomes, that makes no difference.
     const now = anyLines(tc, tc.draw(gs.booleans()) ? role : source);
-    assert.deepEqual(rebase(changesOnly(row), now, source), rebase(row, now, source));
+    assert.deepEqual(rebase(changesOnly(mine), now, source), rebase(mine, now, source));
+  }, settings);
+});
+
+test("what a person saved is there again, order and all, once the module has its part back, whatever their agent saved meanwhile", () => {
+  hegel.test((tc) => {
+    const { m, page } = tc.draw(gs.sampledFrom(modulePages)), whole = wholePage(m, page), source = linesOf(settle(whole.parts, []));
+    const text = linesOf(settle(whole.parts, anyLines(tc, source))), own = { text: renderLines(text), base: renderLines(source) };
+    const drop = tc.draw(gs.sampledFrom(source)).id, now = source.filter((l) => l.id !== drop && !l.id.startsWith(`${drop}/`));
+    if (!now.length || own.text === own.base) return;
+    let row: Kept = own;
+    const flipped = new Set<string>();
+    for (let i = 0; i < 3; i++) {
+      const lines = over([row], now, now), other = tc.draw(gs.sampledFrom(lines)).id, next = { text: renderLines(lines.map((l) => (l.id === other ? { ...l, shown: !l.shown } : l))), base: renderLines(now) };
+      if (!flipped.delete(other)) flipped.add(other);
+      row = savedOver(next, row, now, now);
+      assert.equal(renderLines(over([row], now, now)), next.text, "the page is as the agent left it");
+      assert.ok((row.earlier?.length ?? 0) <= 1, "a row doesn't grow with every save");
+      if (row.text === row.base) return;
+    }
+    // With nothing that waits there is one version, made on the page as it is now.
+    if (!waits(own, now, now)) return assert.equal(row.earlier, undefined);
+    assert.deepEqual(over([row], source, source), text.map((l) => (flipped.has(l.id) ? { ...l, shown: !l.shown } : l)));
+  }, settings);
+});
+
+test("a request in words changes a module's page only as the pencil would, and what an agent is told it may do, it may", () => {
+  hegel.test((tc) => {
+    const { m, page, role } = tc.draw(gs.sampledFrom(modulePages)), body = pageParts(page, role), offered = offeredColumns(m, page, role);
+    const now = settle(body, anyLines(tc, linesOf(settle(body, []))), offered), told = partsForAgent(body, now.parts, offered);
+    if (!told.length) return;
+    const tries = (e: PartEdit) => "error" in editAll(body, linesOf(now), offered, [e]);
+    const p = tc.draw(gs.sampledFrom(told)), beside = told.filter((x) => x.in === p.in && x.shown);
+    assert.equal(tries({ op: "rename", id: p.id, label: "Mine" }), !p.canRename);
+    assert.equal(tries({ op: "move", id: p.id, before: null }), !p.canMove);
+    if (!p.canHide || beside.length > 1) assert.equal(tries({ op: "hide", id: p.id }), !p.canHide);
+    for (const t of told) for (const c of t.canAdd ?? []) assert.equal(tries({ op: "addColumn", table: t.id, field: c.field }), false, `${t.id} can get ${c.field}`);
+    // A model may answer anything: what is taken from it is an edit in the pencil's form, or named as none.
+    const any = gs.sampledFrom<unknown>([p.id, "hide", "", null, 7, {}, "Mine"]), raw = Array.from({ length: 3 }, () => ({ op: tc.draw(gs.sampledFrom<unknown>(["hide", "show", "rename", "move", "addColumn", "delete", null])), id: tc.draw(any), label: tc.draw(any), before: tc.draw(any), table: tc.draw(any), field: tc.draw(any) }));
+    const { edits, problems } = readEdits({ edits: raw, summary: tc.draw(any) });
+    assert.equal(edits.length + problems.length, raw.length);
+    const done = editAll(body, linesOf(now), offered, edits);
+    if (!("error" in done)) assert.deepEqual(new Set(done.parts.filter((x) => !x.added).map((x) => x.id)), new Set(now.parts.filter((x) => !x.added).map((x) => x.id)), "no part of the module's is made or lost");
   }, settings);
 });
 

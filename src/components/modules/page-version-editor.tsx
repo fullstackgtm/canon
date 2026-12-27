@@ -3,10 +3,11 @@
 /** The pencil's controls for a module page's parts, and the code that applies them. Only page-version.tsx loads it. */
 import { useState } from "react";
 import { ArrowDown, ArrowUp, EyeOff } from "lucide-react";
+import { IntegrationGate } from "@/components/integration-gate";
 import type { Node } from "../../../modules/kernel/manifest";
 import { partName, partOf, plainWords as plain, type Offered, type PartEdit, type PartInfo, type PartLine } from "../../../modules/kernel/pageVersion";
 
-export { editParts, linesOf, partName, renderLines, settle } from "../../../modules/kernel/pageVersion";
+export { editAll, editParts, linesOf, partName, renderLines, settle } from "../../../modules/kernel/pageVersion";
 
 const input = "w-full min-w-0 rounded border border-white/20 bg-stone-900 px-2 py-1.5";
 const small = "rounded p-1 text-stone-300 enabled:hover:bg-white/10 disabled:opacity-30";
@@ -45,7 +46,7 @@ function tableAt(nodes: readonly Node[], id: string): Extract<Node, { c: "table"
   return null;
 }
 
-export function PartEditor({ id, parts, offered, source, change, close, error }: { id: string; parts: PartInfo[]; offered: Offered; source: readonly Node[]; change: (e: PartEdit) => void; close: () => void; error?: string }) {
+export function PartEditor({ id, parts, offered, source, change, close, ask, error }: { id: string; parts: PartInfo[]; offered: Offered; source: readonly Node[]; change: (e: PartEdit) => void; close: () => void; ask: (text: string) => void; error?: string }) {
   const part = parts.find((p) => p.id === id);
   if (!part) return null;
   const inside = parts.filter((p) => p.parent === `${id}/`), shownInside = inside.filter((p) => p.shown);
@@ -72,12 +73,27 @@ export function PartEditor({ id, parts, offered, source, change, close, error }:
       </select>
     </label>}
     {braces && <p className="text-stone-500">Canon fills in the words in {"{braces}"}. Leave them as they are, or take them out.</p>}
+    <IntegrationGate feature="chatgpt"><AskFor ask={ask} /></IntegrationGate>
     {error && <p role="alert" className="text-amber-200">{error}</p>}
     <div className="flex flex-wrap items-center gap-1.5 border-t border-white/10 pt-2">
       <Move part={part} beside={beside} change={change} />
       {part.canHide && <button type="button" className={plainButton} onClick={() => { change({ op: "hide", id }); close(); }}><EyeOff className="size-3" /> Hide from the page</button>}
       <button type="button" className={`${plainButton} ml-auto`} onClick={close}>Done</button>
     </div>
+  </div>;
+}
+
+/** The change in words instead: the workflow agent makes it with the same edits, and the person sees it before saving. */
+function AskFor({ ask }: { ask: (text: string) => void }) {
+  const [text, setText] = useState("");
+  const send = () => { if (text.trim()) ask(text.trim()); };
+  return <div className="space-y-1">
+    <label className="block space-y-1"><span className="text-stone-400">Or say what should change</span>
+      <span className="flex gap-1.5">
+        <input className={input} value={text} maxLength={1000} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
+        <button type="button" className={plainButton} disabled={!text.trim()} onClick={send}>Ask</button>
+      </span>
+    </label>
   </div>;
 }
 

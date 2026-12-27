@@ -51,8 +51,8 @@ export function ModuleVersionPromotion({ id, buttonClass, actions }: { id: Id<"m
             {preview.people.filter((p) => !p.page || p.without.length > 0 || p.set.length > 0 || p.instead).map((p, i) => <p key={i} className="text-muted-foreground">
               <span className="font-medium text-foreground">{p.who}</span> ({p.memberCount}): {!p.page ? "the module doesn't show them this page." : <>
                 {p.without.length > 0 && <>not shown these, because the module keeps them from the role: {p.without.join("; ")}. </>}
-                {p.set.length > 0 && <>not changed for them, because {p.setBy} own version of this page comes first: {p.set.join("; ")}. </>}
-                {p.instead && <>this takes the place of the {p.instead}&apos;s version they see now{p.also.length > 0 && <>, which also changes: {p.also.join("; ")}</>}.</>}
+                {p.set.length > 0 && <>not changed for them, because {p.setBy} own version of this page is nearer to them: {p.set.join("; ")}. </>}
+                {p.instead && <>this takes the place of the {p.instead}&apos;s version they see now{p.also.length > 0 && <>. For them that means: {p.also.join("; ")}</>}.</>}
               </>}
             </p>)}
           </>}

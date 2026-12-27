@@ -25,7 +25,9 @@ machinery and `docs/modules.md` the modules.
   a package so its `recipe.md` can be edited, visually or as markdown, with Ask
   Canon.
 - **Module pages.** A person changes a module's page with the same pencil: they
-  rename, hide and move its parts and its tables' columns, for themselves.
+  rename, hide and move its parts and its tables' columns, for themselves, or
+  say what should change and see it before saving. Their agent can do the same
+  over `/mcp`.
   An admin or manager promotes a version to a team, a role or everyone, after a
   preview of what changes and what a role won't see. The page draws the
   nearest: a person's own, then their team's, their role's, everyone's and the

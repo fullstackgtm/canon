@@ -29,6 +29,8 @@ export const teamLayers = (ctx: Pick<QueryCtx, "db">, orgId: Id<"organizations">
 const TEAMS_READ = 100;
 type Team = Doc<"teamGroups">;
 export const onTeam = (t: Team, userId: Id<"users">) => t.managerId === userId || t.memberIds.includes(userId);
+/** A team in a sentence, once "team" where its name says it. */
+export const teamWords = (t: { name: string }) => (/\bteam$/i.test(t.name) ? t.name : `${t.name} team`);
 /** By name: the order in which one team's version of a page wins over another's. */
 export const inTeamOrder = (teams: Team[]) => [...teams].sort((a, b) => a.name.localeCompare(b.name) || a._id.localeCompare(b._id));
 /** The teams a person is in or leads, in that order. */

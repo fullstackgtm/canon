@@ -5,7 +5,7 @@
  */
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { requireUser } from "./lib";
 import { accessFor } from "./permissions";
 import { callerOf, mayDecide } from "./lib/recipeCaller";
@@ -15,11 +15,12 @@ import { sha256 } from "./lib/modules/shares";
 import { baseRole } from "./lib/roles";
 import { requireDecider } from "./recipes";
 import { promoteTarget, promotionAudience, sharedName, sharedWho, type PromoteTarget } from "./lib/promotion";
-import { MODULE_PAGES_EACH, moduleLayersOf, onTeam, ownScope, roleScope, teamKey, teamOfKey, WORKSPACE_SCOPE } from "./lib/sharedPageLayers";
+import { MODULE_PAGES_EACH, moduleLayersOf, onTeam, ownScope, roleScope, teamKey, teamOfKey, teamWords, WORKSPACE_SCOPE } from "./lib/sharedPageLayers";
 import { roleIn } from "./permissions";
 import { originOf, personalModuleLayers, SHARED_MODULE_PAGES, sharedLines, sharedModuleLayers, versionedPage } from "./lib/modules/pageVersions";
-import { over, promoted, rebase, standing, stored, versionsOf, wholePage } from "./lib/modules/pageRebase";
-import { changesIn, linesOf, offeredColumns, pageIdOf, pageParts, parseLines, renderLines, settle } from "../modules/kernel/pageVersion.ts";
+import { over, promoted, savedOver, standing, stored, versionsOf, waits, wholePage, type Kept } from "./lib/modules/pageRebase";
+import { PAGE_EDITS_MAX, partsForAgent } from "./lib/modules/pageAsk";
+import { changesIn, editAll, linesOf, offeredColumns, pageIdOf, pageParts, parseLines, renderLines, settle } from "../modules/kernel/pageVersion.ts";
 import type { ModuleManifest, PageDecl, Role } from "../modules/kernel/manifest.ts";
 
 /** The page `pageId` names, if it is on for this member. */
@@ -55,21 +56,98 @@ export const save = mutation({
     if (!at) throw new ConvexError("This page isn't on for you.");
     const now = await versionedPage(ctx, at.pkg, at.scope, at.page, at.parts, false);
     if (now.version.stamp !== args.stamp) throw new ConvexError("This page changed while you were editing it. Reload it, then make your change again.");
-    const next = stored(now, at.parts, args.text);
-    if ("error" in next) throw new ConvexError(next.error);
-    if (next.text === next.base) {
-      // Everything is as the page beneath has it, so there is no version to keep.
-      if (now.own) await ctx.db.delete(now.own._id);
-      return { kept: false };
+    return keep(ctx, user, at, now, args.page, args.text, false);
+  },
+});
+
+/**
+ * `text` as the member's own version of the page, or none once it says what the page beneath does. `waiting` keeps
+ * their edits that wait for the module too: the pencil says that some no longer apply and saving there lets them go,
+ * which only the person may do.
+ */
+async function keep(ctx: MutationCtx, user: Doc<"users">, at: NonNullable<Awaited<ReturnType<typeof pageOf>>>, now: Awaited<ReturnType<typeof versionedPage>>, page: string, text: string, waiting: boolean) {
+  const saved = stored(now, at.parts, text);
+  if ("error" in saved) throw new ConvexError(saved.error);
+  const next: Kept = waiting && now.own ? savedOver(saved, now.own, now.whole.beneath, linesOf(settle(wholePage(at.scope.manifest, at.page).parts, []))) : saved;
+  if (!next.earlier && next.text === next.base) {
+    // Everything is as the page beneath has it, so there is no version to keep.
+    if (now.own) await ctx.db.delete(now.own._id);
+    return { kept: false };
+  }
+  if (!now.own && (await moduleLayersOf(ctx, user.orgId, ownScope(user._id))).length >= MODULE_PAGES_EACH) throw new ConvexError(`You can keep your own version of at most ${MODULE_PAGES_EACH} module pages. Delete one in Customization first.`);
+  const fields = {
+    orgId: user.orgId, scope: ownScope(user._id), moduleId: at.pkg.moduleId, pageId: page, origin: originOf(at.pkg.source),
+    ...next, revision: (now.own?.revision ?? 0) + 1, updatedAt: Date.now(), active: true,
+  };
+  if (now.own) await ctx.db.replace(now.own._id, fields);
+  else await ctx.db.insert("modulePageLayers", fields);
+  return { kept: true };
+}
+
+// ── Over /mcp, and for the workflow agent ───────────────────────────────────────────────────────────────────────────
+
+/** The page as its member's version leaves it now, part by part, with what each may do. */
+async function readable(ctx: QueryCtx, orgId: Id<"organizations">, module: string, pageId: string) {
+  const at = await pageOf(ctx, orgId, module, pageId);
+  if (!at) return null;
+  const { version } = await versionedPage(ctx, at.pkg, at.scope, at.page, at.parts, true), { offered, lines } = version.edit!, m = at.scope.manifest;
+  return { at, version, offered, lines, says: { module: m.title, page: nameOf(m, at.page, pageId), parts: partsForAgent(at.parts, settle(at.parts, lines, offered).parts, offered) } };
+}
+
+/** A module's pages the caller sees, or one page's parts with their own version of it, for their agent to change. */
+export const read = query({
+  args: { module: v.string(), page: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const caller = await callerOf(ctx);
+    if (!caller) return null;
+    const { user } = caller;
+    if ((await accessFor(ctx, user)).preview !== undefined) return null;
+    if (args.page === undefined) {
+      const pkg = await installedModule(ctx, user.orgId, args.module), scope = pkg && !cuttingOver(pkg) ? await moduleScope(ctx, args.module) : null;
+      return scope && { module: scope.manifest.title, pages: scope.manifest.pages.filter((p) => !p.roles || p.roles.includes(scope.role)).map((p) => ({ page: pageIdOf(p), name: nameOf(scope.manifest, p, pageIdOf(p)) })) };
     }
-    if (!now.own && (await moduleLayersOf(ctx, user.orgId, ownScope(user._id))).length >= MODULE_PAGES_EACH) throw new ConvexError(`You can keep your own version of at most ${MODULE_PAGES_EACH} module pages. Delete one in Customization first.`);
-    const fields = {
-      orgId: user.orgId, scope: ownScope(user._id), moduleId: at.pkg.moduleId, pageId: args.page, origin: originOf(at.pkg.source),
-      text: next.text, base: next.base, revision: (now.own?.revision ?? 0) + 1, updatedAt: Date.now(), active: true,
-    };
-    if (now.own) await ctx.db.replace(now.own._id, fields);
-    else await ctx.db.insert("modulePageLayers", fields);
-    return { kept: true };
+    const got = await readable(ctx, user.orgId, args.module, args.page);
+    if (!got) return null;
+    const { stamp, own, beneath, conflicts, lost } = got.version;
+    return { ...got.says, stamp, own: own && { active: own.active, updatedAt: own.updatedAt }, beneath, conflicts, lost };
+  },
+});
+
+const partEdit = v.union(
+  v.object({ op: v.union(v.literal("show"), v.literal("hide")), id: v.string() }),
+  v.object({ op: v.literal("rename"), id: v.string(), label: v.string() }),
+  v.object({ op: v.literal("move"), id: v.string(), before: v.union(v.string(), v.null()) }),
+  v.object({ op: v.literal("addColumn"), table: v.string(), field: v.string(), before: v.optional(v.union(v.string(), v.null())) }),
+);
+
+/** The caller's own version after `edits`, all of them or none. An agent may, for its member; it never changes a shared one. */
+export const edit = mutation({
+  args: { module: v.string(), page: v.string(), stamp: v.string(), edits: v.array(partEdit) },
+  handler: async (ctx, args) => {
+    const user = await requireUser(ctx), agent = (await callerOf(ctx))?.agent ?? null;
+    if (!args.edits.length || args.edits.length > PAGE_EDITS_MAX) throw new ConvexError(`Send 1 to ${PAGE_EDITS_MAX} edits.`);
+    const at = await pageOf(ctx, user.orgId, args.module, args.page);
+    if (!at) throw new ConvexError("This page isn't on for you.");
+    const now = await versionedPage(ctx, at.pkg, at.scope, at.page, at.parts, true), { lines, offered } = now.version.edit!;
+    if (now.version.stamp !== args.stamp) throw new ConvexError("This page changed since you read it. Read it again, then make your change.");
+    if (now.own && !now.own.active) throw new ConvexError("This person set their own version of the page aside. They can switch back to it with the pencil, then it can be changed.");
+    const next = editAll(at.parts, lines, offered, args.edits);
+    if ("error" in next) throw new ConvexError(`Nothing was changed. ${next.error} (${JSON.stringify(next.edit).slice(0, 300)})`);
+    const done = await keep(ctx, user, at, now, args.page, renderLines(linesOf(next)), agent !== null);
+    if (agent) await ctx.db.insert("operationAuditLog", { orgId: user.orgId, userId: user._id, verb: "do", operation: "module_page.save", status: "applied", details: { module: at.pkg.moduleId, page: args.page, agent }, createdAt: Date.now() });
+    return done;
+  },
+});
+
+/** What the workflow agent works from (convex/pageCustomize.ts): the person's page, with their unsaved changes in place. */
+export const askBase = internalQuery({
+  args: { module: v.string(), page: v.string(), text: v.string() },
+  handler: async (ctx, args) => {
+    const user = await requireUser(ctx), got = await readable(ctx, user.orgId, args.module, args.page), draft = parseLines(args.text);
+    if (!got) return null;
+    if (draft.problems.length) throw new ConvexError("Your unsaved changes to this page can't be read. Reset them, then ask again.");
+    const { at, offered, says } = got;
+    return { userId: user._id, body: at.parts, offered, lines: draft.lines, says: { ...says, parts: partsForAgent(at.parts, settle(at.parts, draft.lines, offered).parts, offered) } };
   },
 });
 
@@ -152,7 +230,6 @@ async function promotable(ctx: QueryCtx | MutationCtx, orgId: Id<"organizations"
   return row?.orgId === orgId && row.scope.startsWith(ownScope("")) ? row : null;
 }
 
-const teamWords = (t: { name: string }) => (/\bteam$/i.test(t.name) ? t.name : `${t.name} team`);
 /** The most times one shared version is added to, and how long it may get, before it must be reset. */
 const PROMOTIONS_EACH = 50, SHARED_MAX_CHARS = 64 * 1024;
 
@@ -195,16 +272,17 @@ async function proposal(ctx: QueryCtx | MutationCtx, row: Row, target: PromoteTa
     // A team's first version comes before one its members had from a team whose name is later, so that one stops for them.
     const instead = target.kind === "team" && before && before !== team ? before : null;
     const is = hidden ? next.now[i] : over(upper, next.then[i], source), was = hidden ? is : over(instead ? [rows.get(teamKey(instead._id))!] : upper, next.now[i], source);
-    const seen = changesIn(drawn(was), drawn(is)), kind = (c: { id: string; says: string }) => `${c.id} ${c.says.split(" ")[0]}`, kinds = new Set(seen.map(kind)), mine = new Set(changesAt[i].map(kind));
+    const seen = changesIn(drawn(was), drawn(is)), kind = (c: { id: string; says: string }) => `${c.id} ${c.says.split(" ")[0]} ${c.says.startsWith("Calls ") ? c.says.slice(c.says.lastIndexOf("“")) : ""}`, kinds = new Set(seen.map(kind)), mine = new Set(changesAt[i].map(kind));
     const sees = new Set(settle(pageParts(at.page, base), is, offeredColumns(at.m, at.page, base)).parts.map((p) => p.id));
-    const kept = (c: { id: string }) => c.id !== "page" && !sees.has(c.id);
+    // A part this version no longer has is gone for them, not kept from their role.
+    const has = new Set(drawn(is).map((p) => p.id)), kept = (c: { id: string }) => c.id !== "page" && has.has(c.id) && !sees.has(c.id);
     return {
       ...one, ids, i, page: true, instead: instead && teamWords(instead), without: seen.filter(kept).map((c) => c.says), also: seen.filter((c) => !mine.has(kind(c))).map((c) => c.says),
       set: changesAt[i].filter((c) => !kinds.has(kind(c))).map((c) => c.says), setBy: [...(roleRow ? ["their role's"] : []), ...(teamRow ? [`the ${teamWords(team!)}'s`] : [])].join(" or "),
     };
   });
   const reached = people.length ? [...new Set(people.map((p) => p.i))] : [0];
-  const changes = [...new Set([...reached.flatMap((i) => changesAt[i].map((c) => c.says)), ...people.flatMap((p) => (p.instead ? [] : p.also))])], clashes = new Set(reached.flatMap((i) => next.conflicts[i])).size, lost = next.lost.length;
+  const changes = [...new Set([...reached.flatMap((i) => changesAt[i].map((c) => c.says)), ...people.flatMap((p) => p.also)])], clashes = new Set(reached.flatMap((i) => next.conflicts[i])).size, lost = next.lost.length;
   const stamp = await sha256(JSON.stringify([row._id, row.revision, scope, who?.id ?? null, [...rows.values()].map((r) => [r._id, r.revision]), at.pkg._id, at.pkg.epoch ?? 1, at.pkg.manifestHash, next.next, changes, clashes, lost, people]));
   return { at, scope, existing, source, next, changes, clashes, lost, people: people.map(({ i: _i, ids: _ids, ...p }) => p), stamp };
 }
@@ -250,8 +328,8 @@ export const promote = mutation({
       status: "applied", details: { ...args.target, module: row.moduleId, page: row.pageId, from }, createdAt: at });
     // Their own version goes once the shared ones give them all it held, what waits for a part to come back included.
     const author = await ctx.db.get(from), roleKey = author && (await roleIn(ctx, author, user.orgId));
-    const beneath = roleKey ? await sharedLines(ctx, { orgId: user.orgId, userId: from, roleKey }, row, to.source) : to.next.then[0], left = rebase(row, beneath, to.source);
-    if (!left.lost.length && renderLines(left.lines) === renderLines(beneath)) await ctx.db.delete(row._id);
+    const beneath = roleKey ? await sharedLines(ctx, { orgId: user.orgId, userId: from, roleKey }, row, to.source) : to.next.then[0], left = over([row], beneath, to.source);
+    if (!versionsOf(row).some((v) => waits(v, beneath, to.source)) && renderLines(left) === renderLines(beneath)) await ctx.db.delete(row._id);
     return null;
   },
 });

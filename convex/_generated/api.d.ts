@@ -532,6 +532,7 @@ import type * as lib_modules_interfaceOwnership from "../lib/modules/interfaceOw
 import type * as lib_modules_jobs from "../lib/modules/jobs.js";
 import type * as lib_modules_navRows from "../lib/modules/navRows.js";
 import type * as lib_modules_packages from "../lib/modules/packages.js";
+import type * as lib_modules_pageAsk from "../lib/modules/pageAsk.js";
 import type * as lib_modules_pageRebase from "../lib/modules/pageRebase.js";
 import type * as lib_modules_pageVersions from "../lib/modules/pageVersions.js";
 import type * as lib_modules_peopleExport from "../lib/modules/peopleExport.js";
@@ -1525,6 +1526,7 @@ declare const fullApi: ApiFromModules<{
   "lib/modules/jobs": typeof lib_modules_jobs;
   "lib/modules/navRows": typeof lib_modules_navRows;
   "lib/modules/packages": typeof lib_modules_packages;
+  "lib/modules/pageAsk": typeof lib_modules_pageAsk;
   "lib/modules/pageRebase": typeof lib_modules_pageRebase;
   "lib/modules/pageVersions": typeof lib_modules_pageVersions;
   "lib/modules/peopleExport": typeof lib_modules_peopleExport;
