@@ -4,26 +4,9 @@
 import { useState } from "react";
 import { ArrowDown, ArrowUp, EyeOff } from "lucide-react";
 import type { Node } from "../../../modules/kernel/manifest";
-import { partOf, type Offered, type PartEdit, type PartInfo, type PartLine } from "../../../modules/kernel/pageVersion";
+import { partName, partOf, plainWords as plain, type Offered, type PartEdit, type PartInfo, type PartLine } from "../../../modules/kernel/pageVersion";
 
-export { editParts, linesOf, renderLines, settle } from "../../../modules/kernel/pageVersion";
-
-const KINDS: Record<string, string> = {
-  header: "heading", prose: "text", banner: "message", empty: "message", actions: "buttons", kpis: "figures", detail: "details", form: "form", tabs: "tabs", tab: "tab", column: "column", figure: "figure",
-  statusSteps: "steps", timeline: "history", jobStatus: "status line", thread: "comments", approvalChain: "approvals", periodNav: "period picker", integrity: "seal", callResult: "result", bulkStatus: "status line",
-  pacing: "pacing", report: "report", chart: "chart", dateRange: "date range", shareLinks: "customer links", formLink: "form link", setMap: "map", recordEditor: "editor", outbox: "sent messages",
-};
-/** A label without the values the page fills in. */
-const plain = (label: string) => label.replace(/\{[^{}]*\}/g, "…").replace(/\s+/g, " ").trim();
-/** What a part is called in the editor: its words, else what it is and what it reads. */
-export function partName(p: Pick<PartInfo, "id" | "kind" | "from" | "label" | "own">): string {
-  const said = plain(p.label ?? p.own ?? "");
-  if (/[\p{L}\p{N}]/u.test(said)) return said;
-  const kind = KINDS[p.kind] ?? p.kind.replace(/([A-Z])/g, " $1").toLowerCase();
-  const from = (p.from ?? p.id.slice(p.id.lastIndexOf("/") + 1).split("~")[0].split(":if:")[0].split(":").slice(1).join(" ")).replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_.,]+/g, " ").toLowerCase().trim();
-  const name = from ? (kind === "message" ? `${kind}: ${from}…` : `${from} ${kind}`) : kind;
-  return name.replace(/^./, (c) => c.toUpperCase());
-}
+export { editParts, linesOf, partName, renderLines, settle } from "../../../modules/kernel/pageVersion";
 
 const input = "w-full min-w-0 rounded border border-white/20 bg-stone-900 px-2 py-1.5";
 const small = "rounded p-1 text-stone-300 enabled:hover:bg-white/10 disabled:opacity-30";
@@ -98,7 +81,7 @@ export function PartEditor({ id, parts, offered, source, change, close, error }:
   </div>;
 }
 
-/** In the tray: what is hidden, each with the way back, and what an upgrade changed that the person had changed too. */
+/** In the tray: what is hidden, each with the way back, and what changed beneath their version that they had changed too. */
 export function HiddenParts({ parts, beneath, conflicts, change, settle }: { parts: PartInfo[]; beneath: readonly PartLine[]; conflicts: readonly string[]; change: (e: PartEdit) => void; settle?: () => void }) {
   const byId = new Map(parts.map((p) => [p.id, p]));
   // A column hidden in a table that shows is listed with the table's own columns.
@@ -106,10 +89,10 @@ export function HiddenParts({ parts, beneath, conflicts, change, settle }: { par
   if (!hidden.length && !settle) return null;
   const theirs = conflicts.flatMap((id) => { const p = byId.get(id), m = beneath.find((l) => l.id === id); return p && m ? [{ p, m }] : []; });
   return <div className="space-y-3 px-4 py-3 text-xs">
-    {settle && <section aria-label="Changed by the module too" className="space-y-1.5">
+    {settle && <section aria-label="Changed on the page too" className="space-y-1.5">
       {theirs.filter(({ p, m }) => m.shown !== p.shown || (m.label !== null && m.label !== p.label)).map(({ p, m }) => <div key={p.id} className="flex items-center gap-2">
-        <span className="min-w-0 flex-1">{partName(p)}{m.label !== null && m.label !== p.label ? <span className="text-stone-400"> · the module says {plain(m.label)}</span> : m.shown !== p.shown ? <span className="text-stone-400"> · the module {m.shown ? "shows" : "hides"} it</span> : null}</span>
-        <button type="button" className={plainButton} onClick={() => { if (m.label !== null && m.label !== p.label) change({ op: "rename", id: p.id, label: m.label }); else change({ op: m.shown ? "show" : "hide", id: p.id }); }}>Use the module&apos;s</button>
+        <span className="min-w-0 flex-1">{partName(p)}{m.label !== null && m.label !== p.label ? <span className="text-stone-400"> · the page now says {plain(m.label)}</span> : m.shown !== p.shown ? <span className="text-stone-400"> · the page now {m.shown ? "shows" : "hides"} it</span> : null}</span>
+        <button type="button" className={plainButton} onClick={() => { if (m.label !== null && m.label !== p.label) change({ op: "rename", id: p.id, label: m.label }); else change({ op: m.shown ? "show" : "hide", id: p.id }); }}>Use that</button>
       </div>)}
       {conflicts.length > theirs.length && <p className="text-stone-400">The order of the parts changed too. Yours is kept.</p>}
       <button type="button" className={plainButton} onClick={settle}>Keep my page as it is</button>

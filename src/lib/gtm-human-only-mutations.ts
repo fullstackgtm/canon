@@ -193,6 +193,8 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.modulePages.save": "a person saves their own version of a module's page in the pencil",
   "api.modulePages.setActive": "a person switches between their own version of a module's page and the module's in the pencil",
   "api.modulePages.reset": "a person deletes their own version of a module's page",
+  "api.modulePages.promote": "an admin or manager promotes a person's version of a module's page to everyone, a role or a team",
+  "api.modulePages.resetShared": "an admin or manager resets a shared version of a module's page",
   "api.workspaceRecipes.resetPersonal": "a person resets their own page in the pencil",
   "api.workspaceRecipes.setPersonalActive": "a person switches between their own version of a page and the workspace's in the pencil",
   "api.workspaceRecipes.saveWorkflow": "a person saves the pages their own workflow request changed, as their personal versions",

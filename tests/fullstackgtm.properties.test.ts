@@ -30,7 +30,7 @@ import { seriesUid } from "../convex/lib/calendar/providers.ts";
 import { UnipileError } from "../convex/lib/linkedin/unipile.ts";
 import { localTime } from "../convex/lib/timeZone.ts";
 import { readPastedCall } from "../convex/lib/calls/pastedCall.ts";
-import { rebase } from "../convex/lib/modules/pageRebase.ts";
+import { changesOnly, over, promoted, rebase, stored, wholePage } from "../convex/lib/modules/pageRebase.ts";
 import { editParts, keptWords, linesOf, offeredColumns, pageParts, parseLines, renderLines, settle, type PartEdit, type PartLine } from "../modules/kernel/pageVersion.ts";
 import type { ModuleManifest, Node, Role } from "../modules/kernel/manifest.ts";
 import { readdirSync, readFileSync } from "node:fs";
@@ -1894,10 +1894,10 @@ test("a person's version of a module's page meets an upgrade the same way each t
   hegel.test((tc) => {
     const { page, role } = tc.draw(gs.sampledFrom(modulePages));
     const base = linesOf(settle(pageParts(page, role), [])), ours = anyLines(tc, base), now = anyLines(tc, base);
-    const version = { text: renderLines(ours), base: renderLines(base) }, got = rebase(version, now), at = new Map(got.lines.map((l) => [l.id, l]));
-    assert.deepEqual(rebase(version, now), got);
+    const version = { text: renderLines(ours), base: renderLines(base) }, got = rebase(version, now, now), at = new Map(got.lines.map((l) => [l.id, l]));
+    assert.deepEqual(rebase(version, now, now), got);
     assert.equal(at.size, got.lines.length, "each part once");
-    const still = rebase(version, base);
+    const still = rebase(version, base, base);
     assert.deepEqual([still.conflicts, still.lost], [[], []]);
     for (const l of ours) assert.deepEqual(still.lines.find((x) => x.id === l.id), l, "nothing changed beneath");
     for (const l of now) {
@@ -1915,6 +1915,46 @@ test("a person's version of a module's page meets an upgrade the same way each t
       const b = base.find((x) => x.id === o.id);
       if (b && !now.some((l) => l.id === o.id)) assert.equal(got.lost.includes(o.id), b.shown !== o.shown || b.label !== o.label);
     }
+  }, settings);
+});
+
+test("what one role sets on a module's page is there whatever role saves next, and undoing it all leaves nothing", () => {
+  hegel.test((tc) => {
+    const { m, page, role } = tc.draw(gs.sampledFrom(modulePages)), then = tc.draw(gs.sampledFrom(modulePages.filter((x) => x.m === m && x.page === page))).role;
+    const as = (r: Role) => { const parts = pageParts(page, r), offered = offeredColumns(m, page, r); return { parts, offered: () => offered }; };
+    const beneath = linesOf(settle(wholePage(m, page).parts, [])), one = as(role), two = as(then);
+    const lines = anyLines(tc, linesOf(settle(one.parts, [])), Object.values(one.offered()).flatMap((o) => Object.keys(o)).slice(0, 5));
+    const row = stored({ whole: { beneath, lines: beneath }, offered: one.offered }, one.parts, renderLines(lines));
+    assert.ok(!("error" in row));
+    const whole = { beneath, lines: rebase(row, beneath, beneath).lines };
+    assert.equal(renderLines(whole.lines), row.text, "a page that didn't change beneath leaves the version as it is");
+    assert.deepEqual(stored({ whole, offered: two.offered }, two.parts, renderLines(linesOf(settle(two.parts, whole.lines, two.offered())))), row, "a save that changes nothing keeps it all");
+    assert.equal((stored({ whole, offered: one.offered }, one.parts, renderLines(linesOf(settle(one.parts, [])))) as typeof row).text, row.base);
+  }, settings);
+});
+
+test("a version promoted to a team makes of each role's page what it made of the person's, and what the team had waits as it did", () => {
+  hegel.test((tc) => {
+    const { m, page } = tc.draw(gs.sampledFrom(modulePages)), whole = wholePage(m, page), source = linesOf(settle(whole.parts, [])), offered = whole.offered(), fields = Object.values(offered).flatMap((o) => Object.keys(o)).slice(0, 5);
+    const on = (beneath: PartLine[]) => {
+      const row = stored({ whole: { beneath, lines: beneath }, offered: () => offered }, whole.parts, renderLines(linesOf(settle(whole.parts, anyLines(tc, beneath, fields), offered))));
+      assert.ok(!("error" in row));
+      return row;
+    };
+    const everyone = over([on(source)], source), role = over([on(everyone)], everyone, source), gone: PartLine = { id: "prose:gone", shown: true, label: "Gone" };
+    const first = on(everyone), team = tc.draw(gs.booleans()) ? { text: `${first.text}\n${renderLines([{ ...gone, label: "Kept" }])}`, base: `${first.base}\n${renderLines([gone])}` } : null;
+    const beneath = team && tc.draw(gs.booleans()) ? over([team], role, source) : tc.draw(gs.booleans()) ? role : everyone, row = on(beneath);
+    const got = promoted(row, team, [everyone, role], source, (lines) => new Set(settle(whole.parts, lines, offered).parts.map((p) => p.id)));
+    [everyone, role].forEach((under, i) => {
+      const says = (lines: PartLine[]) => renderLines(lines.filter((l) => !got.lost.includes(l.id)));
+      assert.equal(says(got.then[i]), says(rebase(row, over(team ? [team] : [], under, source), source).lines), "in the same order too");
+      assert.deepEqual(over([got.next], under, source), got.then[i], "the page is drawn from the row as the preview was");
+      const back = over([got.next], [...under, gone], [...source, gone]).find((l) => l.id === gone.id);
+      assert.equal(back?.label, team ? "Kept" : "Gone", "a part the module brings back is as the team had it");
+    });
+    // What says nothing is left out of a shared row: whatever the page beneath becomes, that makes no difference.
+    const now = anyLines(tc, tc.draw(gs.booleans()) ? role : source);
+    assert.deepEqual(rebase(changesOnly(row), now, source), rebase(row, now, source));
   }, settings);
 });
 

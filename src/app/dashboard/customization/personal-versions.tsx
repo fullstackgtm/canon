@@ -28,23 +28,42 @@ function PermissionPreview({ previews }: { previews: Preview[] }) {
   </div>;
 }
 
+/** `who` as the select holds it: "" for everyone, `role:<key>` or `team:<id>`. */
+export function promoteTargetOf(who: string) {
+  const [kind, whose] = [who.slice(0, 4), who.slice(5)];
+  return kind === "role" ? { kind: "role" as const, roleKey: whose } : kind === "team" ? { kind: "team" as const, teamId: whose as Id<"teamGroups"> } : { kind: "everyone" as const };
+}
+type Choices = Pick<NonNullable<FunctionReturnType<typeof api.workspaceRecipes.previewPromote>>, "roles" | "teams">;
+export const promoteNameOf = (who: string, choices: Choices | null | undefined) =>
+  (who.startsWith("team:") ? choices?.teams.find((t) => `team:${t.teamId}` === who)?.name : choices?.roles.find((r) => `role:${r.roleKey}` === who)?.roleName) ?? "everyone";
+const members = (n: number) => `${n} ${n === 1 ? "member" : "members"}`;
+
+/** Whom a version goes to: everyone, a role or a team, each with how many members it reaches. */
+export function PromoteTo({ who, choices, disabled, onChange }: { who: string; choices: Choices | null | undefined; disabled: boolean; onChange: (who: string) => void }) {
+  return <label className="flex flex-wrap items-center gap-2 font-medium">
+    Promote to
+    <select value={who} disabled={disabled || !choices} className="max-w-full border border-border bg-background px-2 py-1" onChange={(event) => onChange(event.target.value)}>
+      <option value="">Everyone</option>
+      {choices?.roles.map((role) => <option key={role.roleKey} value={`role:${role.roleKey}`}>Role: {role.roleName} ({members(role.memberCount)})</option>)}
+      {choices?.teams.map((team) => <option key={team.teamId} value={`team:${team.teamId}`}>Team: {team.name} ({members(team.memberCount)})</option>)}
+    </select>
+  </label>;
+}
+
 export function VersionPromotion({ id, diff, buttonClass, actions }: { id: Id<"pageLayers">; diff: string; buttonClass: string; actions?: ReactNode }) {
   const promote = useAction(api.workspaceRecipes.promote);
   const [open, setOpen] = useState(false);
-  // "" for everyone, `role:<key>` or `team:<id>`.
   const [who, setWho] = useState("");
   const [draft, setDraft] = useState<{ markdown: string; baseRevision: number | null; layerRevision: number; stamp: string; blocked: boolean } | null>(null);
   const [showDiff, setShowDiff] = useState(false);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const everyone = useQuery(api.workspaceRecipes.previewPromote, open ? { layerId: id, promoteTarget: { kind: "everyone" } } : "skip");
-  const [kind, whose] = [who.slice(0, 4), who.slice(5)];
-  const target = kind === "role" ? { kind: "role" as const, roleKey: whose }
-    : kind === "team" ? { kind: "team" as const, teamId: whose as Id<"teamGroups"> } : { kind: "everyone" as const };
+  const target = promoteTargetOf(who);
   const selected = useQuery(api.workspaceRecipes.previewPromote, open && (who || draft)
     ? { layerId: id, promoteTarget: target, markdown: draft?.markdown } : "skip");
   const preview = who || draft ? selected : everyone;
-  const targetName = (kind === "team" ? everyone?.teams.find((t) => t.teamId === whose)?.name : everyone?.roles.find((role) => role.roleKey === whose)?.roleName) ?? "everyone";
+  const targetName = promoteNameOf(who, everyone);
   const stale = Boolean(draft && preview?.stamp && draft.stamp !== preview.stamp);
 
   function close() {
@@ -81,19 +100,7 @@ export function VersionPromotion({ id, diff, buttonClass, actions }: { id: Id<"p
     </div>
     {showDiff && <pre className="col-span-full max-h-48 overflow-auto whitespace-pre-wrap text-xs">{diff}</pre>}
     {open && <div className="col-span-full space-y-3 border-t border-border pt-3 text-xs">
-      <label className="flex flex-wrap items-center gap-2 font-medium">
-        Promote to
-        <select value={who} disabled={busy || !everyone} className="border border-border bg-background px-2 py-1"
-          onChange={(event) => { setWho(event.target.value); setDraft(null); setMessage(""); }}>
-          <option value="">Everyone</option>
-          {everyone?.roles.map((role) => (
-            <option key={role.roleKey} value={`role:${role.roleKey}`}>Role: {role.roleName} ({role.memberCount} {role.memberCount === 1 ? "member" : "members"})</option>
-          ))}
-          {everyone?.teams.map((team) => (
-            <option key={team.teamId} value={`team:${team.teamId}`}>Team: {team.name} ({team.memberCount} {team.memberCount === 1 ? "member" : "members"})</option>
-          ))}
-        </select>
-      </label>
+      <PromoteTo who={who} choices={everyone} disabled={busy} onChange={(next) => { setWho(next); setDraft(null); setMessage(""); }} />
       <div aria-live="polite">
         {preview === undefined ? <p className="text-muted-foreground">Checking role permissions…</p>
           : preview?.stamp ? <PermissionPreview previews={preview.previews} />

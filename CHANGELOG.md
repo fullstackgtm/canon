@@ -8,6 +8,11 @@ and verify releases.
 ## [Unreleased]
 
 ### Added
+- Change a module's page with the pencil, as you change Canon's own pages:
+  rename, hide and move its parts and its tables' columns, for yourself. An
+  admin or manager can put a person's version on a team, a role or everyone from
+  Customization, and take it off again. Versions carry over when the module
+  updates.
 - On workday mornings Canon emails each person what waits for them on Home, such
   as "2 buyers wait for an answer, 3 people to call", also when they set no
   task. It names nobody, comes less often and then stops when they don't open

@@ -136,6 +136,7 @@ export function labelProblem(own: string, label: string): string | null {
 export function keptWords(own: string | null, said: string | null): string | null {
   if (own === null || said === null) return null;
   const had = new Set(own.match(/\{[^{}]*\}/g) ?? []);
+  if ((said.match(/\{[^{}]*\}/g) ?? []).every((t) => had.has(t))) return said;
   const kept = said.replace(/\{[^{}]*\}/g, (t) => (had.has(t) ? t : "")).replace(/\s+/g, " ").trim();
   return /[\p{L}\p{N}]/u.test(kept) && labelProblem(own, kept) === null ? kept : null;
 }
@@ -211,6 +212,46 @@ const parentKind = (id: string) => (id.slice(id.lastIndexOf("/") + 1).startsWith
 
 export const linesOf = (settled: Pick<Settled, "parts">): PartLine[] => settled.parts.map(({ id, shown, label }) => ({ id, shown, label }));
 
+// ── In words ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const KINDS: Record<string, string> = {
+  header: "heading", prose: "text", banner: "message", empty: "message", actions: "buttons", kpis: "figures", detail: "details", form: "form", tab: "tab", column: "column", figure: "figure",
+  statusSteps: "steps", timeline: "history", jobStatus: "status line", thread: "comments", approvalChain: "approvals", periodNav: "period picker", integrity: "seal", callResult: "result", bulkStatus: "status line",
+  pacing: "pacing", report: "report", chart: "chart", dateRange: "date range", shareLinks: "customer links", formLink: "form link", setMap: "map", recordEditor: "editor", outbox: "sent messages",
+};
+/** A label without the values the page fills in. */
+export const plainWords = (label: string) => label.replace(/\{[^{}]*\}/g, "…").replace(/\s+/g, " ").trim();
+/** What a part is called in the editor: its words, else what it is and what it reads. */
+export function partName(p: Pick<PartInfo, "id" | "kind" | "from" | "label" | "own">): string {
+  const said = plainWords(p.label ?? p.own ?? "");
+  if (/[\p{L}\p{N}]/u.test(said)) return said;
+  // A row of tabs reads nothing a person would know it by: what it is says enough.
+  if (p.kind === "tabs") return "Tabs";
+  const kind = KINDS[p.kind] ?? p.kind.replace(/([A-Z])/g, " $1").toLowerCase();
+  const from = (p.from ?? p.id.slice(p.id.lastIndexOf("/") + 1).split("~")[0].split(":if:")[0].split(":").slice(1).join(" ")).replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_.,]+/g, " ").toLowerCase().trim();
+  const name = from ? (kind === "message" ? `${kind}: ${from}…` : `${from} ${kind}`) : kind;
+  return name.replace(/^./, (c) => c.toUpperCase());
+}
+
+/** What `after` changes on a page that stands as `before`, a sentence each, with the part it is about. */
+export function changesIn(before: readonly PartInfo[], after: readonly PartInfo[]): Array<{ id: string; says: string }> {
+  const was = new Map(before.map((p) => [p.id, p])), is = new Map(after.map((p) => [p.id, p]));
+  const named = (p: PartInfo) => (p.kind === "tabs" ? "the tabs" : partName(p));
+  const where = (p: PartInfo) => { const parent = is.get(p.parent.slice(0, -1)); return parent ? ` in ${named(parent)}` : ""; };
+  const out: Array<{ id: string; says: string }> = [];
+  for (const p of after) {
+    const b = was.get(p.id);
+    if (!b) { if (p.shown) out.push({ id: p.id, says: `Adds ${partName(p)}${where(p)}` }); continue; }
+    if (b.shown !== p.shown) out.push({ id: p.id, says: `${p.shown ? "Shows" : "Hides"} ${partName(b)}${where(p)}` });
+    if (b.label !== p.label) out.push({ id: p.id, says: `Calls ${partName(b)} “${plainWords(p.label ?? "")}”` });
+  }
+  for (const parent of new Set(after.map((p) => p.parent))) {
+    const order = (parts: readonly PartInfo[], other: ReadonlyMap<string, PartInfo>) => parts.filter((p) => p.parent === parent && other.has(p.id)).map((p) => p.id).join("\n");
+    if (order(before, is) !== order(after, was)) { const of = is.get(parent.slice(0, -1)); out.push({ id: of?.id ?? "page", says: of ? `Reorders ${named(of)}` : "Reorders the page" }); }
+  }
+  return out;
+}
+
 // ── What an added column may show ───────────────────────────────────────────────────────────────────────────────────
 
 /** Every table among `nodes`, those in tabs too. One shown in some states only is not shown as a rule. */
@@ -218,15 +259,8 @@ function tablesIn(nodes: readonly Node[]): Extract<Node, { c: "table" }>[] {
   return nodes.filter((n) => !n.when).flatMap((n) => (n.c === "table" ? [n] : n.c === "tabs" ? n.tabs.flatMap((t) => tablesIn(t.body)) : []));
 }
 
-/**
- * What fixes a list's rows whatever the page's address: its view, and the arguments the module wrote out or takes from
- * who is reading. A field shown on pending rows, or on one's own, is not shown on the rest.
- */
-function rowsOf(b: Binding | undefined): string | null {
-  if (b?.view === undefined) return null;
-  const fixed = Object.entries(b.args ?? {}).filter(([, v]) => v === null || typeof v !== "object" || "caller" in v).sort(([a], [c]) => (a < c ? -1 : 1));
-  return JSON.stringify([b.view, fixed]);
-}
+/** A list's rows: its view and every argument it is read with. A field shown on pending rows, or on one's own, is not shown on the rest. */
+const rowsOf = (b: Binding | undefined): string | null => (b?.view === undefined ? null : JSON.stringify([b.view, Object.entries(b.args ?? {}).sort(([a], [c]) => (a < c ? -1 : 1))]));
 
 /**
  * The columns `role` may add to a table on `page`, by the list binding it reads and the field: a column that some

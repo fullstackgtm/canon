@@ -20,8 +20,8 @@ type Ready = View & { page: NonNullable<View["page"]> };
 
 const editorPart = lazyPart(() => import("./page-version-editor"));
 
-const CONFLICT = "The module changed parts of this page that you changed too. Yours are kept.";
-const lostNote = (n: number) => (n === 1 ? "One of your changes no longer applies: the module replaced that part." : `${n} of your changes no longer apply: the module replaced those parts.`);
+const CONFLICT = "This page changed where you had changed it too. Yours are kept.";
+const lostNote = (n: number) => (n === 1 ? "One of your changes no longer applies: that part is gone." : `${n} of your changes no longer apply: those parts are gone.`);
 
 /** The page to draw, and the line that says an upgrade met the person's own changes. */
 export function useModulePageVersion(view: Ready): { body: Node[]; notice: React.ReactNode } {
@@ -53,7 +53,7 @@ export function useModulePageVersion(view: Ready): { body: Node[]; notice: React
     setSaved({ state: "saving" });
     await session.run((client) => client.mutation(api.modulePages.save, { module: view.module.slug, page: version.pageId, text: kernel.renderLines(what), stamp }), (r) => {
       setDraft(null);
-      setSaved({ state: "saved", message: r.kept ? "Saved just for you." : "Saved. This is the module's own page again." });
+      setSaved({ state: "saved", message: r.kept ? "Saved just for you." : "Saved. This is the page without changes of yours." });
     }, fail);
   }
   const clear = (): undefined => { setDraft(null); setSaved(null); };
@@ -67,7 +67,7 @@ export function useModulePageVersion(view: Ready): { body: Node[]; notice: React
     hint: aside ? "Your version is set aside. Switch to it to change it." : customize?.customizing ? "Click a part to rename, move or hide it." : "Click the pencil, then a part of the page to rename, move or hide it.",
     versions: {
       hasPersonal: own !== null, active: !aside && (own || draft) ? "personal" : "workspace", canEditWorkspace: false, switchable: true,
-      beneathLabel: "The module's page",
+      beneathLabel: version.beneath,
       conflictNote: [conflicts.length ? CONFLICT : "", lost ? lostNote(lost) : ""].filter(Boolean).join(" "),
       selectVersion: (v) => {
         if (!own || saved?.state === "saving") return;

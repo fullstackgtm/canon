@@ -674,6 +674,7 @@ import type * as lib_profiler from "../lib/profiler.js";
 import type * as lib_programmaticOnboarding from "../lib/programmaticOnboarding.js";
 import type * as lib_programmaticOnboardingRoutes from "../lib/programmaticOnboardingRoutes.js";
 import type * as lib_promotePreview from "../lib/promotePreview.js";
+import type * as lib_promotion from "../lib/promotion.js";
 import type * as lib_prospectResearch from "../lib/prospectResearch.js";
 import type * as lib_providerCallUsage from "../lib/providerCallUsage.js";
 import type * as lib_providers_emailFind from "../lib/providers/emailFind.js";
@@ -1666,6 +1667,7 @@ declare const fullApi: ApiFromModules<{
   "lib/programmaticOnboarding": typeof lib_programmaticOnboarding;
   "lib/programmaticOnboardingRoutes": typeof lib_programmaticOnboardingRoutes;
   "lib/promotePreview": typeof lib_promotePreview;
+  "lib/promotion": typeof lib_promotion;
   "lib/prospectResearch": typeof lib_prospectResearch;
   "lib/providerCallUsage": typeof lib_providerCallUsage;
   "lib/providers/emailFind": typeof lib_providers_emailFind;
