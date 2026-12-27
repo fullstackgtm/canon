@@ -30,8 +30,8 @@ import { bundleHash } from "../services/recipe-runtime/src/protocol.ts";
 import { customObjectRows, loadOrgObject } from "./lib/objects/orgDefs";
 import { isCustomObjectName } from "../modules/kernel/reportLanguage";
 import { may } from "./lib/access";
-import { accessAs, accessFor, MAX_TEAMS, orgRolesOf, requireRoleKey, roleIn, workspaceMembers } from "./permissions";
-import { BUILT_IN_ROLES } from "./lib/roles";
+import { accessAs, accessFor, roleIn } from "./permissions";
+import { promoteTarget, promotionAudience, sharedName, sharedTarget, sharedWho, type PromoteTarget } from "./lib/promotion";
 import { can } from "./lib/capabilities";
 import { describeObject } from "./lib/objects/describe";
 import { describeApiMethod, describeRuleMethod } from "./lib/objects/methods";
@@ -43,7 +43,7 @@ import { activeManualRules } from "./automations";
 import { promotePreview } from "./lib/promotePreview";
 import { requireUser } from "./lib";
 import { hasWorkspaceVersion, isActiveLayer, layeredPage, objectForTarget, ownLayer, ownLayers, pageBase, rebaseLayer, resolvedMarkdown, rolePageBase, sharedLayers, targetFor, viewerPageLayers, viewerRoleBase, workspacePagesInLayer } from "./lib/pageLayers";
-import { MAX_ROLE_PAGES, MAX_TEAM_PAGES, roleLayer, roleLayers, teamKey, teamLayers, teamOfKey } from "./lib/sharedPageLayers";
+import { MAX_ROLE_PAGES, MAX_TEAM_PAGES, roleLayer, roleLayers, teamLayers, teamOfKey } from "./lib/sharedPageLayers";
 
 const REVISIONS_SHOWN = 20;
 const NOTE_MAX = 300;
@@ -670,19 +670,6 @@ export const personalVersions = query({
   },
 });
 
-const sharedTarget = v.union(v.object({ kind: v.literal("role"), roleKey: v.string() }), v.object({ kind: v.literal("team"), teamId: v.id("teamGroups") }));
-const promoteTarget = v.union(v.object({ kind: v.literal("everyone") }), ...sharedTarget.members);
-type PromoteTarget = import("convex/values").Infer<typeof promoteTarget>;
-
-/** The role or team a version is promoted to, by the key its versions are kept under; it must be this workspace's. */
-async function sharedWho(ctx: QueryCtx, orgId: Id<"organizations">, target: PromoteTarget | undefined): Promise<{ key: string; id: string | null } | null> {
-  if (target?.kind === "role") return { key: target.roleKey, id: (await requireRoleKey(ctx, orgId, target.roleKey))?._id ?? null };
-  if (target?.kind !== "team") return null;
-  const team = await ctx.db.get(target.teamId);
-  if (team?.orgId !== orgId) throw new ConvexError("That team isn't in this workspace.");
-  return { key: teamKey(team._id), id: team._id };
-}
-
 async function promotionCandidate(ctx: QueryCtx, orgId: Id<"organizations">, layer: Doc<"pageLayers">, target?: PromoteTarget) {
   const who = await sharedWho(ctx, orgId, target);
   const existing = who && await roleLayer(ctx, orgId, who.key, layer.target);
@@ -787,22 +774,6 @@ export const storeRolePromotion = internalMutation({
 /** A shared version's role or team, as the audit log names it. */
 const whoOf = (key: string) => { const teamId = teamOfKey(key); return teamId ? { teamId } : { roleKey: key }; };
 
-const ROLE_NAMES = { admin: "Admin", manager: "Manager", rep: "Rep", other: "Other" };
-async function promotionRoles(ctx: QueryCtx, orgId: Id<"organizations">) {
-  const custom = await orgRolesOf(ctx, orgId);
-  return [
-    ...BUILT_IN_ROLES.map((role) => ({ role, name: ROLE_NAMES[role], capabilities: undefined })),
-    ...custom.map(({ key: role, name, capabilities }) => ({ role, name, capabilities })),
-  ];
-}
-
-/** What a member calls the role or team whose version they see. */
-async function sharedName(ctx: QueryCtx, orgId: Id<"organizations">, key: string) {
-  const teamId = teamOfKey(key);
-  if (teamId) return `${(await ctx.db.get(teamId))?.name ?? "Removed"} (team)`;
-  return (await promotionRoles(ctx, orgId)).find(({ role }) => role === key)?.name ?? key;
-}
-
 export const previewPromote = query({
   args: { layerId: v.id("pageLayers"), promoteTarget, markdown: v.optional(v.string()) },
   handler: async (ctx, args) => {
@@ -811,23 +782,9 @@ export const previewPromote = query({
     const { orgId } = caller.user;
     const layer = await ctx.db.get(args.layerId);
     if (!layer || layer.orgId !== orgId) return null;
-    const [roles, everyone, teamRows] = await Promise.all([promotionRoles(ctx, orgId), workspaceMembers(ctx, orgId),
-      ctx.db.query("teamGroups").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(MAX_TEAMS)]);
-    const membersOf = (t: Doc<"teamGroups">) => everyone.filter(({ id }) => t.managerId === id || t.memberIds.includes(id));
-    const teams = teamRows.sort((a, b) => a.name.localeCompare(b.name)).map((t) => ({ teamId: t._id, name: t.name, memberCount: membersOf(t).length }));
     const to = args.promoteTarget;
-    const team = to.kind === "team" ? teamRows.find((t) => t._id === to.teamId) : undefined;
-    if (to.kind === "team" && !team) return { roles: [], teams, previews: [], stamp: null };
-    const members = team ? membersOf(team) : everyone;
-    const groups = roles.map((member) => {
-      const assigned = members.filter(({ role }) => role === member.role);
-      return { member, userId: assigned[0]?.id ?? caller.user._id,
-        role: { roleKey: member.role, roleName: member.name, memberCount: assigned.length } };
-    });
-    const choices = { roles: groups.map(({ role }) => role), teams };
-    const selected = to.kind === "role" ? to.roleKey : null;
-    const targets = groups.filter(({ role }) => selected === null ? role.memberCount > 0 : role.roleKey === selected);
-    if (selected !== null && !targets.length) return { ...choices, previews: [], stamp: null };
+    const { roles, teams, targets, team } = await promotionAudience(ctx, orgId, to), choices = { roles, teams };
+    if (!targets) return { ...choices, previews: [], stamp: null };
     const { current, draft, stamp } = await promotionCandidate(ctx, orgId, layer, to);
     const markdown = args.markdown ?? draft.markdown;
     if ((draft.conflict && args.markdown === undefined) || markdown.length > RECIPE_MAX_BYTES) return { ...choices, previews: [], stamp };
@@ -843,7 +800,8 @@ export const previewPromote = query({
       ? await ctx.db.query("researchAgents").withIndex("by_orgId_and_slug", (q) => q.eq("orgId", orgId)).take(50) : [];
     const aiSlugs = new Set(agents.map((agent) => agent.slug));
     const fieldLabels = new Map(def?.fields.map((field) => [field.apiName, field.label]));
-    const previews = await Promise.all(targets.map(async ({ member, userId, role }) => {
+    const previews = await Promise.all(targets.map(async ({ member, userId: held, role }) => {
+      const userId = held ?? caller.user._id;
       // A team's members see its version over their role's.
       const under = team ? await roleLayer(ctx, orgId, member.role, layer.target) : null;
       const shown = under ? parseRecipe(resolvedMarkdown({ baseMarkdown: current.markdown, markdown }, resolvedMarkdown(under, current.markdown).markdown).markdown) : parsed;

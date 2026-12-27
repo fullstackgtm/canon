@@ -23,6 +23,7 @@ import { GithubConnections } from "./recipe-github";
 import { CanonModules, InstallModuleSheet, InstalledModules } from "./recipe-modules";
 import { InstallSheet, UpgradeSheet, permissionLines } from "./recipe-packages";
 import { VersionPromotion } from "./personal-versions";
+import { ModuleVersionPromotion } from "./module-page-versions";
 import { ChangeSets } from "./change-sets";
 import { RecipeSettingsSheet } from "./recipe-settings";
 
@@ -41,7 +42,7 @@ const btn = "inline-flex items-center gap-1 border border-border px-2 py-1 text-
 const primary = cn(btn, "border-primary bg-primary text-primary-foreground hover:bg-primary/90");
 const tag = "inline-flex items-center border border-border px-1.5 py-0.5 text-xs font-medium text-muted-foreground";
 const list = "divide-y divide-border border border-border bg-card";
-const catalogLine = "grid gap-x-3 gap-y-1.5 px-4 py-3 sm:grid-cols-[11rem_minmax(0,1fr)_minmax(0,auto)] sm:items-center";
+const catalogLine = "grid grid-cols-1 gap-x-3 gap-y-1.5 px-4 py-3 sm:grid-cols-[11rem_minmax(0,1fr)_minmax(0,auto)] sm:items-center";
 
 /** The editor's route. Every workspace recipe is @workspace/<name>, so the route carries only the name. */
 const editHref = (id: string) => `/dashboard/customization/${encodeURIComponent(id.split("/").pop()!)}/edit`;
@@ -72,6 +73,7 @@ export default function CustomizationPage() {
   const modules = useQuery(api.modules.installed);
   const personalVersions = useQuery(api.workspaceRecipes.personalVersions, view ? { all: view.canEdit } : "skip");
   const ownModulePages = useQuery(api.modulePages.mine) ?? [];
+  const modulePageVersions = useQuery(api.modulePages.forDeciders, view?.canEdit ? {} : "skip") ?? { teammates: [], shared: [], more: false };
   const router = useRouter();
   const session = useViewerSession();
   const current = useCurrentVisit(session, usePathname(), useSearchParams().toString());
@@ -182,18 +184,18 @@ export default function CustomizationPage() {
                   {ownModulePages.map((p) => (
                     <li key={p.id} className={catalogLine}>
                       <div>
-                        {p.href ? <Link href={p.href} className="break-words text-sm font-medium hover:underline">{p.module}: {p.page}</Link> : <span className="break-words text-sm font-medium">{p.module}: {p.page}</span>}
-                        {!p.active && !p.idle && <span className={cn(tag, "ml-2 align-middle")} title="Set aside: you see the module's page until you switch back">Inactive</span>}
+                        <ModulePageName {...p} />
+                        {!p.active && !p.idle && <span className={cn(tag, "ml-2 align-middle")} title="Set aside until you switch back">Inactive</span>}
                       </div>
-                      <div className="text-xs text-muted-foreground">{p.idle ?? (p.conflicts ? "The module changed parts you changed too. Yours are kept." : p.lost ? "Some of your changes no longer apply." : <>Your version of the module&apos;s page · updated <Timestamp at={p.updatedAt} /></>)}</div>
-                      <div className="flex flex-wrap gap-1.5 sm:justify-end">
+                      <div className="text-xs text-muted-foreground">{p.idle ?? (p.conflicts ? "The page changed where you had changed it too. Yours are kept." : p.lost ? "Some of your changes no longer apply." : <>Your version of the module&apos;s page · updated <Timestamp at={p.updatedAt} /></>)}</div>
+                      <OwnActions id={p.id} canPromote={view.canEdit && !p.idle}>
                         {!p.active && !p.idle && <button type="button" className={btn} disabled={busy} onClick={() => void run((client) => client.mutation(api.modulePages.setActive, { id: p.id, active: true }), "Using your version again")}>Use my version</button>}
                         {p.href && <PageLinks href={p.href} />}
                         <button type="button" className={btn} onClick={() => setConfirm({
-                          title: `Delete your version of ${p.page}?`, description: "This discards your changes to the page. You see the module's page again.",
+                          title: `Delete your version of ${p.page}?`, description: "This discards your changes to the page.",
                           label: "Delete", done: "Your version deleted", change: (client) => client.mutation(api.modulePages.reset, { id: p.id }),
                         })}>Delete</button>
-                      </div>
+                      </OwnActions>
                     </li>
                   ))}
                 </ul>
@@ -202,10 +204,10 @@ export default function CustomizationPage() {
 
             <ChangeSets list={list} Layer={Layer} />
 
-            {view.canEdit && teammates.length > 0 && (
-              <Layer tone="border-l-chart-3/50" title="Teammates' changes" who="Each person, until promoted" count={teammates.reduce((n, person) => n + person.pages.length, 0)}
-                note="Promote a version for everyone or for one role.">
-                <ul className={list}>
+            {view.canEdit && teammates.length + modulePageVersions.teammates.length > 0 && (
+              <Layer tone="border-l-chart-3/50" title="Teammates' changes" who="Each person, until promoted" count={teammates.reduce((n, person) => n + person.pages.length, modulePageVersions.teammates.length)}
+                note="Promote a version for everyone, a role or a team.">
+                {teammates.length > 0 && <ul className={list}>
                   {teammates.map((person) => (
                     <li key={person.userId}>
                       <p className="px-4 pt-3 text-xs text-muted-foreground">
@@ -222,11 +224,21 @@ export default function CustomizationPage() {
                       </ul>
                     </li>
                   ))}
-                </ul>
+                </ul>}
+                {modulePageVersions.teammates.length > 0 && <ul className={cn(list, teammates.length > 0 && "mt-2")}>
+                  {modulePageVersions.teammates.map((p) => (
+                    <li key={p.id} className={catalogLine}>
+                      <ModulePageName {...p} />
+                      <div className="text-xs text-muted-foreground">{p.idle ?? <><span className="font-medium text-foreground">{p.name}</span> · updated <Timestamp at={p.updatedAt} /></>}</div>
+                      {!p.idle && <ModuleVersionPromotion id={p.id} buttonClass={btn} />}
+                    </li>
+                  ))}
+                </ul>}
+                {modulePageVersions.more && <p className="mt-2 text-xs text-muted-foreground">Only the first 100 versions of modules&apos; pages are listed.</p>}
               </Layer>
             )}
 
-            {view.canEdit && <RoleVersions onConfirm={setConfirm} />}
+            {view.canEdit && <RoleVersions modulePages={modulePageVersions.shared} onConfirm={setConfirm} />}
 
             <Layer tone="border-l-chart-5" title="Modules" who="Everyone" count={modules?.modules.length}
               action={view.canEdit && <button type="button" className={btn} onClick={() => setTab("browse")}>Add a module</button>}>
@@ -350,18 +362,42 @@ export default function CustomizationPage() {
   );
 }
 
-function RoleVersions({ onConfirm }: { onConfirm: (value: Confirmation) => void }) {
+type ModulePages = FunctionReturnType<typeof api.modulePages.forDeciders>;
+/** A module page a version is of, as a link while it opens. */
+function ModulePageName({ module, page, href }: { module: string; page: string; href: string | null }) {
+  const name = `${module}: ${page}`;
+  return href ? <Link href={href} className="break-words text-sm font-medium hover:underline">{name}</Link> : <span className="break-words text-sm font-medium">{name}</span>;
+}
+
+/** What a person may do with their own version of a module's page; whoever decides may also promote it. */
+function OwnActions({ id, canPromote, children }: { id: ModulePages["shared"][number]["id"]; canPromote: boolean; children: ReactNode }) {
+  return canPromote ? <ModuleVersionPromotion id={id} buttonClass={btn} actions={children} /> : <div className="flex flex-wrap gap-1.5 sm:justify-end">{children}</div>;
+}
+
+function RoleVersions({ modulePages, onConfirm }: { modulePages: ModulePages["shared"]; onConfirm: (value: Confirmation) => void }) {
   const { results, status, loadMore } = usePaginatedQuery(api.workspaceRecipes.roleVersions, {}, { initialNumItems: 10 });
-  if (!results.length) return null;
-  return <Layer tone="border-l-chart-2" title="Role and team pages" who="Members of each">
-    <ul className={list}>
+  if (!results.length && !modulePages.length) return null;
+  return <Layer tone="border-l-chart-2" title="Shared pages" who="Members of each">
+    {modulePages.length > 0 && <ul className={cn(list, results.length > 0 && "mb-2")}>
+      {modulePages.map((p) => (
+        <li key={p.id} className={catalogLine}>
+          <ModulePageName {...p} />
+          <div className="text-xs text-muted-foreground"><span className="font-medium text-foreground">{p.who}</span> · {p.idle ?? (p.conflicts ? "The module changed where this version did too. This version's are kept." : p.lost ? "Some of its changes no longer apply." : <>updated <Timestamp at={p.updatedAt} /></>)}</div>
+          <button type="button" className={cn(btn, "justify-self-start sm:justify-self-end")} onClick={() => onConfirm({
+            title: `Reset ${p.page} for ${p.who}?`, description: "They go back to the page beneath this one. Personal changes stay.", label: "Reset page", done: "Page reset",
+            change: (client) => client.mutation(api.modulePages.resetShared, { id: p.id, revision: p.revision }),
+          })}>Reset page</button>
+        </li>
+      ))}
+    </ul>}
+    {results.length > 0 && <ul className={list}>
       {results.map((version) => (
         <li key={version._id} className={catalogLine}>
           <span className="break-words text-sm font-medium">{version.object}</span>
           <div className="text-xs text-muted-foreground">
             <span className="font-medium text-foreground">{version.roleName}</span> · {version.note} · <Timestamp at={version.updatedAt} />
           </div>
-          <button type="button" className={btn} onClick={() => onConfirm({
+          <button type="button" className={cn(btn, "justify-self-start sm:justify-self-end")} onClick={() => onConfirm({
             title: `Reset the ${version.object} page for ${version.roleName}?`,
             description: "Its members go back to the page beneath it: their role's if this is a team's, else the workspace's. Personal changes stay.",
             label: "Reset page", done: "Page reset",
@@ -369,7 +405,7 @@ function RoleVersions({ onConfirm }: { onConfirm: (value: Confirmation) => void 
           })}>Reset page</button>
         </li>
       ))}
-    </ul>
+    </ul>}
     {status === "CanLoadMore" && <button type="button" className={cn(btn, "mt-2")} onClick={() => loadMore(10)}>Show more pages</button>}
   </Layer>;
 }

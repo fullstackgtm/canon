@@ -20,7 +20,7 @@ import { loadOrgObject } from "./lib/objects/orgDefs";
 import { mayWithholdWords } from "./lib/meetingWords";
 import { ID } from "./lib/canon/identity";
 import { STANDARD_OBJECTS } from "./lib/objects/registry";
-import { roleLayers, teamKey } from "./lib/sharedPageLayers";
+import { moduleLayersOf, roleLayers, roleScope, teamKey } from "./lib/sharedPageLayers";
 
 /** Teams one workspace reads for visibility; Settings refuses a team past it. */
 export const MAX_TEAMS = 100;
@@ -529,6 +529,7 @@ export const removeWorkspaceRole = mutation({
     const rules = await ctx.db.query("rolePermissions").withIndex("by_orgId_and_role", (q) => q.eq("orgId", user.orgId).eq("role", args.key)).unique();
     if (rules) await ctx.db.delete(rules._id);
     for (const layer of await roleLayers(ctx, user.orgId, args.key)) await ctx.db.delete(layer._id);
+    for (const layer of await moduleLayersOf(ctx, user.orgId, roleScope(args.key))) await ctx.db.delete(layer._id);
     await ctx.db.delete(row._id);
   },
 });
@@ -610,6 +611,7 @@ export const removeTeam = mutation({
     const team = await ctx.db.get(args.teamId);
     if (!team || team.orgId !== user.orgId) throw new ConvexError("Team not found");
     for (const layer of await roleLayers(ctx, user.orgId, teamKey(team._id))) await ctx.db.delete(layer._id);
+    for (const layer of await moduleLayersOf(ctx, user.orgId, teamKey(team._id))) await ctx.db.delete(layer._id);
     await ctx.db.delete(team._id);
     return null;
   },

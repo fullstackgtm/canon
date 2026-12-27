@@ -25,3 +25,26 @@ export const roleLayer = (ctx: Pick<QueryCtx, "db">, orgId: Id<"organizations">,
 
 export const teamLayers = (ctx: Pick<QueryCtx, "db">, orgId: Id<"organizations">) => ctx.db.query("rolePageLayers")
   .withIndex("by_orgId_and_roleKey_and_target_point_and_target_key", (q) => q.eq("orgId", orgId).gte("roleKey", TEAM).lt("roleKey", "team;")).take(MAX_TEAM_PAGES);
+
+const TEAMS_READ = 100;
+type Team = Doc<"teamGroups">;
+export const onTeam = (t: Team, userId: Id<"users">) => t.managerId === userId || t.memberIds.includes(userId);
+/** By name: the order in which one team's version of a page wins over another's. */
+export const inTeamOrder = (teams: Team[]) => [...teams].sort((a, b) => a.name.localeCompare(b.name) || a._id.localeCompare(b._id));
+/** The teams a person is in or leads, in that order. */
+export async function viewerTeams(ctx: Pick<QueryCtx, "db">, user: Pick<Doc<"users">, "_id" | "orgId">) {
+  const teams = await ctx.db.query("teamGroups").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(TEAMS_READ);
+  return inTeamOrder(teams.filter((t) => onTeam(t, user._id)));
+}
+
+/**
+ * A version of a module's page (`modulePageLayers`) says whose it is in `scope`: everyone's, a role's, a team's or one
+ * person's. The order of these texts puts every shared one but the workspace's below `user:`.
+ */
+export const WORKSPACE_SCOPE = "workspace";
+export const roleScope = (roleKey: string) => `role:${roleKey}`;
+export const ownScope = (userId: string) => `user:${userId}`;
+/** The most module pages one person, role, team or the workspace keeps a version of. */
+export const MODULE_PAGES_EACH = 40;
+export const moduleLayersOf = (ctx: Pick<QueryCtx, "db">, orgId: Id<"organizations">, scope: string) => ctx.db.query("modulePageLayers")
+  .withIndex("by_orgId_and_scope_and_moduleId_and_pageId", (q) => q.eq("orgId", orgId).eq("scope", scope)).take(MODULE_PAGES_EACH);

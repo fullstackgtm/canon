@@ -242,6 +242,8 @@ export type ModuleScope = {
   /** Whom an admin's "view as" preview reads as, by name: reads (views, pages, read-only calls) are theirs; no write runs. Null otherwise. */
   readonly preview: string | null;
   readonly role: Role;
+  /** The role by its own key: a workspace's own role is `role` only by its base. */
+  readonly roleKey: string;
   readonly agent: string | null;
   readonly system: boolean;
   admission(decl: { roles: readonly string[]; capability?: Capability; system?: true; agent: string; label: string; reason?: string }, write?: boolean): string | null;
@@ -3589,7 +3591,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
     finally { source = ordinary; }
   });
   const scope: ModuleScope = {
-    orgId, moduleId, slug: moduleSlug(moduleId), manifest, epoch, revision, userId: system ? null : access.userId, preview: access.preview?.asName ?? null, role, agent, system, migrating, admission, importDocs: captured(importDocs), copyCutover: captured(copyCutover),
+    orgId, moduleId, slug: moduleSlug(moduleId), manifest, epoch, revision, userId: system ? null : access.userId, preview: access.preview?.asName ?? null, role, roleKey: access.role, agent, system, migrating, admission, importDocs: captured(importDocs), copyCutover: captured(copyCutover),
     calls,
     sequenceVariables,
     shareDocs, shareEvent, view, op: memberCaptured(op), transition: memberCaptured(transition), events, visited, blocked, sendPreview, opBlocked, peek, doc, page, authorizeCanonCall, canonInput, finishCanonCall: captured(finishCanonCall), snapshot, completionSnapshot, complete: captured(complete), provide, peopleQuery, systemSetValues, stage: captured(stage), apply: memberCaptured(apply), proposeCall, dropGeneration: captured(dropGeneration), bulkStep: captured(bulkStep), bulks, retryBulk, failingRows, timedDue, timedAt, pick, suggest, refLabels,

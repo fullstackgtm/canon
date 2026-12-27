@@ -44,7 +44,7 @@ export function PageVersionsShelf({ versions, conflict }: { versions?: PageVersi
   const status = !v ? null
     : v.active === "personal" && v.hasPersonal ? "Viewing your version"
     : v.roleLabel ? `Viewing ${v.roleLabel} version`
-    : v.beneathLabel ? "Viewing the module's page"
+    : v.beneathLabel ? `Viewing ${v.beneathLabel[0].toLowerCase()}${v.beneathLabel.slice(1)}`
     : "Viewing workspace";
   const hint = !v?.hasPersonal ? null
     : !v.switchable ? "This page is only yours."

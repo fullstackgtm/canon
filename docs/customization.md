@@ -26,8 +26,10 @@ machinery and `docs/modules.md` the modules.
   Canon.
 - **Module pages.** A person changes a module's page with the same pencil: they
   rename, hide and move its parts and its tables' columns, for themselves.
-  It never changes what the page reads or who
-  may do what.
+  An admin or manager promotes a version to a team, a role or everyone, after a
+  preview of what changes and what a role won't see. The page draws the
+  nearest: a person's own, then their team's, their role's, everyone's and the
+  module's. A version never changes what the page reads or who may do what.
 
 Workspace data shapes Canon too: custom objects and fields, pipelines, ICPs and
 audiences, role permissions, saved views on record lists, targets, automations,
@@ -50,7 +52,9 @@ Two tabs, one per job. Browse opens first.
      Your versions of modules' pages are here too, with why one isn't in use
      (its module is off, or the page is gone).
   2. **Teammates' changes** (admins and managers only): each person's pencil
-     versions, to promote to the workspace.
+     versions, of modules' pages too, to promote to everyone, a role or a team.
+     **Shared pages** lists those of roles and teams, and every shared version
+     of a module's page, each with Reset page.
   3. **Modules** (everyone): on or off, version, Canon or GitHub, a newer
      build, and the pages each adds.
   4. **Workspace changes** (everyone): each Canon page a package changed, the

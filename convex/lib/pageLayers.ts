@@ -10,7 +10,7 @@ import { apply } from "../../recipes/md/edit.ts";
 import { isCustomObjectName } from "../../modules/kernel/reportLanguage.ts";
 import { add, nearest } from "../../modules/kernel/layers.ts";
 import { conflictsIn, merge3, resolveConflict } from "../../recipes/merge.ts";
-import { roleLayer, roleLayers, teamKey, type SharedLayer } from "./sharedPageLayers";
+import { roleLayer, roleLayers, teamKey, viewerTeams, type SharedLayer } from "./sharedPageLayers";
 
 export type PageTarget = { point: string; key: string };
 export const objectForTarget = (target: PageTarget) => target.point === "workspace.pages" ? target.key : target.point.split(".")[0];
@@ -27,13 +27,7 @@ export const ownLayers = (ctx: Pick<QueryCtx, "db">, user: Doc<"users">) => ctx.
 export const ownLayer = (ctx: Pick<QueryCtx, "db">, user: Doc<"users">, target: PageTarget) => ctx.db.query("pageLayers")
   .withIndex("by_orgId_and_userId_and_target_point_and_target_key", (q) => q.eq("orgId", user.orgId).eq("userId", user._id).eq("target.point", target.point).eq("target.key", target.key)).unique();
 
-const TEAMS_READ = 100;
 type Viewer = Pick<Doc<"users">, "_id" | "orgId" | "role">;
-/** The teams a person is in or leads, by name: the order in which one team's version of a page wins over another's. */
-async function viewerTeams(ctx: Pick<QueryCtx, "db">, user: Viewer) {
-  const teams = await ctx.db.query("teamGroups").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(TEAMS_READ);
-  return teams.filter((t) => t.managerId === user._id || t.memberIds.includes(user._id)).sort((a, b) => a.name.localeCompare(b.name) || a._id.localeCompare(b._id));
-}
 
 /** The versions of one page a person shares, farthest first: their role's, then the first of their teams' that has one. */
 export async function sharedLayers(ctx: Pick<QueryCtx, "db">, user: Viewer, target: PageTarget): Promise<SharedLayer[]> {
