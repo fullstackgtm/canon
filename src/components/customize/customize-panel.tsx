@@ -1,5 +1,6 @@
 "use client";
 
+import { IntegrationGate } from "@/components/integration-gate";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, CornerDownLeft, Loader2, RotateCcw, Save, Undo2, X } from "lucide-react";
 import { DEFAULT_IMAGE_REQUEST } from "../../../recipes/imageReferences";
@@ -22,7 +23,8 @@ export function CustomizeTrayBody() {
   return (
     <>
       {adapter && <PageVersionsShelf versions={adapter.versions} conflict={adapter.conflict} />}
-      {customizing && <WorkflowTray />}
+      {customizing && adapter?.parts}
+      {customizing && (adapter?.object === null ? <IntegrationGate feature="chatgpt"><WorkflowTray /></IntegrationGate> : <WorkflowTray />)}
       {jobs.length > 0 && <div className="max-h-[50vh] overflow-y-auto px-2 py-2 text-xs"><JobList jobs={jobs} /></div>}
       {adapter && (adapter.kept > 0 || adapter.saved) && <div className="border-t border-white/10 px-3 py-2 text-xs"><SaveBar adapter={adapter} /></div>}
     </>
@@ -138,7 +140,7 @@ export function CustomizeOverlay() {
 
   const info = pinned ? adapter?.describe(pinned) ?? null : null;
   const editor = pinned ? adapter?.sectionEditor?.(pinned, close) : null;
-  const suggestions = usePromptSuggestions(ctx.suggestionCache, adapter && info && !editor ? { target: adapter.object, sectionId: info.sectionId } : null);
+  const suggestions = usePromptSuggestions(ctx.suggestionCache, adapter?.object && info && !editor ? { target: adapter.object, sectionId: info.sectionId } : null);
   const hoverInfo = !pinned && hover ? adapter?.describe(hover) ?? null : null;
   const bubbleHeight = editor ? 420 : attachments.images.length || attachments.pending || attachments.error ? 340 : 275;
   const bubbleTop = rect ? (rect.bottom + bubbleHeight < window.innerHeight ? rect.bottom + 10 : Math.max(12, rect.top - bubbleHeight)) : 0;

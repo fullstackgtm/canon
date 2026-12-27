@@ -30,6 +30,10 @@ import { seriesUid } from "../convex/lib/calendar/providers.ts";
 import { UnipileError } from "../convex/lib/linkedin/unipile.ts";
 import { localTime } from "../convex/lib/timeZone.ts";
 import { readPastedCall } from "../convex/lib/calls/pastedCall.ts";
+import { rebase } from "../convex/lib/modules/pageRebase.ts";
+import { editParts, keptWords, linesOf, offeredColumns, pageParts, parseLines, renderLines, settle, type PartEdit, type PartLine } from "../modules/kernel/pageVersion.ts";
+import type { ModuleManifest, Node, Role } from "../modules/kernel/manifest.ts";
+import { readdirSync, readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as hegel from "@hegeldev/hegel";
@@ -1818,5 +1822,121 @@ test("a buyer found on the web is offered only with a sentence from a page read 
     assert.ok(at === "https://kestrel.test/team" && flat(text).includes(flat(said)), said);
     assert.ok(flat(said).includes(flat(name)) && flat(said).includes(flat(title)) && !/former/.test(said) && name.includes(" "), said);
     assert.equal(person.email, undefined);
+  }, settings);
+});
+
+// Every page of the modules Canon ships, as each base role sees it.
+const modulePages = readdirSync("modules/examples", { withFileTypes: true }).filter((d) => d.isDirectory()).flatMap((d) => {
+  const m = JSON.parse(readFileSync(`modules/examples/${d.name}/module.json`, "utf8")) as ModuleManifest;
+  return (["admin", "manager", "rep"] as Role[]).flatMap((role) => (m.pages ?? []).filter((page) => !page.roles || page.roles.includes(role)).map((page) => ({ m, page, role })));
+});
+const bare = (x: unknown): unknown => JSON.parse(JSON.stringify(x, (k, v) => (["part", "opens", "shut"].includes(k) ? undefined : v)));
+const tokens = (x: unknown) => new Set(String(x).match(/\{[^{}]*\}/g));
+
+/** Any text a person or a program could save: the page's lines moved, hidden, renamed, dropped, and ones it never had. */
+const anyLines = (tc: hegel.TestCase, from: readonly PartLine[], fields: readonly string[] = []): PartLine[] => {
+  const lines = from.map((l) => ({ ...l }));
+  for (let i = tc.draw(gs.integers({ minValue: 0, maxValue: 8 })); i > 0 && lines.length; i--) {
+    const at = tc.draw(gs.integers({ minValue: 0, maxValue: lines.length - 1 })), l = lines[at];
+    const what = tc.draw(gs.sampledFrom(["move", "hide", "name", "drop", "add"] as const));
+    if (what === "move") lines.splice(tc.draw(gs.integers({ minValue: 0, maxValue: lines.length - 1 })), 0, ...lines.splice(at, 1));
+    if (what === "hide") l.shown = !l.shown;
+    if (what === "name") l.label = tc.draw(gs.sampledFrom(["Mine", "Ours", "{$row.secret}", `${l.label ?? ""} now`, "", "Two\nlines"]));
+    if (what === "drop") lines.splice(at, 1);
+    if (what === "add" && !lines.some((x) => x.id === `${l.id}/+x`)) lines.splice(at, 0, { id: tc.draw(gs.sampledFrom([`${l.id}/+x`, ...fields.map((f) => `${l.id}/+${f}`)])), shown: true, label: null });
+  }
+  return lines.filter((l, i) => lines.findIndex((x) => x.id === l.id) === i);
+};
+
+test("a version of a module's page never reads more than the page does, and shows every part it doesn't hide", () => {
+  assert.ok(modulePages.length > 50);
+  hegel.test((tc) => {
+    const { m, page, role } = tc.draw(gs.sampledFrom(modulePages)), parts = pageParts(page, role), offered = offeredColumns(m, page, role);
+    const own = settle(parts, []);
+    assert.deepEqual(bare(own.body), bare(parts), "a version that sets nothing is the module's page");
+    assert.deepEqual(bare(settle(parts, linesOf(own), offered).body), bare(parts));
+    const text = renderLines(anyLines(tc, linesOf(own), Object.values(offered).flatMap((o) => Object.keys(o)).slice(0, 5)));
+    const { body, parts: info } = settle(parts, parseLines(text).lines, offered);
+    assert.equal(new Set(info.map((p) => p.id)).size, info.length);
+    const theirs = new Map<string, Record<string, unknown>>(), drawn = new Map<string, Record<string, unknown>>();
+    const collect = (into: typeof theirs, x: unknown): void => {
+      if (Array.isArray(x)) return x.forEach((v) => collect(into, v));
+      if (!x || typeof x !== "object") return;
+      const o = x as Record<string, unknown>;
+      if (typeof o.part === "string") { assert.ok(!into.has(o.part), `${o.part} is drawn once`); into.set(o.part, o); }
+      Object.values(o).forEach((v) => collect(into, v));
+    };
+    collect(theirs, parts); collect(drawn, body);
+    // The pages this role sees, for the fields a list already shows it.
+    const seen = m.pages.filter((p) => !p.roles || p.roles.includes(role));
+    for (const [id, part] of drawn) {
+      const was = theirs.get(id), inner = new Set(["title", "label", "part", "opens", "shut", "tabs", "columns", "items", "body"]);
+      if (was) {
+        for (const k of ["title", "label"]) for (const token of tokens(part[k])) assert.ok(tokens(was[k]).has(token), `${id} reads ${token}`);
+        for (const k of Object.keys(part)) if (!inner.has(k) || (k === "items" && part.c === "actions") || (k === "columns" && part.c === "detail")) assert.deepEqual(bare(part[k]), bare(was[k]), `${id}.${k} is the module's`);
+        continue;
+      }
+      const field = id.slice(id.lastIndexOf("/+") + 2), table = theirs.get(id.slice(0, id.lastIndexOf("/+")))!;
+      const view = page.bind![table.from as string].view;
+      assert.ok(view !== undefined && m.views[view].kind === "list" && part.value === undefined === false);
+      assert.deepEqual([...tokens(part.value)].length, 1);
+      const shows = (nodes: readonly Node[], binds: Record<string, { view?: string }>): boolean => nodes.some((n) => (!n.roles || n.roles.includes(role)) && (n.c === "tabs" ? n.tabs.some((t) => (!t.roles || t.roles.includes(role)) && shows(t.body, binds))
+        : JSON.stringify(n).includes(`$row.${field}`) && Object.entries(binds).some(([b, x]) => x.view === view && JSON.stringify(n).includes(`"${b}"`))));
+      assert.ok(seen.some((p) => shows(p.body, p.bind ?? {})), `${field} of ${view} is on a page ${role} sees`);
+    }
+    for (const [id, part] of theirs) if (part.c === "integrity") assert.ok(drawn.has(id), "the seal check stays, with the tab it is in");
+    const hidden = info.filter((p) => !p.shown).map((p) => `${p.id}/`);
+    for (const p of info) if (p.shown && !hidden.some((h) => p.id.startsWith(h))) assert.ok(drawn.has(p.id), `${p.id} shows`);
+  }, settings);
+});
+
+test("a person's version of a module's page meets an upgrade the same way each time, and what they set holds", () => {
+  hegel.test((tc) => {
+    const { page, role } = tc.draw(gs.sampledFrom(modulePages));
+    const base = linesOf(settle(pageParts(page, role), [])), ours = anyLines(tc, base), now = anyLines(tc, base);
+    const version = { text: renderLines(ours), base: renderLines(base) }, got = rebase(version, now), at = new Map(got.lines.map((l) => [l.id, l]));
+    assert.deepEqual(rebase(version, now), got);
+    assert.equal(at.size, got.lines.length, "each part once");
+    const still = rebase(version, base);
+    assert.deepEqual([still.conflicts, still.lost], [[], []]);
+    for (const l of ours) assert.deepEqual(still.lines.find((x) => x.id === l.id), l, "nothing changed beneath");
+    for (const l of now) {
+      const b = base.find((x) => x.id === l.id), o = ours.find((x) => x.id === l.id), end = at.get(l.id);
+      assert.ok(end, "every part of the page beneath is there");
+      if (!b || !o) continue;
+      for (const k of ["shown", "label"] as const) {
+        const both: boolean = o[k] !== b[k] && l[k] !== b[k], mine: string | boolean | null = both && k === "label" ? keptWords(l.label, o.label) : o[k];
+        if (both && mine === null) { assert.ok(end[k] === l[k] && got.lost.includes(l.id), "words that can't stay are said to be gone"); continue; }
+        assert.equal(end[k], o[k] === b[k] ? l[k] : mine);
+        if (both && mine !== l[k]) assert.ok(got.conflicts.includes(l.id), "a clash is flagged");
+      }
+    }
+    for (const o of ours) {
+      const b = base.find((x) => x.id === o.id);
+      if (b && !now.some((l) => l.id === o.id)) assert.equal(got.lost.includes(o.id), b.shown !== o.shown || b.label !== o.label);
+    }
+  }, settings);
+});
+
+test("an edit on a module's page does what it says, or says why not", () => {
+  hegel.test((tc) => {
+    const { m, page, role } = tc.draw(gs.sampledFrom(modulePages)), parts = pageParts(page, role), offered = offeredColumns(m, page, role);
+    let lines: PartLine[] = [];
+    for (let i = 0; i < 4; i++) {
+      const { parts: info } = settle(parts, lines, offered);
+      if (!info.length) return;
+      const part = tc.draw(gs.sampledFrom(info)), beside = info.filter((p) => p.parent === part.parent);
+      const edit = tc.draw(gs.sampledFrom<PartEdit>([{ op: "hide", id: part.id }, { op: "show", id: part.id }, { op: "rename", id: part.id, label: "Mine" }, { op: "move", id: part.id, before: beside[0].id }, { op: "move", id: part.id, before: null }]));
+      const next = editParts(parts, lines, offered, edit);
+      if ("error" in next) continue;
+      const after = next.parts.find((p) => p.id === part.id)!, group = next.parts.filter((p) => p.parent === part.parent).map((p) => p.id);
+      if (edit.op === "hide" || edit.op === "show") assert.equal(after.shown, edit.op === "show");
+      if (edit.op === "rename") assert.equal(after.label, "Mine");
+      if (edit.op === "move" && edit.before === null) assert.equal(group.at(-1), part.id);
+      if (edit.op === "move" && edit.before && edit.before !== part.id && beside[0].canMove) assert.equal(group[0], part.id);
+      assert.deepEqual(new Set(next.parts.map((p) => p.id)), new Set(info.map((p) => p.id)));
+      lines = linesOf(next);
+      assert.deepEqual(parseLines(renderLines(lines)), { lines, problems: [] }, "a version reads back as it was written");
+    }
   }, settings);
 });

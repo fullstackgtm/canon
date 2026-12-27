@@ -58,6 +58,7 @@ export const ARCHIVE_TABLES = {
   recipeRevisions: data("by_orgId_and_recipeId_and_revision"),
   recipeMarkdownRevisions: withCode("by_orgId_and_recipeId_and_revision"),
   pageLayers: data("by_orgId_and_target_point_and_target_key"),
+  modulePageLayers: data("by_orgId_and_scope_and_moduleId_and_pageId"),
   rolePageLayers: data("by_orgId_and_roleKey_and_target_point_and_target_key"),
   workspaceProposals: data("by_orgId_and_status"),
   recipePackages: withCode("by_orgId_and_recipeId"),

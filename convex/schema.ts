@@ -245,6 +245,15 @@ export default defineSchema({
   }).index("by_orgId_and_userId_and_target_point_and_target_key", ["orgId", "userId", "target.point", "target.key"])
     .index("by_orgId_and_target_point_and_target_key", ["orgId", "target.point", "target.key"]),
 
+  // A version of a module's page (docs/module-page-versions.md): its parts, never a record's value. `scope` is whose
+  // it is, `user:<users id>`; `pageId` is the page's id in its module and `origin` the package it was made on.
+  modulePageLayers: defineTable({
+    orgId: v.id("organizations"), scope: v.string(), moduleId: v.string(), pageId: v.string(), origin: v.string(),
+    text: v.string(), base: v.string(), revision: v.number(), updatedAt: v.number(),
+    // false: set aside, as a pageLayers row is.
+    active: v.boolean(),
+  }).index("by_orgId_and_scope_and_moduleId_and_pageId", ["orgId", "scope", "moduleId", "pageId"]),
+
   // A page version some members share: `roleKey` is a role's key, or `team:<teamGroups id>` (lib/pageLayers.ts).
   rolePageLayers: defineTable({
     orgId: v.id("organizations"), roleKey: v.string(),

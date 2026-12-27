@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { moduleViewer } from "./support/moduleViewer.ts";
+import * as pageVersion from "../modules/kernel/pageVersion.ts";
 import * as moduleOperations from "../src/lib/module-operations.ts";
 import { useCurrentVisit } from "../src/lib/use-current-visit.ts";
 import { moduleViewerState } from "../src/lib/module-viewer-state.ts";
@@ -31,6 +32,10 @@ function load<T>(file: string, stubs: Record<string, unknown>, expose = ""): T {
     if (id === "@/components/shell/viewer-session") return viewer;
     if (id === "@/components/shell/viewer-snapshot") return { useViewerSnapshot: () => ({ me: { _id: "ada", orgId: "org" }, mine: { preview: null } }) };
     if (id === "@/lib/use-current-visit") return { useCurrentVisit };
+    // The module's own page: nobody here has a version of it.
+    if (id === "@/components/customize/customize-mode") return { useCustomizeEngaged: () => false };
+    if (id === "./page-version") return { useModulePageVersion: (view: { page: { body: unknown } }) => ({ body: view.page.body, notice: null }) };
+    if (id === "../../../modules/kernel/pageVersion") return pageVersion;
     if (id === "@/lib/module-viewer-state") return { moduleViewerState };
     if (id === "@/lib/module-operations") return moduleOperations;
     if (Object.hasOwn(SAFE_STUBS, id)) return SAFE_STUBS[id];

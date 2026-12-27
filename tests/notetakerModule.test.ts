@@ -34,7 +34,7 @@ function harness() {
     users: members,
     modulePackages: [{
       _id: "pkg", orgId: "org", moduleId: manifest.id, slug: "notetaker", status: "installed", epoch: 1,
-      source: { kind: "canon", name: "notetaker", sha: "a".repeat(64) }, version: manifest.version,
+      source: { kind: "canon", id: "notetaker", ref: manifest.version, sha: "a".repeat(64) }, version: manifest.version,
       manifest: source, manifestHash: "a".repeat(64), bundleHash: "b".repeat(64), bundleStorageId: "bundle",
       installedBy: "admin", installedAt: 1,
     }],

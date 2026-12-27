@@ -23,7 +23,11 @@ machinery and `docs/modules.md` the modules.
   admin or manager edits a package's settings on the Customization page; every
   save is a revision, and agents propose changes the same way. Customize copies
   a package so its `recipe.md` can be edited, visually or as markdown, with Ask
-  Canon. A module's own pages can't be changed yet: no point exists for them.
+  Canon.
+- **Module pages.** A person changes a module's page with the same pencil: they
+  rename, hide and move its parts and its tables' columns, for themselves.
+  It never changes what the page reads or who
+  may do what.
 
 Workspace data shapes Canon too: custom objects and fields, pipelines, ICPs and
 audiences, role permissions, saved views on record lists, targets, automations,
@@ -43,6 +47,8 @@ Two tabs, one per job. Browse opens first.
   touches:
   1. **Your changes** (only you): your pencil versions of pages and your own
      pages, each with Open, Edit and Reset or Delete, and Promote for an admin.
+     Your versions of modules' pages are here too, with why one isn't in use
+     (its module is off, or the page is gone).
   2. **Teammates' changes** (admins and managers only): each person's pencil
      versions, to promote to the workspace.
   3. **Modules** (everyone): on or off, version, Canon or GitHub, a newer

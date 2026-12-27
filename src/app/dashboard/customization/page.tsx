@@ -71,6 +71,7 @@ export default function CustomizationPage() {
   const view = useQuery(api.recipes.forOrg, { includePencilAttribution: true });
   const modules = useQuery(api.modules.installed);
   const personalVersions = useQuery(api.workspaceRecipes.personalVersions, view ? { all: view.canEdit } : "skip");
+  const ownModulePages = useQuery(api.modulePages.mine) ?? [];
   const router = useRouter();
   const session = useViewerSession();
   const current = useCurrentVisit(session, usePathname(), useSearchParams().toString());
@@ -146,8 +147,8 @@ export default function CustomizationPage() {
             Canon builds every page from these layers, from Canon&apos;s defaults at the bottom up to your own changes. A higher layer wins on the pages it touches.
           </p>
           <div className="space-y-4">
-            <Layer tone="border-l-chart-3" title="Your changes" who="Only you" count={personal.own.length}
-              note={personal.own.length ? undefined : "Changes you make with the pencil on any page appear here, for you alone until an admin promotes them."}>
+            <Layer tone="border-l-chart-3" title="Your changes" who="Only you" count={personal.own.length + ownModulePages.length}
+              note={personal.own.length + ownModulePages.length ? undefined : "Changes you make with the pencil on any page appear here, for you alone until an admin promotes them."}>
               {personal.own.length > 0 && (
                 <ul className={list}>
                   {personal.own.map((p) => {
@@ -174,6 +175,27 @@ export default function CustomizationPage() {
                       </li>
                     );
                   })}
+                </ul>
+              )}
+              {ownModulePages.length > 0 && (
+                <ul className={cn(list, personal.own.length > 0 && "mt-2")}>
+                  {ownModulePages.map((p) => (
+                    <li key={p.id} className={catalogLine}>
+                      <div>
+                        {p.href ? <Link href={p.href} className="break-words text-sm font-medium hover:underline">{p.module}: {p.page}</Link> : <span className="break-words text-sm font-medium">{p.module}: {p.page}</span>}
+                        {!p.active && !p.idle && <span className={cn(tag, "ml-2 align-middle")} title="Set aside: you see the module's page until you switch back">Inactive</span>}
+                      </div>
+                      <div className="text-xs text-muted-foreground">{p.idle ?? (p.conflicts ? "The module changed parts you changed too. Yours are kept." : p.lost ? "Some of your changes no longer apply." : <>Your version of the module&apos;s page · updated <Timestamp at={p.updatedAt} /></>)}</div>
+                      <div className="flex flex-wrap gap-1.5 sm:justify-end">
+                        {!p.active && !p.idle && <button type="button" className={btn} disabled={busy} onClick={() => void run((client) => client.mutation(api.modulePages.setActive, { id: p.id, active: true }), "Using your version again")}>Use my version</button>}
+                        {p.href && <PageLinks href={p.href} />}
+                        <button type="button" className={btn} onClick={() => setConfirm({
+                          title: `Delete your version of ${p.page}?`, description: "This discards your changes to the page. You see the module's page again.",
+                          label: "Delete", done: "Your version deleted", change: (client) => client.mutation(api.modulePages.reset, { id: p.id }),
+                        })}>Delete</button>
+                      </div>
+                    </li>
+                  ))}
                 </ul>
               )}
             </Layer>

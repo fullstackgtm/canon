@@ -29,7 +29,14 @@ import { cn } from "@/lib/utils";
 export type CustomizeTarget = { sectionId: string; title: string; purpose?: string; when?: string; reads: string[]; does: string[]; writes: string[] };
 export type CustomizeJob = { id: string; request: string; where: string; status: "queued" | "working" | "done" | "failed"; summary?: string; by?: string; ms?: number; route?: string; diff?: string; kind?: "layout" | "behavior" };
 export type CustomizeAdapter = {
-  object: string;
+  /** The page's object or slug in recipes; null for a page a module draws. */
+  object: string | null;
+  /** Changing the page needs no model, so the pencil shows without ChatGPT too. */
+  direct?: boolean;
+  /** What to do, in the tray's heading. */
+  hint?: string;
+  /** What the tray lists besides the changes asked for: a page's hidden parts. */
+  parts?: ReactNode;
   scope?: PageVersion;
   conflict?: boolean;
   /** This page's versions: the person's own and the workspace's, switched without losing either (page-versions.tsx). */
@@ -183,6 +190,7 @@ function CustomizeTrayEnabled() {
             {!panel && !failed && <p role="status" className="mt-0.5 text-xs text-stone-400">Loading the editor…</p>}
             {panel && <p className="mt-0.5 text-xs text-stone-400">
               {!adapter ? "Describe your workflow to create personal pages."
+                : adapter.hint ? adapter.hint
                 : adapter.sectionEditor ? "Click the toolbar or chart to edit it."
                 : customizing ? "Point at an outlined part and start typing. Each change lands on the page as it's done."
                 : "Click the pencil, point at an outlined part of the page, and type how it should work. The page redraws so you can judge it."}
@@ -197,5 +205,6 @@ function CustomizeTrayEnabled() {
 }
 
 export function CustomizeTray() {
+  if (useCustomizeMode()?.adapter?.direct) return <CustomizeTrayEnabled />;
   return <IntegrationGate feature="chatgpt"><CustomizeTrayEnabled /></IntegrationGate>;
 }

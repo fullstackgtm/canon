@@ -529,6 +529,8 @@ import type * as lib_modules_interfaceOwnership from "../lib/modules/interfaceOw
 import type * as lib_modules_jobs from "../lib/modules/jobs.js";
 import type * as lib_modules_navRows from "../lib/modules/navRows.js";
 import type * as lib_modules_packages from "../lib/modules/packages.js";
+import type * as lib_modules_pageRebase from "../lib/modules/pageRebase.js";
+import type * as lib_modules_pageVersions from "../lib/modules/pageVersions.js";
 import type * as lib_modules_peopleExport from "../lib/modules/peopleExport.js";
 import type * as lib_modules_projection from "../lib/modules/projection.js";
 import type * as lib_modules_proposals from "../lib/modules/proposals.js";
@@ -872,6 +874,7 @@ import type * as moduleJobs from "../moduleJobs.js";
 import type * as moduleMe from "../moduleMe.js";
 import type * as moduleMeActions from "../moduleMeActions.js";
 import type * as moduleObjects from "../moduleObjects.js";
+import type * as modulePages from "../modulePages.js";
 import type * as moduleRecords from "../moduleRecords.js";
 import type * as moduleSnapshots from "../moduleSnapshots.js";
 import type * as moduleSocialActions from "../moduleSocialActions.js";
@@ -1514,6 +1517,8 @@ declare const fullApi: ApiFromModules<{
   "lib/modules/jobs": typeof lib_modules_jobs;
   "lib/modules/navRows": typeof lib_modules_navRows;
   "lib/modules/packages": typeof lib_modules_packages;
+  "lib/modules/pageRebase": typeof lib_modules_pageRebase;
+  "lib/modules/pageVersions": typeof lib_modules_pageVersions;
   "lib/modules/peopleExport": typeof lib_modules_peopleExport;
   "lib/modules/projection": typeof lib_modules_projection;
   "lib/modules/proposals": typeof lib_modules_proposals;
@@ -1857,6 +1862,7 @@ declare const fullApi: ApiFromModules<{
   moduleMe: typeof moduleMe;
   moduleMeActions: typeof moduleMeActions;
   moduleObjects: typeof moduleObjects;
+  modulePages: typeof modulePages;
   moduleRecords: typeof moduleRecords;
   moduleSnapshots: typeof moduleSnapshots;
   moduleSocialActions: typeof moduleSocialActions;
