@@ -6,6 +6,7 @@
  * stored score. Pure and free of Node imports: the UI calls it too.
  */
 import type { IcpGate, IcpWeights } from "./recordContract";
+import { countryWeight, sameCountry } from "../../modules/kernel/dimensions.ts";
 import { industryWeight, sameIndustry } from "../../modules/kernel/industries.ts";
 
 export type FitDimension = "base" | "industry" | "country" | "employees";
@@ -50,9 +51,8 @@ export function explainFit(account: Firmographics, weights: IcpWeights, fit: num
     value: string | undefined,
   ) => {
     if (!table || Object.keys(table).length === 0) return;
-    const wanted = (value ?? "").toLowerCase();
-    // An industry matches in any source's spelling (industries.ts); a country by name.
-    const points = key === "industry" ? industryWeight(table, value) : Object.entries(table).find(([k]) => k.toLowerCase() === wanted)?.[1];
+    // Either matches in any source's spelling (industries.ts, dimensions.ts).
+    const points = key === "industry" ? industryWeight(table, value) : countryWeight(table, value);
     if (points !== undefined) add({ dimension: key, text: `${label}: ${value} is in your ICP`, points, matched: true });
     else add({ dimension: key, text: value ? `${label}: ${value} is outside your ICP` : `${label} is not known`, points: 0, matched: false });
   };
@@ -109,8 +109,6 @@ export function explainGates(
   nameOf: (icpId: string) => string,
 ): FitExplanation | null {
   if (!gates.length) return null;
-  const weightOf = (set: Record<string, number>, value: string | undefined) =>
-    Object.entries(set).find(([k]) => value !== undefined && k.toLowerCase() === value.toLowerCase())?.[1];
   const inside = gates.filter((g) => account.icpIds?.includes(g.id));
   if (!inside.length) {
     if (fit > 0.006) return null;
@@ -120,7 +118,7 @@ export function explainGates(
       if (Object.keys(g.industries).length && industryWeight(g.industries, account.industry) === undefined) {
         return out("industry", account.industry ? `industry ${account.industry} is outside it` : "industry is not known");
       }
-      if (Object.keys(g.countries).length && weightOf(g.countries, account.country) === undefined) {
+      if (Object.keys(g.countries).length && countryWeight(g.countries, account.country) === undefined) {
         return out("country", account.country ? `country ${account.country} is outside it` : "country is not known");
       }
       const employees = account.employees;
@@ -128,7 +126,7 @@ export function explainGates(
         return out("employees", employees === undefined ? "employees is not known" : `${employees} employees is outside its sizes`);
       }
       if (g.excludeIndustries.some((x) => sameIndustry(x, account.industry))) return out("industry", `it excludes ${account.industry}`);
-      if (g.excludeCountries.some((x) => x.toLowerCase() === (account.country ?? "").toLowerCase())) return out("country", `it excludes ${account.country}`);
+      if (g.excludeCountries.some((x) => sameCountry(x, account.country))) return out("country", `it excludes ${account.country}`);
       if (g.buyer && !g.custom.length) return out("base", "no one there matches its buyer");
       return out("base", g.buyer ? "no one there matches its buyer, or an AI field it requires isn't answered" : "an AI field it requires isn't answered, or answers otherwise");
     });
@@ -140,7 +138,7 @@ export function explainGates(
     const terms: FitReason[] = [{ dimension: "base", text: `In ${nameOf(g.id)}`, points: g.base * scale, matched: true }];
     const industry = industryWeight(g.industries, account.industry);
     if (industry !== undefined) terms.push({ dimension: "industry", text: `Industry: ${account.industry}`, points: industry * scale, matched: true });
-    const country = weightOf(g.countries, account.country);
+    const country = countryWeight(g.countries, account.country);
     if (country !== undefined) terms.push({ dimension: "country", text: `Country: ${account.country}`, points: country * scale, matched: true });
     if (band.length) {
       terms.push({ dimension: "employees", text: `Employees: ${account.employees} (${band.map(bandLabel).join(", ")})`, points: Math.max(...band.map((b) => b.weight)) * scale, matched: true });

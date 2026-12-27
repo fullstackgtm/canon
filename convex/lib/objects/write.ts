@@ -124,6 +124,8 @@ export type SaveCommand =
     validFromOf?: Readonly<Record<string, number>>;
     /** Fields Canon did not always read from this source: the snapshot it has already seen may still say them, once. An older one may not. */
     reread?: readonly string[];
+    /** Fields whose blank only takes back what this source record itself said: one it never gave a value for says nothing. */
+    ownBlanks?: readonly string[];
     /** A CRM saying back what Canon wrote there: the entry is marked `sent` when it changes no value, so no history or listener shows the edit twice. */
     sent?: true;
   }
@@ -190,6 +192,13 @@ export async function save(store: ObjectStore, ctx: SaveContext, cmd: SaveComman
   const unchanged: SaveResult = { status: "unchanged", streamId: cmd.streamId, version: state.version };
   const current = cmd.op === "update" ? project(ctx.def, state).values : {};
   if (cmd.op === "update") assertions = primaryLists(ctx, current, assertions, state);
+  if (cmd.op === "update" && cmd.ownBlanks) {
+    const said = (fieldId: string) => (state.fields[fieldId]?.candidates ?? []).some((c) => c.sourceRef === ctx.source.ref && c.value !== null);
+    // One a person holds goes on: the hold keeps it out and records what the source says now.
+    const empty = assertions.filter((a) => a.value === null && cmd.ownBlanks!.includes(a.fieldId) && !said(a.fieldId) && !heldFields(holdWrite(ctx), [a.fieldId], foldWinner(state)).length);
+    assertions = assertions.filter((a) => !empty.includes(a));
+    for (const a of empty) carried.delete(a.fieldId);
+  }
 
   if (cmd.op === "merge" || cmd.op === "unmerge" || cmd.op === "absorb" || cmd.op === "revert") {
     const status = state.lifecycle.status;

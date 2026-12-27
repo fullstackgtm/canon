@@ -6,6 +6,7 @@
  * Dependency-free.
  */
 import type { IcpGate, IcpTreeAccount, IcpTreeCounts, IcpTreeNode, IcpTreePerson } from "./recordContract.ts";
+import { countryWeight, sameCountry } from "../../modules/kernel/dimensions.ts";
 import { industryWeight, sameIndustry } from "../../modules/kernel/industries.ts";
 import { DEPARTMENT, SENIORITY, classifyTitle } from "../../modules/kernel/titles.ts";
 import { passes } from "../../services/record-service/src/territoryTree.ts";
@@ -26,19 +27,12 @@ export function isBuyer(title: string, buyer: NonNullable<IcpGate["buyer"]>): bo
 type GateResult = { kind: "pass"; fit: number } | { kind: "fail" } | { kind: "unknown" };
 
 function gateResult(row: GateRow, g: IcpGate, customKnown: boolean): GateResult {
-  const weight = (set: Record<string, number>, value: string | undefined) => {
-    const keys = Object.keys(set);
-    if (!keys.length) return 0;
-    const hit = value ? keys.find((k) => k.toLowerCase() === value.toLowerCase()) : undefined;
-    return hit === undefined ? null : set[hit];
-  };
   const industry = Object.keys(g.industries).length ? industryWeight(g.industries, row.industry) ?? null : 0;
-  const country = weight(g.countries, row.country);
+  const country = Object.keys(g.countries).length ? countryWeight(g.countries, row.country) ?? null : 0;
   const bands = g.employees.filter((b) => row.employees !== undefined && row.employees >= b.min && row.employees <= b.max);
   if (industry === null || country === null || (g.employees.length && !bands.length)) return { kind: "fail" };
-  const lower = (v: string | undefined) => (v ?? "").toLowerCase();
   if (g.excludeIndustries.some((x) => sameIndustry(x, row.industry))) return { kind: "fail" };
-  if (g.excludeCountries.some((x) => x.toLowerCase() === lower(row.country) && row.country)) return { kind: "fail" };
+  if (g.excludeCountries.some((x) => sameCountry(x, row.country))) return { kind: "fail" };
   if (g.custom.length && !customKnown) return { kind: "unknown" };
   for (const c of g.custom) {
     const raw = row.custom?.[c.key];

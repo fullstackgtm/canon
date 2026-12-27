@@ -5,7 +5,7 @@ import { V1Error } from '../api/v1/_lib.ts';
 
 export const OBJECTS: Record<string, string> = { contacts: 'contact', companies: 'account', deals: 'deal', tasks: 'task', notes: 'note', meetings: 'meeting', calls: 'call', products: 'product', '0-1': 'contact', '0-2': 'account', '0-3': 'deal', '0-27': 'task', '0-46': 'note', '0-47': 'meeting', '0-48': 'call', '0-7': 'product' };
 const aliases: Record<string, Record<string, string>> = {
-  account: { ...mappings.accounts, employees: mappings.accounts.employeeCount!, country: 'country', city: 'city', description: 'description', linkedinUrl: 'linkedin_company_page' },
+  account: { ...mappings.accounts, employees: mappings.accounts.employeeCount!, city: 'city', description: 'description', linkedinUrl: 'linkedin_company_page' },
   contact: { ...mappings.contacts, linkedinUrl: mappings.contacts.linkedin! },
   deal: { ...mappings.deals, pipelineId: 'pipeline', currency: 'deal_currency_code', description: 'description' },
   task: { subject: 'hs_task_subject', description: 'hs_task_body', status: 'hs_task_status', priority: 'hs_task_priority', dueDate: 'hs_timestamp' },

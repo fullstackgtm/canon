@@ -25,7 +25,7 @@ import { mayWrite, type OwnershipOverride } from "./gate.ts";
 import { accountExternalIds, contactExternalIds, ID, normalizeDomain } from "./identity.ts";
 import type { Decider } from "./decider.ts";
 import { ensureEntity, findEntity, ingestObservations, providerModifiedAt, type ExternalId, type FactActor, type LedgerStore, type StoredFact } from "./ledger.ts";
-import { addressOf, sameValue, type FactValue } from "./policy.ts";
+import { addressOf, effectiveTime, sameValue, type FactValue } from "./policy.ts";
 import {
   appendWrite, compareFieldStates, decideInStream, ensureStream, mirrorProposalToStream, refuseTakenAcceptances,
   type FieldStateLike, type FieldStateMismatch, type StreamInit, type StreamStores, type StreamWriteResult,
@@ -139,10 +139,12 @@ export function partySource(object: PartyObject, source: PartySource, streamId: 
 const orNull = <T>(v: T | undefined | null): T | null => (v === undefined || v === "" ? null : v);
 
 /** A crmAccounts row as account values. The mirror stores annual revenue in cents, as deals store amounts. */
-export function crmAccountValues(row: { name: string; domain?: string; industry?: string; employeeCount?: number; annualRevenue?: number; ownerId?: string }): PartyValues {
+export function crmAccountValues(row: { name: string; domain?: string; industry?: string; employeeCount?: number; annualRevenue?: number; country?: string; ownerId?: string }): PartyValues {
   return {
     name: row.name, domain: orNull(row.domain), industry: orNull(row.industry), employees: orNull(row.employeeCount),
     annualRevenue: orNull(row.annualRevenue), ownerId: orNull(row.ownerId),
+    // A CRM with no country says nothing of it, so one a market search or a file found stays (canon.ts saveCrmAccount `ownBlanks`).
+    ...(row.country ? { country: row.country } : {}),
   };
 }
 
@@ -333,7 +335,7 @@ async function followsOf(s: PartyStores, orgId: string, object: PartyObject, sou
 
 async function write(
   s: PartyStores, t: PartyTarget, source: PartySource, values: PartyValues, evidence?: string, ownership?: readonly OwnershipOverride[], partial?: boolean,
-  reassert?: boolean, deferMirror?: boolean, validFromOf?: Readonly<Record<string, number>>,
+  reassert?: boolean, deferMirror?: boolean, validFromOf?: Readonly<Record<string, number>>, reread?: readonly string[], ownBlanks?: readonly string[],
 ) {
   const def = await s.defWith(t.orgId, t.object, values);
   const crmFollows = await followsOf(s, t.orgId, t.object, source);
@@ -347,6 +349,8 @@ async function write(
     ...(deferMirror ? { deferMirror: true as const } : {}),
     ...(crmFollows ? { crmFollows } : {}),
     ...(validFromOf ? { validFromOf } : {}),
+    ...(reread ? { reread } : {}),
+    ...(ownBlanks ? { ownBlanks } : {}),
   });
 }
 
@@ -436,6 +440,10 @@ export async function writeParty(
     deferMirror?: true;
     /** A valid time for some fields in place of the source's (SaveCommand `validFromOf`). */
     validFromOf?: Readonly<Record<string, number>>;
+    /** Fields this CRM's last seen snapshot may still say (SaveCommand `reread`). */
+    reread?: readonly string[];
+    /** Fields whose blank only takes back what this CRM record itself said (SaveCommand `ownBlanks`). */
+    ownBlanks?: readonly string[];
   },
 ): Promise<PartyWriteResult> {
   // A person's operation is claimed under its key in the transaction that records it, so a replay changes nothing however many edits came between.
@@ -444,7 +452,7 @@ export async function writeParty(
   if (replay) return replay;
   const ownership = w.ownership ?? await s.ownership(w.orgId);
   const init = await ensurePartyStream(s, w, w.seed);
-  const out = init.status === "deferred" ? await writePartyFactsOnly(s, { ...w, ownership }, init.oversized) : await write(s, w, w.source, w.values, w.evidence, ownership, w.partial, w.reassert, w.deferMirror, w.validFromOf);
+  const out = init.status === "deferred" ? await writePartyFactsOnly(s, { ...w, ownership }, init.oversized) : await write(s, w, w.source, w.values, w.evidence, ownership, w.partial, w.reassert, w.deferMirror, w.validFromOf, w.reread, w.ownBlanks);
   // An operation the ledger took only in part, or refused whole (an archived record, a conflict), stays unclaimed, so its retry lands.
   if (op && !out.rejected.length && out.result.status !== "invalid" && out.result.status !== "conflict") await claimOp(s, op, out.result);
   return { result: out.result, resolved: out.resolved, rejected: out.rejected };
@@ -463,9 +471,17 @@ export async function writeParty(
 const factTracked = (object: PartyObject, attribute: string, value: unknown) => isKnownAttribute(object, attribute) && !Array.isArray(value);
 
 async function writePartyFactsOnly(
-  s: PartyStores, w: PartyTarget & { source: PartySource; values: PartyValues; evidence?: string; ownership: readonly OwnershipOverride[] }, oversized?: true,
+  s: PartyStores, w: PartyTarget & { source: PartySource; values: PartyValues; evidence?: string; ownership: readonly OwnershipOverride[]; ownBlanks?: readonly string[] }, oversized?: true,
 ): Promise<PartyWriteResult> {
   const { source, actor, validFrom, acceptedBy } = partySource(w.object, w.source, w.streamId);
+  for (const field of w.ownBlanks ?? []) {
+    if (w.values[field] !== null) continue;
+    // By valid time, as the field resolves. An older blank landing late is left out: recorded last, it would make the next real one read as a repeat.
+    const [says] = (await s.facts.factsFor(w.streamId, field)).filter((f) => f.status === "accepted" && f.sourceKind === source.kind).sort((a, b) => effectiveTime(b) - effectiveTime(a) || b.observedAt - a.observedAt);
+    if (says && says.value !== null && says.sourceRef === `${source.ref}:${field}` && effectiveTime(says) <= (validFrom ?? w.now)) continue;
+    const { [field]: _unsaid, ...said } = w.values;
+    w = { ...w, values: said };
+  }
   const def = await s.defWith(w.orgId, w.object, w.values);
   const parsed = coerce(def, Object.fromEntries(Object.entries(w.values).filter(([k, value]) => factTracked(w.object, k, value))), { mode: "update", rules: ruleModeFor(source.kind), now: w.now });
   const untracked: CoerceError[] = Object.keys(w.values).filter((k) => !factTracked(w.object, k, w.values[k])).map((field) => ({

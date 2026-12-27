@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { startApp, tempDir } from "./helpers.ts";
 import { all, lit } from "../src/db.ts";
+import { countryKey, countryKeySql, COUNTRY_NAME_BY_ISO, countrySpellings, regionOf, regionSql } from "../src/core/kernel/dimensions.ts";
 import { industryFilterKeys, industryKeySql } from "../src/core/kernel/industries.ts";
 
 const gate = (id: string, over: Record<string, unknown> = {}) => ({
@@ -151,6 +152,52 @@ describe("ICP gates (contract 1.14.0)", () => {
       const legacy = (await ws.post("accounts/list", { limit: 10 })).json.rows as Array<{ domain: string; fit: number; icpIds: string[] }>;
       assert.equal(legacy.find((r) => r.domain === "mixed.example.com")?.fit, 100);
       assert.ok(legacy.every((r) => r.icpIds.length === 0));
+    } finally {
+      await app.shutdown();
+    }
+  });
+});
+
+describe("countries as CRMs spell them", () => {
+  it("gates, groups and filters every spelling as one country, keeps the value as written, and refits stored accounts on upgrade", async () => {
+    const dataDir = tempDir("rs-country-");
+    let { app, client } = await startApp({ dataDir });
+    let ws = client.ws("country");
+    const records = ["USA", "U.S.", "us", "United States", "UK", "Czechia", "Freedonia", undefined, "."]
+      .map((country, i) => ({ domain: `c${i}.example.com`, name: `C${i}`, ...(country ? { country } : {}) }));
+    const gates = [gate("us", { countries: { "united states": 25, usa: 5 }, max: 35 }), gate("cz", { countries: { "czech republic": 25 }, max: 35 }), gate("not-uk", { excludeCountries: ["united kingdom"], max: 10 })];
+    const icps = async () => ((await ws.post("accounts/list", { sort: { field: "name", dir: "asc" }, limit: 20 })).json.rows as Array<{ icpIds: string[]; country?: string }>);
+    const US = ["not-uk", "us"];
+    const expected = [US, US, US, US, [], ["cz", "not-uk"], ["not-uk"], ["not-uk"], ["not-uk"]];
+    try {
+      await ws.post("provision");
+      await ws.post("accounts/upsert", { records, source: "t", idempotencyKey: "c" });
+      assert.equal((await ws.post("rescore", { icp: {}, version: 1, gates })).status, 200);
+      const rows = await icps();
+      assert.deepEqual(rows.map((r) => r.icpIds), expected);
+      assert.deepEqual(rows.map((r) => r.country), records.map((r) => r.country));
+      const groups = Object.fromEntries((await ws.post("accounts/facets", { groupBy: "country" })).json.groups.map((g: { key: string; count: number }) => [g.key, g.count]));
+      assert.deepEqual(groups, { "united states": 4, "united kingdom": 1, "czech republic": 1, freedonia: 1, __none__: 2 });
+      for (const [country, n] of [["united states", 4], ["US", 4], ["czech republic", 1], ["Freedonia", 1], ["__none__", 2]] as const) {
+        assert.equal((await ws.post("segments/count", { filter: { country: [country] } })).json.total, n, country);
+      }
+      const said = [...new Set(Object.values(COUNTRY_NAME_BY_ISO).flatMap(countrySpellings)), "U.S.A.", " de ", "USA\t", "\nUK\u00a0", "Freedonia"];
+      const keys = await app.registry.with("country", (w) => w.read((c) => all(c, `SELECT v, ${countryKeySql("v")} AS k, ${regionSql("v")} AS region FROM (SELECT unnest([${said.map(lit).join(",")}]) AS v)`)));
+      for (const r of keys) assert.deepEqual([r.k, r.region], [countryKey(String(r.v)), regionOf(String(r.v))]);
+      // As the service before stored it: keys as sent, and only the exact name inside.
+      await app.registry.with("country", (w) => w.write(async (c) => {
+        await c.run(`UPDATE accounts SET icpIds = []::VARCHAR[], fit = 0`);
+        await c.run(`INSERT INTO icp_gate_country VALUES ('us', 'usa', 5)`);
+        await c.run(`UPDATE icp_gate_exclude SET k = 'uk' WHERE dim = 'country'`);
+        await c.run(`DELETE FROM schema_version WHERE version >= 26`);
+      }));
+    } finally {
+      await app.shutdown();
+    }
+    ({ app, client } = await startApp({ dataDir }));
+    ws = client.ws("country");
+    try {
+      assert.deepEqual((await icps()).map((r) => r.icpIds), expected);
     } finally {
       await app.shutdown();
     }

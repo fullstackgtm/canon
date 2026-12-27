@@ -4,7 +4,7 @@
 // whatever the rules say. Pure, over rows already read: the service reads them in one query (app.ts) and Convex's fake
 // record client passes its own, so both count the same way.
 import { sameIndustry } from "./core/kernel/industries.ts";
-import { NONE, regionOf, sizeBandOf } from "./core/kernel/dimensions.ts";
+import { countryKey, NONE, regionOf, sameCountry, sizeBandOf } from "./core/kernel/dimensions.ts";
 
 /**
  * Company criteria, as an ICP tree node's (contract.ts IcpAccount): each include set must hold the value. 1.40.0: cities
@@ -61,7 +61,6 @@ export const MAX_MOVES_LISTED = 5000;
 
 /** Whether a company passes company criteria: territories here, and Convex's fake record client for ICP trees and lists. */
 export function passes(row: TerritoryAccountRow, x: TerritoryCriteria): boolean {
-  const country = (row.country ?? "").toLowerCase();
   const city = (row.city ?? "").trim().toLowerCase();
   const owner = row.ownerId || NONE;
   if (x.cities?.length && !(city && x.cities.includes(city))) return false;
@@ -69,15 +68,15 @@ export function passes(row: TerritoryAccountRow, x: TerritoryCriteria): boolean 
   if (x.excludeOwners?.includes(owner)) return false;
   if (x.revenue?.length && !x.revenue.some((b) => row.annualRevenue != null && row.annualRevenue >= b.min && row.annualRevenue <= b.max)) return false;
   if (x.industries?.length && !x.industries.some((i) => sameIndustry(i, row.industry ?? undefined))) return false;
-  if (x.countries?.length && !(country && x.countries.some((c) => c.toLowerCase() === country))) return false;
+  if (x.countries?.length && !x.countries.some((c) => sameCountry(c, row.country))) return false;
   if (x.employees?.length && !x.employees.some((b) => row.employees != null && row.employees >= b.min && row.employees <= b.max)) return false;
   if (x.excludeIndustries?.some((i) => sameIndustry(i, row.industry ?? undefined))) return false;
-  if (x.excludeCountries?.some((c) => country && c.toLowerCase() === country)) return false;
+  if (x.excludeCountries?.some((c) => sameCountry(c, row.country))) return false;
   return true;
 }
 
 const dimension = (row: TerritoryAccountRow, d: CellDimension): string =>
-  d === "country" ? (row.country ? row.country.toLowerCase() : NONE)
+  d === "country" ? countryKey(row.country ?? "") || NONE
     : d === "region" ? regionOf(row.country)
       : d === "sizeBand" ? sizeBandOf(row.employees)
         : row.industry ? row.industry.toLowerCase() : NONE;

@@ -714,6 +714,34 @@ var REGION_OF_COUNTRY = Object.fromEntries(
   Object.entries(REGION_COUNTRIES).flatMap(([region, countries]) => countries.map((c) => [c, region]))
 );
 var COUNTRY_NAME_BY_ISO = { us: "united states", ca: "canada", mx: "mexico", br: "brazil", ar: "argentina", cl: "chile", co: "colombia", pe: "peru", ve: "venezuela", ec: "ecuador", uy: "uruguay", py: "paraguay", bo: "bolivia", cr: "costa rica", pa: "panama", gt: "guatemala", do: "dominican republic", pr: "puerto rico", sv: "el salvador", hn: "honduras", ni: "nicaragua", jm: "jamaica", tt: "trinidad and tobago", cu: "cuba", bs: "bahamas", bb: "barbados", gb: "united kingdom", ie: "ireland", de: "germany", fr: "france", es: "spain", it: "italy", nl: "netherlands", be: "belgium", lu: "luxembourg", ch: "switzerland", at: "austria", se: "sweden", no: "norway", dk: "denmark", fi: "finland", is: "iceland", pt: "portugal", pl: "poland", cz: "czech republic", sk: "slovakia", hu: "hungary", ro: "romania", bg: "bulgaria", gr: "greece", hr: "croatia", si: "slovenia", rs: "serbia", ee: "estonia", lv: "latvia", lt: "lithuania", ua: "ukraine", by: "belarus", ru: "russia", md: "moldova", ba: "bosnia and herzegovina", mk: "north macedonia", al: "albania", me: "montenegro", mt: "malta", cy: "cyprus", mc: "monaco", li: "liechtenstein", il: "israel", ae: "united arab emirates", sa: "saudi arabia", qa: "qatar", kw: "kuwait", bh: "bahrain", om: "oman", jo: "jordan", lb: "lebanon", tr: "turkey", ir: "iran", iq: "iraq", eg: "egypt", za: "south africa", ng: "nigeria", ke: "kenya", gh: "ghana", ma: "morocco", tn: "tunisia", dz: "algeria", et: "ethiopia", ug: "uganda", tz: "tanzania", rw: "rwanda", sn: "senegal", ci: "côte d'ivoire", cm: "cameroon", zw: "zimbabwe", zm: "zambia", bw: "botswana", na: "namibia", mu: "mauritius", ao: "angola", cn: "china", jp: "japan", kr: "south korea", in: "india", sg: "singapore", au: "australia", nz: "new zealand", hk: "hong kong", tw: "taiwan", id: "indonesia", my: "malaysia", th: "thailand", vn: "vietnam", ph: "philippines", pk: "pakistan", bd: "bangladesh", lk: "sri lanka", np: "nepal", kh: "cambodia", mm: "myanmar", mn: "mongolia", kz: "kazakhstan", uz: "uzbekistan", mo: "macau" };
+var OTHER_COUNTRY_NAMES = {
+  us: ["usa", "united states of america", "the united states"],
+  gb: ["uk", "the united kingdom", "great britain", "england", "scotland", "wales", "northern ireland", "united kingdom of great britain and northern ireland"],
+  ae: ["uae"],
+  nl: ["the netherlands", "holland"],
+  cz: ["czechia"],
+  tr: ["türkiye"],
+  kr: ["korea", "korea, republic of", "republic of korea"],
+  ci: ["ivory coast", "cote d'ivoire"],
+  mo: ["macao"],
+  vn: ["viet nam"],
+  ru: ["russian federation"],
+  ir: ["iran, islamic republic of"],
+  md: ["moldova, republic of"],
+  tz: ["tanzania, united republic of"],
+  bo: ["bolivia, plurinational state of"],
+  ve: ["venezuela, bolivarian republic of"],
+  mk: ["macedonia"],
+  hk: ["hong kong sar"],
+  tw: ["taiwan, province of china"]
+};
+var COUNTRY_BY_SPELLING = new Map(Object.entries(COUNTRY_NAME_BY_ISO).flatMap(([iso, name]) => [iso, ...OTHER_COUNTRY_NAMES[iso] ?? []].map((said) => [said, name])));
+function countryKey(raw) {
+  const said = raw.replaceAll(".", "").trim().toLowerCase();
+  return COUNTRY_BY_SPELLING.get(said) ?? said;
+}
+var sqlLit2 = (s) => `'${s.replace(/'/g, "''")}'`;
+var COUNTRY_MAP_SQL = `MAP {${[...COUNTRY_BY_SPELLING].map(([said, name]) => `${sqlLit2(said)}: ${sqlLit2(name)}`).join(", ")}}`;
 
 var COMPANY = /* @__PURE__ */ new Set(["industry", "size", "country", "region", "city", "owner", "revenue", "field"]);
 var SEGMENT_ONLY = /* @__PURE__ */ new Set(["region", "city", "owner", "revenue"]);
@@ -1254,7 +1282,7 @@ function employeeBandsToRange(bands) {
   return { min, max: openTop ? void 0 : max };
 }
 
-var ISO_TO_COUNTRY = { ...COUNTRY_NAME_BY_ISO, uk: "united kingdom" };
+var COUNTRY_NAMES = new Set(Object.values(COUNTRY_NAME_BY_ISO));
 var REGION_TO_COUNTRIES = {
   "north america": ["united states", "canada"],
   europe: ["united kingdom", "germany", "france", "netherlands", "ireland", "spain", "italy", "sweden", "switzerland"],
@@ -1265,16 +1293,14 @@ var REGION_TO_COUNTRIES = {
 function icpGeosToCountries(geos) {
   const out = /* @__PURE__ */ new Set();
   for (const geo of geos ?? []) {
-    const g = geo.toLowerCase().trim();
-    if (ISO_TO_COUNTRY[g]) out.add(ISO_TO_COUNTRY[g]);
-    else if (REGION_TO_COUNTRIES[g]) REGION_TO_COUNTRIES[g].forEach((c) => out.add(c));
-    else if (Object.values(ISO_TO_COUNTRY).includes(g)) out.add(g);
+    const g = countryKey(geo);
+    if (COUNTRY_NAMES.has(g)) out.add(g);
+    else REGION_TO_COUNTRIES[g]?.forEach((c) => out.add(c));
   }
   return [...out];
 }
 function icpGeosToIso(geos) {
-  const isoFor = /* @__PURE__ */ new Map();
-  for (const [iso, name] of Object.entries(ISO_TO_COUNTRY)) if (!isoFor.has(name)) isoFor.set(name, iso === "uk" ? "gb" : iso);
+  const isoFor = new Map(Object.entries(COUNTRY_NAME_BY_ISO).map(([iso, name]) => [name, iso]));
   return [...new Set(icpGeosToCountries(geos).map((name) => isoFor.get(name)).filter((iso) => Boolean(iso)).map((iso) => iso.toUpperCase()))];
 }
 

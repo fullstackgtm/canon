@@ -2125,6 +2125,7 @@ export default defineSchema({
     industry: v.optional(v.string()),
     employeeCount: v.optional(v.number()),
     annualRevenue: v.optional(v.number()),
+    country: v.optional(v.string()),
     ownerId: v.optional(v.id("users")),
     crmOwnerId: v.optional(v.string()),
     address: v.optional(v.any()),

@@ -100,6 +100,33 @@ test("an untouched company and person take each CRM's values as before, and an u
   }
 });
 
+test("a HubSpot company brings its country, from a snapshot already seen too, and only HubSpot's own blank clears it", async () => {
+  const w = world();
+  const send = (country: string | undefined, updatedAt: string) => w.crm.hubspot("account", { ...(country ? { country } : {}), rawData: { id: "C1", updatedAt, properties: {} } });
+  const country = async () => { const v = await w.values("account"); return v.country ?? null; };
+  // Without one, HubSpot says nothing of it: the record service keeps the country a market search found (register.ts reads the fact).
+  await send(undefined, "2026-06-01T00:00:00.000Z");
+  assert.ok(!w.db.rows("ledgerEntries").some((e: any) => JSON.stringify(e.body).includes('"country"')));
+  // Synced before Canon read countries, and not changed in HubSpot since.
+  await send("USA", "2026-06-01T00:00:00.000Z");
+  assert.equal(await country(), "USA");
+  assert.deepEqual(await cost(w, () => send("USA", "2026-06-01T00:00:00.000Z")), { writes: 0, entries: 0 });
+  await send(undefined, "2026-07-01T00:00:00.000Z");
+  assert.equal(await country(), null);
+  // An old blank that lands late changes nothing, and HubSpot's own blank after it still clears.
+  await send("USA", "2026-07-03T00:00:00.000Z");
+  await send(undefined, "2026-07-02T00:00:00.000Z");
+  assert.equal(await country(), "USA");
+  await send(undefined, "2026-07-04T00:00:00.000Z");
+  assert.equal(await country(), null);
+  await w.edit("account", { country: "Canada" });
+  await send("US", "2026-08-01T00:00:00.000Z");
+  assert.deepEqual([await country(), w.claims()], ["Canada", ['account.country:hubspot:"US"']]);
+  // Blank in HubSpot again: its "US" is no longer offered in place of the person's.
+  await send(undefined, "2026-08-02T00:00:00.000Z");
+  assert.deepEqual([await country(), w.claims()], ["Canada", ["account.country:hubspot:null"]]);
+});
+
 test("an untouched company takes the Salesforce register sync's change as before", async () => {
   const w = world();
   await w.crm.salesforceSync("account");

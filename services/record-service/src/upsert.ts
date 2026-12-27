@@ -12,6 +12,7 @@ import type { MergeHints, UpsertAccountsBody, UpsertContactsBody, UpsertResult }
 import { all, lit } from "./db.ts";
 import { domainMatchSql } from "./contactLinks.ts";
 import { HttpError } from "./errors.ts";
+import { countryKeySql } from "./core/kernel/dimensions.ts";
 import { industryKeySql } from "./core/kernel/industries.ts";
 import { showsNewAddress } from "./core/canon/policy.ts";
 import { DEPARTMENT, SENIORITY, classifyTitleSql } from "./core/kernel/titles.ts";
@@ -462,14 +463,14 @@ const gatePasses = (where: string, buyers: boolean, source = "accounts") => `
   SELECT a3.id, g.icp, round(100 * (g.base + coalesce(gi.w, 0) + coalesce(gc.w, 0) + coalesce(ge.w, 0)) / g.max) AS fit
   FROM ${source} a3 CROSS JOIN icp_gate g
   LEFT JOIN icp_gate_industry gi ON gi.icp = g.icp AND gi.k = ${industryKeySql("a3.industry")}
-  LEFT JOIN icp_gate_country gc ON gc.icp = g.icp AND gc.k = lower(a3.country)
+  LEFT JOIN icp_gate_country gc ON gc.icp = g.icp AND gc.k = ${countryKeySql("a3.country")}
   LEFT JOIN (SELECT a4.id, b.icp, max(b.w) AS w FROM ${source} a4 JOIN icp_gate_employees b ON a4.employees BETWEEN b.lo AND b.hi
     ${where.replaceAll("a.id", "a4.id")} GROUP BY a4.id, b.icp) ge ON ge.id = a3.id AND ge.icp = g.icp
   WHERE (NOT g.needIndustry OR gi.k IS NOT NULL)
     AND (NOT g.needCountry OR gc.k IS NOT NULL)
     AND (NOT g.needEmployees OR ge.id IS NOT NULL)
     AND NOT EXISTS (SELECT 1 FROM icp_gate_exclude x WHERE x.icp = g.icp
-      AND x.k = CASE x.dim WHEN 'industry' THEN ${industryKeySql("a3.industry")} ELSE lower(a3.country) END)
+      AND x.k = CASE x.dim WHEN 'industry' THEN ${industryKeySql("a3.industry")} ELSE ${countryKeySql("a3.country")} END)
     AND NOT EXISTS (SELECT 1 FROM icp_gate_custom cu WHERE cu.icp = g.icp AND NOT coalesce(${CUSTOM_MATCH("a3")}, false))
     ${buyers ? `AND (NOT EXISTS (SELECT 1 FROM icp_gate_buyer gb0 WHERE gb0.icp = g.icp)
       OR EXISTS (SELECT 1 FROM (${gateBuyers(where, source)}) gb WHERE gb.accountId = a3.id AND gb.icp = g.icp))` : ""}
@@ -503,7 +504,7 @@ export function refitSql(where = "", opts: { buyers?: boolean } = {}): string {
       coalesce(p.icpIds, []::VARCHAR[]) AS icpIds
     FROM ${source} a
     LEFT JOIN icp_industry i ON i.k = ${industryKeySql("a.industry")}
-    LEFT JOIN icp_country co ON co.k = lower(a.country)
+    LEFT JOIN icp_country co ON co.k = ${countryKeySql("a.country")}
     LEFT JOIN (SELECT a2.id, sum(b.w) AS w FROM ${source} a2 JOIN icp_employees b ON a2.employees BETWEEN b.lo AND b.hi
       GROUP BY a2.id) e ON e.id = a.id
     LEFT JOIN (SELECT id, max(fit) AS fit, list(icp ORDER BY icp) AS icpIds FROM (${gatePasses("", opts.buyers ?? true, source)}) GROUP BY id) p ON p.id = a.id
@@ -521,10 +522,10 @@ export const ICP_STATS_SQL = `
     (SELECT count(*) FROM accounts a WHERE a.deletedAt IS NULL AND list_contains(coalesce(a.icpIds, []::VARCHAR[]), g.icp)) AS members,
     (SELECT count(*) FROM accounts a WHERE a.deletedAt IS NULL AND NOT list_contains(coalesce(a.icpIds, []::VARCHAR[]), g.icp)
       AND (NOT g.needIndustry OR a.industry IS NULL OR EXISTS (SELECT 1 FROM icp_gate_industry gi WHERE gi.icp = g.icp AND gi.k = ${industryKeySql("a.industry")}))
-      AND (NOT g.needCountry OR a.country IS NULL OR EXISTS (SELECT 1 FROM icp_gate_country gc WHERE gc.icp = g.icp AND gc.k = lower(a.country)))
+      AND (NOT g.needCountry OR a.country IS NULL OR EXISTS (SELECT 1 FROM icp_gate_country gc WHERE gc.icp = g.icp AND gc.k = ${countryKeySql("a.country")}))
       AND (NOT g.needEmployees OR a.employees IS NULL OR EXISTS (SELECT 1 FROM icp_gate_employees b WHERE b.icp = g.icp AND a.employees BETWEEN b.lo AND b.hi))
       AND NOT EXISTS (SELECT 1 FROM icp_gate_exclude x WHERE x.icp = g.icp
-        AND x.k = CASE x.dim WHEN 'industry' THEN ${industryKeySql("a.industry")} ELSE lower(a.country) END)
+        AND x.k = CASE x.dim WHEN 'industry' THEN ${industryKeySql("a.industry")} ELSE ${countryKeySql("a.country")} END)
       AND NOT EXISTS (SELECT 1 FROM icp_gate_custom cu WHERE cu.icp = g.icp AND NOT coalesce(${CUSTOM_MATCH("a")}, true))
       AND ((g.needIndustry AND a.industry IS NULL) OR (g.needCountry AND a.country IS NULL) OR (g.needEmployees AND a.employees IS NULL)
         OR EXISTS (SELECT 1 FROM icp_gate_custom cu WHERE cu.icp = g.icp AND json_extract_string(a.custom, cu.path) IS NULL)

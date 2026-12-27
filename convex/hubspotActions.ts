@@ -616,7 +616,7 @@ async function syncAllForOrg(
     const until = Date.now();
     const baseline = await ctx.runQuery(internal.hubspot.syncBaseline, { orgId });
     // What a sync reads of a record beyond its mapping is part of the key, so reading more of it reads every record once more.
-    const key = mappingsKey({ mappings: fieldMappings ?? null, dealCurrency: true, companyStage: true });
+    const key = mappingsKey({ mappings: fieldMappings ?? null, dealCurrency: true, companyStage: true, companyCountry: true });
     const plan = planHubspotSync(baseline.cursors, { hasCounts: Boolean(baseline.counts), mappingsKey: key, now: until, full });
 
     await stopIfEnded(ctx, syncRunId);

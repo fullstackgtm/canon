@@ -225,6 +225,19 @@ test("past the transaction's conversion budget an account is written to facts on
   assert.equal(m.stores.conversionBudget.remaining, 3000 - 6);
 });
 
+test("on facts only, an old blank country landing late changes nothing, and HubSpot's real one after it clears", async () => {
+  const m = memory();
+  const streamId = await entityFor(m, { domain: HUBSPOT_ROW.domain, crm: { provider: "hubspot", crmId: "9001" } }, "crm1");
+  m.stores.conversionBudget = { remaining: 0 };
+  const said: unknown[] = [];
+  for (const [day, country] of [["01", null], ["03", "USA"], ["02", null], ["04", null]] as const) {
+    const out = await writeParty(m.stores, { orgId: ORG, object: "account", streamId, now: 1000 + Number(day), source: hubspot(`2026-09-${day}T00:00:00Z`), values: { country }, ownBlanks: ["country"] });
+    assert.equal(out.result.status, "deferred");
+    said.push(m.fieldState.get(`${streamId}:country`)?.value);
+  }
+  assert.deepEqual(said, [undefined, "USA", "USA", null]);
+});
+
 test("with a limit, a history larger than what is left waits for its own transaction", async () => {
   const m = memory();
   const a = await entityFor(m, { crm: { provider: "hubspot", crmId: "1" } }, "crm1");

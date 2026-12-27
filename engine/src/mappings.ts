@@ -15,6 +15,7 @@ export const HUBSPOT_DEFAULT_FIELD_MAPPINGS: Record<
     industry: "industry",
     employeeCount: "numberofemployees",
     annualRevenue: "annualrevenue",
+    country: "country",
     ownerId: "hubspot_owner_id",
   },
   contacts: {

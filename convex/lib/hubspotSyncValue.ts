@@ -13,6 +13,7 @@ export const syncAccountRow = v.object({
   industry: v.optional(v.string()),
   employeeCount: v.optional(v.number()),
   annualRevenue: v.optional(v.number()),
+  country: v.optional(v.string()),
   crmOwnerId: v.optional(v.string()),
   ownerId: v.optional(v.id("users")),
   rawData: v.optional(v.any()),
@@ -108,6 +109,7 @@ export function accountSyncValue(existing: Pick<Doc<"crmAccounts">, "rawData" | 
     industry: account.industry,
     employeeCount: account.employeeCount,
     annualRevenue: account.annualRevenue,
+    country: account.country,
     ownerId: hasManualOwnerOverride ? existing.ownerId : account.ownerId,
     crmOwnerId: account.crmOwnerId,
     rawData: {

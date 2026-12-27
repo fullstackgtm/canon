@@ -1,11 +1,12 @@
 // ICP trees (contract 1.31.0, docs/icp-tree.md): counts for ICPs, the segments that narrow them and the personas
 // inside, compiled to one read query per request. Nothing is stored: a tree is counted as the caller sends it.
-// Company criteria read as gates do (upsert.ts gatePasses): canonical industries, lowercase countries, employee
+// Company criteria read as gates do (upsert.ts gatePasses): canonical industries and countries, employee
 // ranges, exclusions, and AI-field answers in `custom`; person criteria read contacts' titles through titles.ts.
 import type { IcpTreeCountsBody, IcpTreeCountsResult, IcpTreeNode, TerritoryTreeBody } from "./contract.ts";
 import { HttpError } from "./errors.ts";
 import { countTerritoryTree, territoryTreeProblem, type OwnerCount, type TerritoryAccountRow, type TerritoryTreeResult } from "./territoryTree.ts";
 import { all, lit, one, type Params } from "./db.ts";
+import { countryFilterSql } from "./core/kernel/dimensions.ts";
 import { industryFilterKeys, industryKeySql } from "./core/kernel/industries.ts";
 import { DEPARTMENT, SENIORITY, classifyTitleSql } from "./core/kernel/titles.ts";
 import type { Workspace } from "./workspace.ts";
@@ -35,11 +36,11 @@ export function accountSql(x: Account, a = "a."): string[] {
   const owner = `coalesce(nullif(${a}ownerId, ''), '__none__')`;
   const industries = industryFilterKeys(x.industries ?? []);
   if (industries.length) parts.push(`${IND} IN (${list(industries)})`);
-  if (x.countries?.length) parts.push(`lower(${a}country) IN (${list(x.countries.map((c) => c.toLowerCase()))})`);
+  if (x.countries?.length) parts.push(countryFilterSql(`${a}country`, x.countries));
   if (x.employees?.length) parts.push(`(${x.employees.map((e) => `${a}employees BETWEEN ${Number(e.min)} AND ${Number(e.max)}`).join(" OR ")})`);
   const excluded = industryFilterKeys(x.excludeIndustries ?? []);
   if (excluded.length) parts.push(`coalesce(${IND} NOT IN (${list(excluded)}), TRUE)`);
-  if (x.excludeCountries?.length) parts.push(`coalesce(lower(${a}country) NOT IN (${list(x.excludeCountries.map((c) => c.toLowerCase()))}), TRUE)`);
+  if (x.excludeCountries?.length) parts.push(`coalesce(NOT ${countryFilterSql(`${a}country`, x.excludeCountries)}, TRUE)`);
   if (x.cities?.length) parts.push(`lower(trim(${a}city)) IN (${list(x.cities.map((c) => c.toLowerCase()))})`);
   if (x.owners?.length) parts.push(`${owner} IN (${list(x.owners)})`);
   if (x.excludeOwners?.length) parts.push(`${owner} NOT IN (${list(x.excludeOwners)})`);

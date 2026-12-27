@@ -38,6 +38,7 @@ export function mirrorAccount<U extends string>(account: CanonicalAccount, owner
     industry: account.industry,
     employeeCount: account.employeeCount === undefined ? undefined : Math.round(account.employeeCount),
     annualRevenue: account.annualRevenue === undefined ? undefined : toCents(account.annualRevenue),
+    country: account.country?.trim() || undefined,
     crmOwnerId: account.ownerId,
     ownerId: account.ownerId ? ownerMap[account.ownerId] : undefined,
     rawData: account.raw,
