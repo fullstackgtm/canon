@@ -7422,6 +7422,8 @@ export default defineSchema({
     selection: v.optional(selectionValidator),
     /** Counts every change to a single record's tick and every start and end of a search on this run, so an approval can tell that the numbers it was shown are old. */
     choices: v.optional(v.number()),
+    /** Only ticked records were added: the approved run stays to pick more from until it expires. */
+    open: v.optional(v.boolean()),
     /** The approval's own tray job and what it added. */
     approval: v.optional(v.object({
       jobId: v.id("backgroundJobs"),
@@ -7431,6 +7433,10 @@ export default defineSchema({
       byUserId: v.id("users"),
       /** Its pages name it (staging.ts approvalArg). Unset on one that an older version began: only that one takes a page that names none. */
       named: v.optional(v.literal(true)),
+      /** It adds people with their companies, then the other companies. Unset on one that began with the companies. */
+      peopleFirst: v.optional(v.literal(true)),
+      /** The approval whose batches it writes: its own, or the failed one it continues. Unset on a run's first, whose batches go by the run. */
+      batch: v.optional(v.id("backgroundJobs")),
     })),
   })
     .index("by_jobId", ["jobId"])
@@ -7483,6 +7489,7 @@ export default defineSchema({
     .index("by_jobId_and_kind_and_key", ["jobId", "kind", "key"])
     .index("by_jobId_and_landedIn_and_kind", ["jobId", "landedIn", "kind"])
     .index("by_jobId_and_cell", ["jobId", "cell"])
+    .index("by_jobId_and_choice_and_kind", ["jobId", "choice", "kind"])
     .index("by_jobId_and_unbilled", ["jobId", "unbilled"])
     .index("by_jobId_and_accountDomain", ["jobId", "accountDomain"]),
 

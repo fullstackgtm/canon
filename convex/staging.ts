@@ -48,6 +48,8 @@ const PURGE_PAGE = 1000;
 const CELLS_MAX = 8000;
 /** Bound the extra admission read for approvers with field locks. */
 const FIELD_CHECK_MAX = 8000;
+/** Companies that check looks up one by one, within what one mutation may read. */
+const COMPANY_CHECK_MAX = 2000;
 /** Records one keyword-count step reads. */
 const KEYWORD_PAGE = 4000;
 /** Records one page of the review's list shows, and how many it may read past to find them. */
@@ -588,6 +590,8 @@ export const run = query({
     return {
       title: run.title,
       state: run.state,
+      /** Some were picked and added, and the rest can still be. */
+      open: staysOpen(run),
       createdAt: run.createdAt,
       expiresAt: run.expiresAt,
       canDiscard: isManager(user) && !access.preview && (!(run.newRows || run.companies) || !narrowsReads(access)),
@@ -819,12 +823,15 @@ async function managedRun(ctx: MutationCtx, jobId: Id<"backgroundJobs">) {
   return { user, run };
 }
 
+/** After "Add only the ones I tick" the rest of the run stays to pick from, until it expires. */
+const staysOpen = (run: Doc<"stagedRuns">) => run.state === "approved" && run.open === true && run.expiresAt > Date.now();
+
 /** A run whose review the caller may change: the one check ticks, groups and approval share. */
 async function reviewedRun(ctx: MutationCtx, jobId: Id<"backgroundJobs">) {
   const { user, run } = await managedRun(ctx, jobId);
   // Upserts also match by LinkedIn and name. Checking just the staged domain and email cannot protect hidden matches.
   const { access } = await requireImportAccess(ctx, { orgId: run.orgId, userId: user._id }, "a staged import");
-  if (run.state !== "ready") throw new ConvexError(run.state === "collecting" ? "The search is still running. Choose once it finishes." : "These results were already added or discarded.");
+  if (run.state !== "ready" && !staysOpen(run)) throw new ConvexError(run.state === "collecting" ? "The search is still running. Choose once it finishes." : "These results were already added or discarded.");
   if (run.expiresAt <= Date.now()) throw new ConvexError("Run not found");
   return { user, run, access };
 }
@@ -917,11 +924,16 @@ export const approve = mutation({
       detail: "Adding the records you approved…", href: landingHref(a.jobId, totals), status: "processing", startedAt: now, updatedAt: now,
       phases: [{ key: "add", label: "Adding records", status: "processing", ...(!run.newRows && { count: 0, done: 0, total: totals.accounts + totals.contacts }) }],
     });
+    // Adding more is an add of its own. Adding again after one that stopped continues it: what it wrote replays, whatever changed in the CRM since.
+    const last = run.approval && await ctx.db.get(run.approval.jobId);
+    const more = run.state === "approved" && last?.status !== "failed";
+    // The list of what was added shows the latest add, so an earlier one opens the search instead.
+    if (last) await ctx.db.patch(last._id, { href: `/dashboard/imports/${a.jobId}` });
     await ctx.db.patch(run._id, {
       state: "approving", selection,
-      approval: { jobId: approvalJobId, selection, accounts: totals.accounts, contacts: totals.contacts, byUserId: user._id, named: true },
+      approval: { jobId: approvalJobId, selection, accounts: totals.accounts, contacts: totals.contacts, byUserId: user._id, named: true, peopleFirst: true, batch: more ? approvalJobId : run.approval?.batch },
     });
-    await ctx.scheduler.runAfter(0, internal.staging.promote, { jobId: a.jobId, approvalJobId, kind: "account", cursor: null, added: 0 });
+    await ctx.scheduler.runAfter(0, internal.staging.promote, { jobId: a.jobId, approvalJobId, kind: "contact", cursor: null, added: 0 });
     await ctx.scheduler.runAfter(APPROVAL_QUIET_MS, internal.staging.checkApproval, { jobId: a.jobId, approvalJobId });
     return { approvalJobId };
   },
@@ -969,22 +981,25 @@ async function icpOf(ctx: QueryCtx, run: Doc<"stagedRuns">) {
   }
 }
 
-async function rememberReview(ctx: MutationCtx, run: Doc<"stagedRuns">) {
+/** `leftOut`: only those a person left out one by one. Where only the ticked are added, nobody turned the others down. */
+async function rememberReview(ctx: MutationCtx, run: Doc<"stagedRuns">, leftOut?: true) {
   if (!rememberedFor(run).length || run.expiresAt <= Date.now()) return false;
-  await ctx.scheduler.runAfter(0, internal.staging.rememberPage, { id: run._id, cursor: null, until: Date.now() + REVIEW_TTL_MS });
+  await ctx.scheduler.runAfter(0, internal.staging.rememberPage, { id: run._id, cursor: null, until: Date.now() + REVIEW_TTL_MS, ...(leftOut && { leftOut }) });
   return true;
 }
 
 export const rememberPage = internalMutation({
-  args: { id: v.id("stagedRuns"), cursor: v.union(v.string(), v.null()), until: v.number(), kind: v.optional(v.literal("account")) },
-  handler: async (ctx, { id, cursor, until, kind }) => {
+  args: { id: v.id("stagedRuns"), cursor: v.union(v.string(), v.null()), until: v.number(), kind: v.optional(v.literal("account")), leftOut: v.optional(v.literal(true)) },
+  handler: async (ctx, { id, cursor, until, kind, leftOut }) => {
     const run = await ctx.db.get(id);
     if (!run || !rememberedFor(run).length) return;
     const { orgId } = run;
     const org = await ctx.db.get(orgId);
     if (org && !org.clerkDeletedAt) {
-      const page = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key", q =>
-        q.eq("jobId", run.jobId).eq("kind", kind ?? "contact")).paginate({ numItems: 200, cursor });
+      const page = await (leftOut
+        ? ctx.db.query("stagedRecords").withIndex("by_jobId_and_choice_and_kind", q => q.eq("jobId", run.jobId).eq("choice", "out").eq("kind", kind ?? "contact"))
+        : ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key", q => q.eq("jobId", run.jobId).eq("kind", kind ?? "contact"))
+      ).paginate({ numItems: 200, cursor });
       const remember = async (key: string, domain: string) => {
         for (const icpKey of rememberedFor(run)) {
           const prior = await reviewed(ctx, orgId, icpKey, key);
@@ -998,8 +1013,8 @@ export const rememberPage = internalMutation({
           if (!c.landedIn && !c.existing && !run.companies) await remember(companyKey(c.domain!), c.domain!);
           continue;
         }
-        // Kept, and not in the CRM: nobody passed on them.
-        if (c.refused) continue;
+        // Kept, and not in the CRM: nobody passed on them, unless a person left them out after that.
+        if (c.refused && c.choice !== "out") continue;
         const domain = companyRootDomain(c.accountDomain!) ?? c.accountDomain!;
         if (await ctx.db.query("webPeopleSuppressions").withIndex("by_domain_and_nameKey", q => q.eq("domain", domain)).first()) continue;
         for (const key of reviewKeys(c)) await remember(key, domain);
@@ -1007,11 +1022,11 @@ export const rememberPage = internalMutation({
         if (run.web) for (const key of reviewKeys({ fullName: c.fullName, accountDomain: c.accountDomain })) await remember(key, domain);
       }
       if (!page.isDone) {
-        await ctx.scheduler.runAfter(0, internal.staging.rememberPage, { id, cursor: page.continueCursor, until, kind });
+        await ctx.scheduler.runAfter(0, internal.staging.rememberPage, { id, cursor: page.continueCursor, until, kind, leftOut });
         return;
       }
       if (run.web && !kind) {
-        await ctx.scheduler.runAfter(0, internal.staging.rememberPage, { id, cursor: null, until, kind: "account" });
+        await ctx.scheduler.runAfter(0, internal.staging.rememberPage, { id, cursor: null, until, kind: "account", leftOut });
         return;
       }
     }
@@ -1043,9 +1058,12 @@ export const promotePage = internalQuery({
   args: { jobId: v.id("backgroundJobs"), kind: v.union(v.literal("account"), v.literal("contact")), cursor: v.union(v.string(), v.null()) },
   handler: async (ctx, a) => {
     const run = await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", a.jobId)).unique();
-    const page = await ctx.db.query("stagedRecords")
-      .withIndex("by_jobId_and_kind_and_key", (q) => q.eq("jobId", a.jobId).eq("kind", a.kind))
-      .paginate({ numItems: PROMOTE_PAGE, cursor: a.cursor });
+    const rows = ctx.db.query("stagedRecords");
+    // A handful of ticks is a page or two however much the search found.
+    const page = await (run?.approval?.peopleFirst && (run.approval.selection as Selection).only === "picked"
+      ? rows.withIndex("by_jobId_and_choice_and_kind", (q) => q.eq("jobId", a.jobId).eq("choice", "in").eq("kind", a.kind))
+      : rows.withIndex("by_jobId_and_kind_and_key", (q) => q.eq("jobId", a.jobId).eq("kind", a.kind))
+    ).paginate({ numItems: PROMOTE_PAGE, cursor: a.cursor });
     return { run, rows: page.page, next: page.isDone ? null : page.continueCursor };
   },
 });
@@ -1087,13 +1105,27 @@ async function checkSelection(ctx: QueryCtx, access: Access, jobId: Id<"backgrou
   if (!checkContacts && !checkCompanies) return;
 
   // Cells don't describe optional fields. Bound the admission read and fail closed when we cannot verify all of them.
-  const contactsOnly = !checkCompanies && (selection.only === "picked" || !selection.keywords?.company);
-  const rows = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key", q => {
-    const run = q.eq("jobId", jobId);
-    return contactsOnly ? run.eq("kind", "contact") : run;
-  }).take(FIELD_CHECK_MAX + 1);
-  if (rows.length > FIELD_CHECK_MAX) throw new ConvexError("This run is too large to verify your field permissions. Ask an admin to approve it.");
+  const picked = selection.only === "picked";
+  const contactsOnly = !checkCompanies && !selection.keywords?.company;
+  const staged = ctx.db.query("stagedRecords");
+  const rows = await (picked ? staged.withIndex("by_jobId_and_choice_and_kind", q => q.eq("jobId", jobId).eq("choice", "in"))
+    : staged.withIndex("by_jobId_and_kind_and_key", q => {
+      const run = q.eq("jobId", jobId);
+      return contactsOnly ? run.eq("kind", "contact") : run;
+    })).take(FIELD_CHECK_MAX + 1);
+  const tooLarge = "This run is too large to verify your field permissions. Ask an admin to approve it.";
+  if (rows.length > FIELD_CHECK_MAX) throw new ConvexError(tooLarge);
   const companies = rows.filter(r => r.kind === "account");
+  if (picked && checkCompanies) {
+    // A company the CRM already has comes along with its people without a tick of its own.
+    const ticked = new Set(companies.map(r => r.domain));
+    const others = [...new Set(rows.flatMap(r => r.kind === "contact" && !ticked.has(r.accountDomain) ? r.accountDomain! : []))];
+    if (others.length > COMPANY_CHECK_MAX) throw new ConvexError(tooLarge);
+    for (const domain of others) {
+      const company = await stagedCompany(ctx, jobId, domain);
+      if (company) companies.push(company);
+    }
+  }
   const kept = selected(rows, companies, selection);
   const contacts = kept.filter(r => r.kind === "contact");
   const domains = new Set(contacts.map(r => r.accountDomain));
@@ -1117,8 +1149,11 @@ function approvalDetail(receipt: Receipt, status: Doc<"backgroundJobs">["status"
   return status === "completed" ? `${receiptText(receipt)}. Existing records only gained missing fields.` : `${receiptText(receipt)}…`;
 }
 
-/** Write one page's rows. Answers the CRM record each accepted row became; the service says so per row it accepted, in order. */
-async function writePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">, kind: StagedKind, rows: Row[], access: Access): Promise<{ landed: Landed[]; refused: Id<"stagedRecords">[] }> {
+/**
+ * Write one page's rows. Answers the CRM record each accepted row became; the service says so per row it accepted, in order.
+ * A batch replays within its approval and the ones that continue it (`batch`). A later add matches what is there by identity, and writes again what someone deleted in between.
+ */
+async function writePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">, batch: Id<"backgroundJobs">, kind: StagedKind, rows: Row[], access: Access): Promise<{ landed: Landed[]; refused: Id<"stagedRecords">[] }> {
   const scope = (object: StagedKind) => {
     const owners = scopeFor(access, object);
     return owners ? { field: "ownerId" as const, owners: [...owners.owners], unowned: owners.unowned } : undefined;
@@ -1132,10 +1167,10 @@ async function writePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">
     let result;
     if (kind === "account") {
       const records = group.map(accountInput);
-      result = await client.upsertAccounts(ws, { ...common, records, idempotencyKey: batchKey(`approve:${jobId}`, "a", records) });
+      result = await client.upsertAccounts(ws, { ...common, records, idempotencyKey: batchKey(`approve:${batch}`, "a", records) });
     } else {
       const records = group.map(contactInput);
-      result = await client.upsertContacts(ws, { ...common, records, contactScope: scope("contact"), idempotencyKey: batchKey(`approve:${jobId}`, "c", records) });
+      result = await client.upsertContacts(ws, { ...common, records, contactScope: scope("contact"), idempotencyKey: batchKey(`approve:${batch}`, "c", records) });
     }
     const rejected = new Set((result.rejected ?? []).map(r => r.index));
     const accepted = group.filter((_, i) => !rejected.has(i));
@@ -1167,30 +1202,36 @@ export const promote = internalAction({
       }
       if (run.approval.jobId !== approvalJobId) return null;
       const selection = run.approval.selection as Selection;
-      if (a.kind === "account" && needsPeople(selection)) {
-        await ctx.scheduler.runAfter(0, internal.staging.promote, { jobId: a.jobId, approvalJobId, ...receipt, kind: "contact", cursor: null });
-        return null;
-      }
+      // Companies kept only for their people are written with them.
+      const nothingAlone = a.kind === "account" && needsPeople(selection);
       const companies = a.kind === "contact" && rows.length
         ? await ctx.runQuery(internal.staging.stagedAccounts, { jobId: a.jobId, domains: [...new Set(rows.map(r => r.accountDomain!))] })
         : [];
-      const kept = selected(rows, companies, selection);
+      const toWrite = (r: Row) => r.landedIn !== approvalJobId;
+      const kept = nothingAlone ? [] : selected(rows, companies, selection).filter(toWrite);
       const contacts = a.kind === "contact" ? kept : [];
       const domains = new Set(contacts.map(r => r.accountDomain));
-      const accounts = a.kind === "account" ? kept
-        : companies.filter(r => domains.has(r.domain) && (needsPeople(selection) || !selected([r], [r], selection).length));
+      const accounts = a.kind === "account" ? kept : companies.filter(r => domains.has(r.domain) && toWrite(r));
 
       // Authorize the whole page before the first write, including companies carried by contacts.
-      const access = await ctx.runQuery(internal.staging.approverAccess, { orgId: run.orgId, userId: run.approval.byUserId });
-      if (accounts.length) checkUpsert(access, "account", accounts);
-      if (contacts.length) checkUpsert(access, "contact", contacts);
-      const companiesWritten = await writePage(ctx, run.orgId, a.jobId, "account", accounts, access);
-      const peopleWritten = await writePage(ctx, run.orgId, a.jobId, "contact", contacts, access);
+      const { orgId, approval: { byUserId: userId } } = run;
+      const authorize = async () => {
+        const access = await ctx.runQuery(internal.staging.approverAccess, { orgId, userId });
+        if (accounts.length) checkUpsert(access, "account", accounts);
+        if (contacts.length) checkUpsert(access, "contact", contacts);
+        return access;
+      };
+      const access = await authorize();
+      const batch = run.approval.batch ?? a.jobId;
+      const companiesWritten = await writePage(ctx, run.orgId, a.jobId, batch, "account", accounts, access);
+      const peopleWritten = await writePage(ctx, run.orgId, a.jobId, batch, "contact", contacts, accounts.length && contacts.length ? await authorize() : access);
       // A company that comes along for its people, and that the selection itself doesn't keep, isn't one the person chose: it isn't counted.
       const counted = new Set(selected(accounts, accounts, selection).map(r => r._id));
+      // One refused beside its people is counted where the companies have pages of their own.
+      const final = a.kind === "account" || needsPeople(selection);
       await ctx.runMutation(internal.staging.finishPage, {
-        jobId: a.jobId, approvalJobId, kind: a.kind, next,
-        refused: receipt.refused + peopleWritten.refused.length + companiesWritten.refused.filter(id => counted.has(id)).length,
+        jobId: a.jobId, approvalJobId, kind: a.kind, next: nothingAlone ? null : next,
+        refused: receipt.refused + peopleWritten.refused.length + (final ? companiesWritten.refused.filter(id => counted.has(id)).length : 0),
         refusedRows: peopleWritten.refused,
         landed: [...companiesWritten.landed.filter(l => counted.has(l.row)), ...peopleWritten.landed],
       });
@@ -1234,8 +1275,15 @@ export const finishPage = internalMutation({
     }
     for (const row of a.refusedRows) if (await ctx.db.get(row)) await ctx.db.patch(row, { refused: true });
     const receipt = { added, refused: a.refused };
-    if (!a.next && a.kind === "contact") {
-      await settle(ctx, { jobId: a.jobId, approvalJobId: a.approvalJobId, ...receipt });
+    // People come first, with their companies: an ICP that names a buyer leaves a company out until one is there.
+    const last = run.approval!.peopleFirst ? "account" as const : "contact" as const;
+    if (!a.next && a.kind === last) {
+      const ending = { jobId: a.jobId, approvalJobId: a.approvalJobId, ...receipt };
+      if ((run.approval!.selection as Selection).only === "picked") {
+        // Counted here: if this answer gets lost, the page that runs again finds its rows landed.
+        await ctx.db.patch(job._id, { counters: receipt, updatedAt: Date.now() });
+        await ctx.scheduler.runAfter(0, internal.staging.settlePicked, { ...ending, cursor: null });
+      } else await settle(ctx, ending);
       return null;
     }
     const phase = job.phases[0];
@@ -1245,7 +1293,39 @@ export const finishPage = internalMutation({
       phases: run.newRows ? job.phases : [{ ...phase, count: added, done: added }],
       updatedAt: Date.now(),
     });
-    await ctx.scheduler.runAfter(0, internal.staging.promote, { jobId: a.jobId, approvalJobId: a.approvalJobId, ...receipt, kind: a.next ? a.kind : "contact", cursor: a.next });
+    await ctx.scheduler.runAfter(0, internal.staging.promote, { jobId: a.jobId, approvalJobId: a.approvalJobId, ...receipt, kind: a.next ? a.kind : last, cursor: a.next });
+    return null;
+  },
+});
+
+/**
+ * Everyone picked is in the CRM now: their ticks go and they read as already there, a page at a time, and then the
+ * review opens again for the rest. An add that failed keeps its ticks, so adding again finishes it.
+ */
+export const settlePicked = internalMutation({
+  args: { jobId: v.id("backgroundJobs"), approvalJobId: v.id("backgroundJobs"), cursor: v.union(v.string(), v.null()), ...receiptArgs },
+  handler: async (ctx, { cursor, ...a }) => {
+    const run = await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", a.jobId)).unique();
+    if (run?.state !== "approving" || run.approval?.jobId !== a.approvalJobId) return null;
+    const page = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_landedIn_and_kind", (q) => q.eq("jobId", a.jobId).eq("landedIn", a.approvalJobId))
+      .paginate({ numItems: PROMOTE_PAGE, cursor });
+    const cells = new Map<string, Required<CellChange>>();
+    const move = (cell: string, by: 1 | -1, choice?: Choice) => {
+      const sum = cells.get(cell) ?? { count: 0, out: 0, in: 0 };
+      sum.count += by;
+      if (choice) sum[choice] += by;
+      cells.set(cell, sum);
+    };
+    for (const r of page.page) {
+      const cell = cellKey(r.kind, { ...dimsOf(r), existing: true });
+      move(cellKey(r.kind, dimsOf(r)), -1, r.choice);
+      move(cell, 1);
+      await ctx.db.patch(r._id, { choice: undefined, existing: true, cell });
+    }
+    for (const [cell, by] of cells) await changeCell(ctx, a.jobId, cell, by);
+    if (page.isDone) return settle(ctx, a);
+    await ctx.db.patch(a.approvalJobId, { updatedAt: Date.now() });
+    await ctx.scheduler.runAfter(0, internal.staging.settlePicked, { ...a, cursor: page.continueCursor });
     return null;
   },
 });
@@ -1259,11 +1339,11 @@ async function restart(ctx: MutationCtx, jobId: Id<"backgroundJobs">) {
   const run = await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", jobId)).unique();
   const job = run?.state === "approving" && run.approval && !run.approval.named ? await ctx.db.get(run.approval.jobId) : null;
   if (!run?.approval || !job) return null;
-  await ctx.db.patch(run._id, { approval: { ...run.approval, named: true } });
+  await ctx.db.patch(run._id, { approval: { ...run.approval, named: true, peopleFirst: true } });
   // finishPage counts a row once, when it notes where it landed: a count without such rows would count them all again.
   const noted = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_landedIn_and_kind", (q) => q.eq("jobId", jobId).eq("landedIn", job._id)).first();
   await ctx.db.patch(job._id, { updatedAt: Date.now(), ...(noted ? {} : { counters: undefined }) });
-  await ctx.scheduler.runAfter(0, internal.staging.promote, { jobId, approvalJobId: job._id, kind: "account", cursor: null, added: 0 });
+  await ctx.scheduler.runAfter(0, internal.staging.promote, { jobId, approvalJobId: job._id, kind: "contact", cursor: null, added: 0 });
   await ctx.scheduler.runAfter(APPROVAL_QUIET_MS, internal.staging.checkApproval, { jobId, approvalJobId: job._id });
   return null;
 }
@@ -1291,6 +1371,8 @@ export const landed = query({
     return {
       state: run.state, icp: icp ? { key: icp.key, name: icp.name } : null, planned: { accounts, contacts },
       added: job?.counters?.added ?? 0, refused: job?.counters?.refused ?? 0, listed: kept !== null,
+      open: staysOpen(run),
+      stopped: run.state === "ready" || job?.status === "failed",
       // People are only ranked by their company's fit for someone who sees every company (scopedRecordClient.listContacts).
       ranked: !narrowsReads(viewer.access),
     };
@@ -1351,9 +1433,12 @@ async function settle(ctx: MutationCtx, a: { jobId: Id<"backgroundJobs">; approv
   // History waits for success: people whose approval failed aren't in the CRM and must not stay out of the next import.
   // It is read from the staged rows, and a failed approval is added again from them, so one that ends at the deadline keeps them another day.
   const expiresAt = Math.max(run.expiresAt, now + 86_400_000);
-  await ctx.db.patch(run._id, { state: a.error ? "ready" : "approved", expiresAt });
+  const picked = (run.approval.selection as Selection).only === "picked" || undefined;
+  // One that some were picked from before stays as open as it was: it is no review the next import waits for, and nobody discards it.
+  await ctx.db.patch(run._id, a.error ? { state: run.open ? "approved" : "ready", expiresAt }
+    : { state: "approved", expiresAt, open: picked, ...(picked && { choices: (run.choices ?? 0) + 1 }) });
   if (a.added) await markOnboardingStep(ctx, run.orgId, "add_records");
-  if (!a.error) await rememberReview(ctx, { ...run, expiresAt });
+  if (!a.error) await rememberReview(ctx, { ...run, expiresAt }, picked);
   return null;
 }
 
@@ -1412,7 +1497,7 @@ export const expire = internalMutation({
       const due = await ctx.db.query("stagedRuns").withIndex("by_state_and_expiresAt", (q) => q.eq("state", state).lt("expiresAt", now)).take(20);
       for (const run of due) {
         if (state === "ready") await ctx.db.patch(run._id, { state: "discarding" });
-        else await ctx.db.patch(run._id, { expiresAt: Number.MAX_SAFE_INTEGER });
+        else await ctx.db.patch(run._id, { expiresAt: Number.MAX_SAFE_INTEGER, open: undefined });
         await ctx.scheduler.runAfter(0, internal.staging.purge, { jobId: run.jobId });
       }
     }

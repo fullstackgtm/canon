@@ -212,7 +212,7 @@ test("a staged fill tells only a reviewer who sees every record which companies 
   // A receipt belongs on the authorized review, even though the shared tray carries no counts.
   await db.delete("rolePermissions:manager");
   const approvalId = await db.insert("backgroundJobs", { orgId: ORG, status: "processing", phases: [{ key: "add" }] });
-  await db.patch("stagedRuns:r", { state: "approving", approval: { jobId: approvalId, accounts: 2, contacts: 0 } });
+  await db.patch("stagedRuns:r", { state: "approving", approval: { jobId: approvalId, selection: {}, accounts: 2, contacts: 0 } });
   await fn("internal.staging.settleApproval").handler(ctx, { jobId: args.jobId, approvalJobId: approvalId, added: 1, refused: 1 });
   const receipt = (await fn("staging.run").handler(ctx, args)).approval;
   assert.deepEqual([receipt.added, receipt.refused], [1, 1]);
