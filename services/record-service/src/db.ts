@@ -1,6 +1,7 @@
 // Small helpers over @duckdb/node-api plus the per-workspace schema migrations.
 import type { DuckDBConnection, DuckDBValue } from "@duckdb/node-api";
 import { domainMatchSql } from "./contactLinks.ts";
+import { countryKeySql } from "./core/kernel/dimensions.ts";
 import { industryKeySql } from "./core/kernel/industries.ts";
 import { refitSql } from "./upsert.ts";
 
@@ -246,6 +247,20 @@ export const MIGRATIONS: Array<Array<string | (() => string)>> = [
   // 25: "Information Technology" is IT, not Engineering, so the accounts where someone there buys change ICPs. Convex sends
   // again the gates of an ICP that spells the department that way (fitReconciler.ts sweep).
   [() => refitSql()],
+  // 26: a country matches however it is spelled ("USA", "UK", "de"), so accounts that failed an ICP on the spelling pass it.
+  // Stored weights and gates are re-keyed as 10 did for industries, then every account is refit.
+  [
+    `CREATE TABLE icp_country_c AS SELECT ${countryKeySql("k")} AS k, max(w) AS w FROM icp_country GROUP BY 1`,
+    `DELETE FROM icp_country`,
+    `INSERT INTO icp_country SELECT k, w FROM icp_country_c WHERE k IS NOT NULL`,
+    `DROP TABLE icp_country_c`,
+    `CREATE TABLE icp_gate_country_c AS SELECT icp, ${countryKeySql("k")} AS k, max(w) AS w FROM icp_gate_country GROUP BY 1, 2`,
+    `DELETE FROM icp_gate_country`,
+    `INSERT INTO icp_gate_country SELECT icp, k, w FROM icp_gate_country_c WHERE k IS NOT NULL`,
+    `DROP TABLE icp_gate_country_c`,
+    `UPDATE icp_gate_exclude SET k = ${countryKeySql("k")} WHERE dim = 'country' AND ${countryKeySql("k")} IS NOT NULL`,
+    () => refitSql(),
+  ],
 ];
 
 /**

@@ -7,7 +7,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
 import type { AccountInput, IcpWeights, ProspectFacetsBody, ProspectFacetsResult, ProspectLookupBody, ProspectLookupResult, ProspectSearchBody, ProspectSearchResult, SharedCompanyDetail } from "./contract.ts";
-import { NONE, REGION_OF_COUNTRY, SIZE_BANDS, regionOf } from "./core/kernel/dimensions.ts";
+import { countryFilterSql, countryKey, countryNormSql, countrySpellings, noCountrySql, NONE, SIZE_BANDS, regionOf, regionSql } from "./core/kernel/dimensions.ts";
 import { all, compact, lit, one, type Params } from "./db.ts";
 import { HttpError } from "./errors.ts";
 import { industryFilterKeys, industryKey, industrySourceNames } from "./core/kernel/industries.ts";
@@ -22,26 +22,25 @@ export const pdlPath = (dataDir: string) => join(dataDir, "shared", "pdl_compani
 export function fitSql(w: IcpWeights): string {
   const cases = (col: string, m: Record<string, number> | undefined) =>
     m && Object.keys(m).length
-      ? `CASE lower(${col}) ${Object.entries(m).map(([k, v]) => `WHEN ${lit(k.toLowerCase())} THEN ${Number(v)}`).join(" ")} ELSE 0 END`
+      ? `CASE ${col} ${Object.entries(m).map(([k, v]) => `WHEN ${lit(k.toLowerCase())} THEN ${Number(v)}`).join(" ")} ELSE 0 END`
       : "0";
   // Industry weights name canonical industries (1.17.0); the index holds PDL's spellings, so each weight covers every spelling of its key.
   const industries: Record<string, number> = {};
   for (const [k, v] of Object.entries(w.industries ?? {})) {
     for (const name of industrySourceNames(industryKey(k))) industries[name] = Math.max(industries[name] ?? -Infinity, v);
   }
+  const countries: Record<string, number> = {};
+  for (const [k, v] of Object.entries(w.countries ?? {})) {
+    for (const name of countrySpellings(countryKey(k))) countries[name] = Math.max(countries[name] ?? -Infinity, v);
+  }
   const bands = (w.employeeBands ?? []).length
     ? (w.employeeBands ?? []).map((b) => `CASE WHEN employeesMin BETWEEN ${Number(b.min)} AND ${Number(b.max)} THEN ${Number(b.weight)} ELSE 0 END`).join(" + ")
     : "0";
-  return `LEAST(100, GREATEST(0, ${Number(w.base ?? 0)} + ${cases("industry", industries)} + ${cases("country", w.countries)} + ${bands}))`;
+  return `LEAST(100, GREATEST(0, ${Number(w.base ?? 0)} + ${cases("lower(industry)", industries)} + ${cases(countryNormSql("country"), countries)} + ${bands}))`;
 }
 
 /** A PDL row's region, classified exactly as facets() groups it (dimensions.ts regionOf): "other" and "__none__" included. */
-const REGION_OF_ROW = (() => {
-  const byRegion = new Map<string, string[]>();
-  for (const [country, region] of Object.entries(REGION_OF_COUNTRY)) byRegion.set(region, [...(byRegion.get(region) ?? []), country]);
-  const cases = [...byRegion].map(([region, countries]) => `WHEN lower(trim(country)) IN (${countries.map(lit).join(",")}) THEN ${lit(region)}`).join(" ");
-  return `CASE WHEN country IS NULL OR trim(country) = '' THEN '${NONE}' ${cases} ELSE 'other' END`;
-})();
+const REGION_OF_ROW = regionSql("country");
 
 /** A PDL row's size band, by its band's lower bound (what workspace rows store as `employees`). */
 const SIZE_BAND_OF_MIN = `CASE WHEN employeesMin IS NULL THEN '${NONE}' ${SIZE_BANDS.map((b) => `WHEN employeesMin <= ${Math.min(b.max, 2_147_483_647)} THEN '${b.key}'`).join(" ")} ELSE '${NONE}' END`;
@@ -180,8 +179,8 @@ export class PdlIndex {
     }
     if (f.country?.length) {
       const named = f.country.filter((x) => x !== NONE);
-      const ors = named.length ? [`lower(country) IN (${named.map((x) => lit(x.toLowerCase())).join(",")})`] : [];
-      if (f.country.includes(NONE)) ors.push(`country IS NULL OR trim(country) = ''`);
+      const ors = named.length ? [countryFilterSql("country", named)] : [];
+      if (f.country.includes(NONE)) ors.push(noCountrySql("country"));
       parts.push(`(${ors.join(" OR ")})`);
     }
     // 1.19.0: regions as their countries, size bands on the band's lower bound (how workspace rows store PDL sizes).
@@ -211,7 +210,7 @@ export class PdlIndex {
       const groups = new Map<string, number>();
       for (const r of raw) {
         const v = r.k === null || r.k === undefined || String(r.k).trim() === "" ? null : String(r.k);
-        const key = v === null ? NONE : body.groupBy === "industry" ? industryKey(v) : body.groupBy === "region" ? regionOf(v) : v;
+        const key = v === null ? NONE : body.groupBy === "industry" ? industryKey(v) : body.groupBy === "region" ? regionOf(v) : body.groupBy === "country" ? countryKey(v) || NONE : v;
         groups.set(key, (groups.get(key) ?? 0) + Number(r.n));
       }
       const sorted = [...groups].map(([key, count]) => ({ key, count })).sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));

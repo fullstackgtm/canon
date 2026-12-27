@@ -2,7 +2,7 @@ import { ownWords, readReceived } from "../convex/lib/email/replies.ts";
 import { countriesNamed, statesHeadcount } from "../convex/lib/research/companyBasics.ts";
 import { personFrom } from "../convex/lib/research/webProspects.ts";
 import { guessAddress } from "../convex/lib/research/reachPerson.ts";
-import { COUNTRY_NAME_BY_ISO } from "../modules/kernel/dimensions.ts";
+import { COUNTRY_NAME_BY_ISO, countryKey, countrySpellings } from "../modules/kernel/dimensions.ts";
 import { createSalesforceConnector } from "../engine/src/connectors/salesforce.ts";
 import { automaticMerge } from "../convex/lib/objects/automaticMerge.ts";
 import { rankCalls, type CallFacts } from "../convex/lib/callList.ts";
@@ -1151,6 +1151,21 @@ test("prospect preview agrees with ICP gates and missing required fields never p
       const missing = (Object.keys(gate.industries).length > 0 && !row.industry) || (Object.keys(gate.countries).length > 0 && !row.country) || (gate.employees.length > 0 && row.employees === undefined);
       if (missing) assert.notEqual(previewScore(row, [gate]).status, "fits");
     }
+  }, settings);
+});
+
+test("an account fits an ICP for its country in every spelling, and one for no other country", async () => {
+  const { gatedFit } = await import("../convex/lib/icpGates.ts");
+  const names = Object.values(COUNTRY_NAME_BY_ISO);
+  hegel.test((tc) => {
+    const [own, other] = [tc.draw(gs.sampledFrom(names)), tc.draw(gs.sampledFrom(names))];
+    const said = tc.draw(gs.sampledFrom(countrySpellings(own)));
+    const country = tc.draw(gs.sampledFrom([said, said.toUpperCase(), ` ${said} `, said.length <= 3 ? `${[...said.toUpperCase()].join(".")}.` : said]));
+    assert.equal(countryKey(country), own);
+    assert.equal(countryKey(own), own);
+    const gate = (id: string, name: string, over = {}) => ({ id, base: 10, max: 20, industries: {}, countries: { [name]: 10 }, employees: [], excludeCountries: [], excludeIndustries: [], custom: [], ...over });
+    const fit = gatedFit({ country }, [gate("own", own), gate("other", other), gate("not", own, { countries: {}, excludeCountries: [own] })]);
+    assert.deepEqual("icpIds" in fit && fit.icpIds, own === other ? ["other", "own"] : ["own"]);
   }, settings);
 });
 

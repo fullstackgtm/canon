@@ -1,3 +1,4 @@
+import { countryWeight } from "../../modules/kernel/dimensions.ts";
 import { industryWeight } from "../../modules/kernel/industries.ts";
 import type { IcpWeights } from "./recordContract.ts";
 
@@ -8,9 +9,8 @@ import type { IcpWeights } from "./recordContract.ts";
  */
 export function fitUnderWeights(row: { industry?: string; country?: string; employees?: number }, w: IcpWeights): number {
   let pts = w.base ?? 0;
-  const ctry = (row.country ?? "").toLowerCase();
   pts += industryWeight(w.industries, row.industry) ?? 0;
-  for (const [k, v] of Object.entries(w.countries ?? {})) if (k.toLowerCase() === ctry) pts += v;
+  pts += countryWeight(w.countries, row.country) ?? 0;
   if (row.employees !== undefined) for (const b of w.employeeBands ?? []) if (row.employees >= b.min && row.employees <= b.max) pts += b.weight;
   return Math.min(100, Math.max(0, pts)) / 100;
 }

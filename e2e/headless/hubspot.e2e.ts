@@ -16,7 +16,7 @@ test("HubSpot private-token connect, import, external rename resync, and read-on
   await canon.twins.reset({
     hubspot: {
       companies: [
-        { id: companyId, properties: { name: name("Alpha"), domain: `alpha-${id}.example`, industry: "COMPUTER_SOFTWARE", numberofemployees: "120", lifecyclestage: "customer" } },
+        { id: companyId, properties: { name: name("Alpha"), domain: `alpha-${id}.example`, industry: "COMPUTER_SOFTWARE", numberofemployees: "120", country: "USA", lifecyclestage: "customer" } },
         { id: `6${id}`, properties: { name: name("Beta"), domain: `beta-${id}.example`, industry: "FINANCIAL_SERVICES", numberofemployees: "45", lifecyclestage: "lead" } },
       ],
       contacts: [
@@ -63,6 +63,15 @@ test("HubSpot private-token connect, import, external rename resync, and read-on
     return [account.customerStatus ?? null, account.isCustomer];
   };
   assert.deepEqual(await Promise.all([alpha.id, betas[0].id].map(saidOf)), [["customer", true], [null, false]]);
+  // Its country comes as HubSpot spells it, and "USA" fits an ICP for the United States.
+  const icpId = await canon.client.mutation(api.icps.create, { name: name("US"), query: "country:us", active: true });
+  const fitted = await canon.eventually("Alpha in the ICP for its country", async () => {
+    const { account } = await canon.client.action(api.records.get, { id: alpha.id });
+    return account.icpIds?.includes(icpId) && account;
+  }, 60_000);
+  assert.equal(fitted.country, "USA");
+  assert.ok(!(await canon.client.action(api.records.get, { id: betas[0].id })).account.icpIds?.includes(icpId));
+  await canon.client.mutation(api.icps.remove, { icpId });
 
   const checkImport = async () => {
     const people = await canon.eventually("both HubSpot contacts", async () => {

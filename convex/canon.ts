@@ -1057,13 +1057,17 @@ export async function saveParty(ctx: MutationCtx, p: {
   deferMirror?: true;
   /** Append the values even where the source already said them (writeParty `reassert`). */
   reassert?: true;
+  /** Fields this CRM's last seen snapshot may still say (writeParty `reread`). */
+  reread?: readonly string[];
+  /** Fields whose blank only takes back what this CRM record itself said (writeParty `ownBlanks`). */
+  ownBlanks?: readonly string[];
 }): Promise<PartyWriteResult & { entityId: Id<"canonEntities"> }> {
   const entityId = "entityId" in p.identity ? p.identity.entityId : await partyEntity(ctx, p.orgId, p.object, p.identity);
   const out = await writeParty(partyStores(ctx), {
     orgId: p.orgId, object: p.object, streamId: entityId, now: p.now ?? Date.now(),
     source: p.source, values: p.values, ...(p.evidence !== undefined ? { evidence: p.evidence } : {}),
     seed: async () => (p.seed === undefined ? identitySeed(ctx, entityId) : p.seed),
-    ...(p.deferMirror ? { deferMirror: true as const } : {}), ...(p.reassert ? { reassert: true as const } : {}),
+    ...(p.deferMirror ? { deferMirror: true as const } : {}), ...(p.reassert ? { reassert: true as const } : {}), ...(p.reread ? { reread: p.reread } : {}), ...(p.ownBlanks ? { ownBlanks: p.ownBlanks } : {}),
   });
   if (p.source.kind === "user" && out.result.status !== "invalid") await letGoFollowed(ctx, p.orgId, p.object, entityId, Object.keys(p.values));
   return { ...out, entityId };
@@ -1128,14 +1132,20 @@ async function sayCrmCustomer(ctx: MutationCtx, row: Doc<"crmAccounts">, provide
   await say(kind === "salesforce" || kind === "hubspot" ? { kind, crmId: ref.slice(`${ID.crmAccount(kind)}:`.length) } : { kind: "import", ref, actorId: "canon" }, left.value, now + 1);
 }
 
-/** Record a crmAccounts row a sync just wrote. Call it in the same mutation, after the insert or patch. */
+/**
+ * Record a crmAccounts row a sync just wrote. Call it in the same mutation, after the insert or patch. A HubSpot company
+ * with no country clears only the one HubSpot gave; the regular Salesforce sync doesn't read a country, so it says nothing.
+ */
 export async function saveCrmAccount(ctx: MutationCtx, row: Doc<"crmAccounts">, extra: PartyValues = {}, opts: { deferMirror?: true } = {}) {
   const provider = crmProvider(row.provider);
   if (!provider) return null;
   const out = await saveParty(ctx, {
     orgId: row.orgId, object: "account", seed: null, ...opts,
     identity: crmAccountIdentity(row, provider),
-    source: { kind: provider, crmId: row.crmId, rawData: row.rawData }, values: crmAccountValues(row),
+    source: { kind: provider, crmId: row.crmId, rawData: row.rawData }, values: { ...(provider === "hubspot" ? { country: null } : {}), ...crmAccountValues(row) },
+    ownBlanks: ["country"],
+    // Not always read: a company unchanged in its CRM since the last sync still says its country.
+    reread: ["country"],
   });
   // What a record says of being a customer and a portal import's further values (custom properties), with no snapshot time, as saveCrmContact writes them.
   const customerStatus = crmCustomerStatus(provider, row.rawData);

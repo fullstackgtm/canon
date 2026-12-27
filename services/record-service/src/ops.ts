@@ -6,7 +6,7 @@ import type {
 } from "./contract.ts";
 import { all, compact, lit, one, type Params } from "./db.ts";
 import { showsNewAddress } from "./core/canon/policy.ts";
-import { NONE, REGION_OF_COUNTRY, SIZE_BANDS } from "./core/kernel/dimensions.ts";
+import { countryFilterSql, countryKey, countryKeySql, noCountrySql, NONE, regionSql, SIZE_BANDS } from "./core/kernel/dimensions.ts";
 import { industryFilterKeys, industryFilterSql, industryKey, industryKeySql } from "./core/kernel/industries.ts";
 import { SENIORITY, classifyTitleSql } from "./core/kernel/titles.ts";
 import { HttpError } from "./errors.ts";
@@ -45,22 +45,12 @@ const HISTORY_COLS = `seq, object, id, field, oldValue, newValue, actorId, sourc
 // ---------- TAM dimensions (1.4.0) ----------
 
 const SIZE_BAND_SQL = `CASE WHEN employees IS NULL THEN '${NONE}' ${SIZE_BANDS.map((b) => `WHEN employees <= ${Math.min(b.max, 2_147_483_647)} THEN '${b.key}'`).join(" ")} ELSE '${NONE}' END`;
-const COUNTRIES_BY_REGION = Object.entries(REGION_OF_COUNTRY).reduce<Record<string, string[]>>((acc, [c, r]) => ((acc[r] ??= []).push(c), acc), {});
-const REGION_SQL = `CASE WHEN country IS NULL OR trim(country) = '' THEN '${NONE}' ${Object.entries(COUNTRIES_BY_REGION)
-  .map(([r, cs]) => `WHEN lower(trim(country)) IN (${cs.map(lit).join(",")}) THEN '${r}'`).join(" ")} ELSE 'other' END`;
+const REGION_SQL = regionSql("country");
 const INDUSTRY_KEY = industryKeySql("industry");
 /** An AI field's accepted answer, lowercased, "__none__" when not answered; the slug matches FIELD_SLUG_RE, so the path needs no escaping. */
 const fieldSql = (slug: string) => `coalesce(lower(json_extract_string(custom, '$."custom.${slug}"')), '${NONE}')`;
 /** traits is a JSON object text column; keys match TRAIT_KEY_RE, so the path needs no escaping. */
 const traitSql = (key: string) => `coalesce(json_extract_string(traits, '$."${key}"'), '${NONE}')`;
-
-/** Case-insensitive `IN`, where "__none__" also matches NULL. */
-function inWithNone(col: string, values: string[]): string {
-  const rest = values.filter((v) => v !== NONE);
-  const parts = rest.length ? [`lower(${col}) IN (${rest.map((x) => lit(x.toLowerCase())).join(",")})`] : [];
-  if (values.includes(NONE)) parts.push(`${col} IS NULL`);
-  return `(${parts.join(" OR ")})`;
-}
 
 /** A visibility scope (CP14, 1.29.0) over `ownerId`, empty read as no owner, as projectionQuery.ts scopeSql reads it. */
 export function legacyScopeSql(scope: { owners: readonly string[]; unowned: boolean }, params: Params, col = "ownerId"): string {
@@ -99,7 +89,12 @@ function whereFor(f: AccountFilter = {}, customer: string): { sql: string; param
     if (keys.includes(NONE)) ors.push(`industry IS NULL OR trim(industry) = ''`);
     parts.push(`(${ors.join(" OR ")})`);
   }
-  if (f.country?.length) parts.push(inWithNone("country", f.country));
+  if (f.country?.length) {
+    const named = f.country.filter((v) => v !== NONE);
+    const ors = named.length ? [countryFilterSql("country", named)] : [];
+    if (f.country.includes(NONE)) ors.push(noCountrySql("country"));
+    parts.push(`(${ors.join(" OR ")})`);
+  }
   if (f.sizeBand?.length) parts.push(`(${SIZE_BAND_SQL}) IN (${f.sizeBand.map(lit).join(",")})`);
   if (f.region?.length) parts.push(`(${REGION_SQL}) IN (${f.region.map(lit).join(",")})`);
   for (const [key, values] of Object.entries(f.traits ?? {})) parts.push(`${traitSql(key)} IN (${values.map(lit).join(",")})`);
@@ -198,7 +193,7 @@ export async function countSegment(ws: Workspace, filter: AccountFilter): Promis
 function groupExpr(dim: FacetDimension): string {
   switch (dim) {
     case "industry": return `coalesce(${INDUSTRY_KEY}, '${NONE}')`;
-    case "country": return `coalesce(lower(country), '${NONE}')`;
+    case "country": return `coalesce(${countryKeySql("country")}, '${NONE}')`;
     case "sizeBand": return SIZE_BAND_SQL;
     case "region": return REGION_SQL;
     // The accounts list chart (1.57.0): fit in tenths (0-9, 100 in the top one), size band and status as one key.
@@ -422,8 +417,8 @@ export async function rescore(ws: Workspace, icp: IcpWeights, version?: number, 
     }
     await c.run(`DELETE FROM icp_meta; DELETE FROM icp_industry; DELETE FROM icp_country; DELETE FROM icp_employees;`);
     await c.run(`INSERT INTO icp_meta (base, version) VALUES ($b, $v)`, { b: icp.base ?? 0, v: version ?? null });
-    for (const [k, w] of canonicalWeights(icp.industries)) await c.run(`INSERT INTO icp_industry VALUES ($k, $w)`, { k, w });
-    for (const [k, w] of Object.entries(icp.countries ?? {})) await c.run(`INSERT INTO icp_country VALUES ($k, $w)`, { k: k.toLowerCase(), w });
+    for (const [k, w] of weightsByKey(icp.industries, industryKey)) await c.run(`INSERT INTO icp_industry VALUES ($k, $w)`, { k, w });
+    for (const [k, w] of weightsByKey(icp.countries, countryKey)) await c.run(`INSERT INTO icp_country VALUES ($k, $w)`, { k, w });
     for (const b of icp.employeeBands ?? []) await c.run(`INSERT INTO icp_employees VALUES ($lo, $hi, $w)`, { lo: b.min, hi: b.max, w: b.weight });
     await storeGates(c, gates);
     const n = Number((await one(c, `SELECT count(*) AS n FROM accounts`))!.n);
@@ -433,11 +428,11 @@ export async function rescore(ws: Workspace, icp: IcpWeights, version?: number, 
   }, "exclusive");
 }
 
-/** Industry weights keyed by canonical industry (1.17.0); spellings that share a key keep the larger weight. */
-function canonicalWeights(m: Record<string, number> | undefined): Array<[string, number]> {
+/** Weights by canonical industry (1.17.0) or country; spellings that share a key keep the larger weight. */
+function weightsByKey(m: Record<string, number> | undefined, keyOf: (value: string) => string): Array<[string, number]> {
   const out = new Map<string, number>();
   for (const [k, w] of Object.entries(m ?? {})) {
-    const key = industryKey(k);
+    const key = keyOf(k);
     out.set(key, Math.max(out.get(key) ?? -Infinity, w));
   }
   return [...out];
@@ -447,16 +442,16 @@ async function storeGates(c: DuckDBConnection, gates: IcpGate[]) {
   await c.run(`DELETE FROM icp_gate; DELETE FROM icp_gate_industry; DELETE FROM icp_gate_country; DELETE FROM icp_gate_employees;
     DELETE FROM icp_gate_exclude; DELETE FROM icp_gate_custom; DELETE FROM icp_gate_buyer;`);
   for (const g of gates) {
-    const industries = canonicalWeights(g.industries);
-    const countries = Object.entries(g.countries);
+    const industries = weightsByKey(g.industries, industryKey);
+    const countries = weightsByKey(g.countries, countryKey);
     await c.run(`INSERT INTO icp_gate VALUES ($icp, $base, $max, $ni, $nc, $ne)`, {
       icp: g.id, base: g.base, max: g.max, ni: industries.length > 0, nc: countries.length > 0, ne: g.employees.length > 0,
     });
     for (const [k, w] of industries) await c.run(`INSERT INTO icp_gate_industry VALUES ($icp, $k, $w)`, { icp: g.id, k, w });
-    for (const [k, w] of countries) await c.run(`INSERT INTO icp_gate_country VALUES ($icp, $k, $w)`, { icp: g.id, k: k.toLowerCase(), w });
+    for (const [k, w] of countries) await c.run(`INSERT INTO icp_gate_country VALUES ($icp, $k, $w)`, { icp: g.id, k, w });
     for (const b of g.employees) await c.run(`INSERT INTO icp_gate_employees VALUES ($icp, $lo, $hi, $w)`, { icp: g.id, lo: b.min, hi: b.max, w: b.weight });
     for (const k of industryFilterKeys(g.excludeIndustries)) await c.run(`INSERT INTO icp_gate_exclude VALUES ($icp, 'industry', $k)`, { icp: g.id, k });
-    for (const k of g.excludeCountries) await c.run(`INSERT INTO icp_gate_exclude VALUES ($icp, 'country', $k)`, { icp: g.id, k: k.toLowerCase() });
+    for (const k of new Set(g.excludeCountries.map(countryKey))) await c.run(`INSERT INTO icp_gate_exclude VALUES ($icp, 'country', $k)`, { icp: g.id, k });
     const buyer = g.buyer ? ([["level", g.buyer.levels], ["department", g.buyer.departments], ["topic", g.buyer.topics], ["title", g.buyer.titles], ["exclude", g.buyer.exclude]] as const) : [];
     for (const [kind, values] of buyer) {
       for (const v of new Set(values.map((x) => x.trim().toLowerCase()).filter(Boolean))) await c.run(`INSERT INTO icp_gate_buyer VALUES ($icp, $kind, $v)`, { icp: g.id, kind, v });

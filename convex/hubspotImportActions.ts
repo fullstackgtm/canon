@@ -798,8 +798,8 @@ export const spotCheck = action({
       const m = mirrorAccount(c, ownerMap);
       return {
         id: c.crmId!, name: c.name,
-        expected: { name: m.name, domain: m.domain?.toLowerCase() ?? null, industry: m.industry ?? null, employees: m.employeeCount ?? null, ownerId: owner(c.ownerId), ...customExpected("account", companyPages[i].properties) },
-        actual: row ? { name: asText(row.values.name), domain: asText(row.values.domain), industry: asText(row.values.industry), employees: asText(row.values.employees), ownerId: asText(row.values.ownerId), ...customActual("account", row.values) } : null,
+        expected: { name: m.name, domain: m.domain?.toLowerCase() ?? null, industry: m.industry ?? null, employees: m.employeeCount ?? null, ...(m.country ? { country: m.country } : {}), ownerId: owner(c.ownerId), ...customExpected("account", companyPages[i].properties) },
+        actual: row ? { name: asText(row.values.name), domain: asText(row.values.domain), industry: asText(row.values.industry), employees: asText(row.values.employees), country: asText(row.values.country), ownerId: asText(row.values.ownerId), ...customActual("account", row.values) } : null,
       };
     }));
 

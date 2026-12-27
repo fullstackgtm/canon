@@ -51,7 +51,7 @@ import type {
 } from "./recordContract.ts";
 import { editRequestKey, RECORDS_EDIT_FIELDS, reusedEditKeyMessage } from "./recordEditFields.ts";
 import type { AnnotateRecord, AnnotateResponse, FacetDimension, FacetGroup, FacetsRequest, FacetsResponse } from "./recordContract.ts";
-import { NONE, regionOf, sizeBandOf } from "../../modules/kernel/dimensions.ts";
+import { countryKey, NONE, regionOf, sameCountry, sizeBandOf } from "../../modules/kernel/dimensions.ts";
 import { fitUnderWeights } from "./fitWeights.ts";
 import { SENIORITY, classifyTitle } from "../../modules/kernel/titles.ts";
 import { industryFilterKeys, industryKey } from "../../modules/kernel/industries.ts";
@@ -189,18 +189,11 @@ const throughAll = (heads: Record<string, number>): ProjectedThrough =>
 
 const lower = (value: string | undefined) => (value ?? "").toLowerCase();
 
-/** Case-insensitive membership where "__none__" matches a missing value (service whereFor). */
-function inWithNone(value: string | undefined, wanted: string[]): boolean {
-  if (!value) return wanted.includes(NONE);
-  const v = value.toLowerCase();
-  return wanted.some((w) => w !== NONE && w.toLowerCase() === v);
-}
-
 /** The value an account groups under for a facet dimension (several for `segment`). */
 export function facetKeys(row: Partial<AccountRow>, dim: FacetDimension): string[] {
   switch (dim) {
     case "industry": return [row.industry?.trim() ? industryKey(row.industry) : NONE];
-    case "country": return [row.country ? row.country.toLowerCase() : NONE];
+    case "country": return [countryKey(row.country ?? "") || NONE];
     case "sizeBand": return [sizeBandOf(row.employees)];
     case "fitChart": return [`${row.fit === undefined || row.fit === null ? NONE : Math.min(Math.floor(row.fit * 10), 9)}|${sizeBandOf(row.employees)}|${row.status ?? "new"}`];
     case "region": return [regionOf(row.country)];
@@ -276,7 +269,7 @@ export function matchesFilter(row: AccountRow | (AccountInput & { fit?: number }
     const keys = industryFilterKeys(filter.industry);
     if (!keys.includes(row.industry?.trim() ? industryKey(row.industry) : NONE)) return false;
   }
-  if (filter.country?.length && !inWithNone(row.country, filter.country)) return false;
+  if (filter.country?.length && !filter.country.some((c) => (c === NONE ? !countryKey(row.country ?? "") : sameCountry(c, row.country)))) return false;
   if (filter.sizeBand?.length && !filter.sizeBand.includes(sizeBandOf(row.employees))) return false;
   if (filter.region?.length && !filter.region.includes(regionOf(row.country))) return false;
   for (const [key, values] of Object.entries(filter.traits ?? {})) {

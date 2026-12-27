@@ -1818,6 +1818,7 @@ export function hubspotAccount(company: any, mappings?: FieldMappings): Canonica
     annualRevenue: numberOrUndefined(
       readMapped("accounts", "annualRevenue", "annualrevenue"),
     ),
+    country: stringOrUndefined(readMapped("accounts", "country", "country")),
     ownerId: stringOrUndefined(
       readMapped("accounts", "ownerId", "hubspot_owner_id"),
     ),

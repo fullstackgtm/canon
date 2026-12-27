@@ -185,7 +185,7 @@ describe("territory tree overlaps", () => {
     const ov = Object.fromEntries(r.overlaps.map((o) => [`${o.a}|${o.b}`, o.accounts]));
     assert.deepEqual(ov, { "us|usde": 100, "us|all": 100, "usde|all": 200 });
     // "all" holds only what the earlier siblings did not take: the gb rows.
-    assert.deepEqual(r.cells?.map((c) => [c.key.country, c.accounts]), [["gb", 100]]);
+    assert.deepEqual(r.cells?.map((c) => [c.key.country, c.accounts]), [["united kingdom", 100]]);
   });
 });
 

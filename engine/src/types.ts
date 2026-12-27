@@ -237,6 +237,8 @@ export type CanonicalAccount = {
   ownerId?: string;
   employeeCount?: number;
   annualRevenue?: number;
+  /** As the CRM writes it ("USA", "US", "United States"). */
+  country?: string;
   lastActivityAt?: string;
   lastSyncAt?: string;
   /** Provider-native payload escape hatch. Never read by audit rules. */
