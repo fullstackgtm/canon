@@ -1,8 +1,9 @@
 // A member's booking link as strangers use it, over HTTP: free times from their calendar (the twin), one slot for one
-// visitor, the buyer on the meeting, once, and what a link says when it can't be used.
+// visitor, the buyer on the meeting, once, the meeting in the member's own calendar, and what a link says when it can't be used.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createDriver } from "./driver.ts";
+import { plannedUid } from "../../convex/lib/calendar/uid.ts";
 import { api, nextUrl, runId } from "./harness.ts";
 
 const DAY = 86_400_000, HALF_HOUR = 30 * 60_000;
@@ -12,7 +13,7 @@ type Home = { ahead: Array<{ id: string; booked: boolean; notes: string; person:
 test("a stranger books one free time, and the meeting with them is ready to invite them to", { timeout: 180_000 }, async () => {
   const canon = createDriver(), id = runId(), base = nextUrl();
   const path = `/calendar/ical/me-${id}%40twin.example/private-${id}/basic.ics`, rep = `me-${id}@twin.example`;
-  await canon.twins.reset({ unipile: {}, calendar: {} });
+  await canon.twins.reset({ unipile: {}, calendar: {}, outbound: {} });
   const stamp = (at: number) => new Date(at).toISOString().replace(/[-:]|\.\d{3}/g, "");
   // All of the third day from now is taken by something nobody may learn of.
   const taken = Math.floor(Date.now() / DAY) * DAY + 3 * DAY;
@@ -83,10 +84,24 @@ test("a stranger books one free time, and the meeting with them is ready to invi
   const home = async (meetingId: string) => ((await canon.client.action(api.meetings.forHome, {})) as Home).ahead.find((m) => m.id === meetingId);
   const kim = await canon.eventually("Kim's meeting, ready to invite them to", async () => { const m = await home(won.meeting!.id); return m?.booked && m.told.due === "invite" && m.told.mayTell && m; }, 60_000);
   assert.deepEqual([kim.person?.id, kim.company?.id], [contactId, accountId]);
+  // In the member's own calendar by itself, with nothing a stranger typed, also after it changed.
+  const own = async (id: string) => (await canon.twins.ownCalendar()).get(plannedUid(id));
+  const first = await canon.eventually("it in the member's own calendar", () => own(kim.id), 60_000);
+  assert.deepEqual([first.title, first.location], ["Meeting booked from your link", settings.location]);
+  assert.doesNotMatch(first.text + first.subject, /Kim|Birch/);
   const look = await canon.client.action(api.meetingInvitations.look, { meetingId: kim.id, zone: "UTC" }), [step] = look.steps;
   await canon.client.action(api.meetingInvitations.send, { meetingId: kim.id, zone: "UTC", accountId: step.from.accountId, to: step.to, subject: step.subject, body: step.body });
   const sent = ((await canon.twins.state("unipile")).emails as Array<{ folders: string[]; to_attendees: Array<{ identifier: string }> }>).filter((e) => e.folders.includes("SENT"));
   assert.deepEqual(sent.map((e) => e.to_attendees.map((t) => t.identifier)), [[known]], "only the invitation that was pressed for goes out");
+  assert.equal((await canon.client.action(api.objects.writeScoped, { object: "meeting", streamId: kim.id, values: { title: "Kim Novak on pricing", location: "Room 5" } })).status, "applied");
+  const named = await canon.eventually("its new place, in the same event", async () => { const e = await own(kim.id); return e && e.location !== first.location && e; }, 60_000);
+  assert.deepEqual([named.title, named.location, named.sequence > first.sequence], [first.title, "Room 5", true]);
+  // The calendar shows it, and Canon reads that back as the meeting it is.
+  const shows = async () => (await canon.client.query(api.ownCalendar.mine, { meetingIds: [kim.id] })).copies[0].state as string;
+  await canon.eventually("the email's end", async () => (await shows()) === "sent", 30_000);
+  await canon.twins.calendarLink(path, calendar.replace("END:VCALENDAR", `${/BEGIN:VEVENT[^]*END:VEVENT/.exec(named.text)![0]}\r\nEND:VCALENDAR`));
+  await canon.client.action(api.calendarFeedActions.connect, { link: `https://calendar.google.com${path}` });
+  await canon.eventually("it seen in their calendar", async () => (await shows()) === "in", 60_000);
   const ola = await canon.eventually("Ola's meeting", async () => { const m = await home(second.meeting!.id); return m?.person && m; }, 60_000);
   assert.equal(ola.person!.email, stranger);
   assert.ok(ola.company);

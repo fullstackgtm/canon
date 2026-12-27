@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { CalendarPlus, Check, ClipboardList } from "lucide-react";
+import { CalendarPlus, Check, ClipboardList, Video } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
+import { joinLink } from "../../../../convex/lib/calendar/ownCopy";
 import { meetingsOn } from "../../../../convex/lib/homeOrder";
 import type { HomeMeeting, HomeMeetings } from "../../../../convex/meetings";
 import { BringCall } from "@/components/crm/bring-call";
@@ -13,6 +14,7 @@ import { DealNext } from "@/components/crm/what-next";
 import { LogActivity, NEXT_STEPS } from "@/components/crm/log-activity";
 import { WriteTo } from "@/components/crm/write-to";
 import { MeetingInvitation } from "@/components/crm/meeting-invitation";
+import { InOwnCalendar, OutOfOwnCalendar } from "@/components/crm/own-calendar";
 import { CalendarPanel, localInput, meetingTime, TimeZoneNote, WENT } from "@/components/crm/meeting-plan";
 import { announceRecordsSaved, RecordLink } from "@/components/records/record-context";
 import { useProjectedRead } from "@/components/records/use-projected-read";
@@ -125,8 +127,8 @@ export function NextMeetings({ meetings, untold, say }: { meetings: readonly Hom
 
 /** Telling whoever still has a meeting that was called off. Without an invitation from Canon there is nobody Canon can tell. */
 const CalledOff = ({ id, version, name }: { id: string; version: number; name: string }) => (
-  <MeetingInvitation key={version} meetingId={id} name={name} otherwise={<p className="text-muted-foreground">Canon has not told {name}. If it is in your calendar, cancel it there too.</p>}>
-    <p className="text-muted-foreground">If it is in your own calendar, take it out there too.</p>
+  <MeetingInvitation key={version} meetingId={id} name={name} otherwise={<><p className="text-muted-foreground">Canon has not told {name}.</p><OutOfOwnCalendar meetingId={id} /></>}>
+    <OutOfOwnCalendar meetingId={id} />
   </MeetingInvitation>
 );
 
@@ -139,8 +141,6 @@ function Untold({ meetings }: { meetings: readonly HomeMeeting[] }) {
     {open === m.id && <CalledOff id={m.id} version={m.version} name={m.person?.name ?? "anyone"} />}
   </li>)}</ul>;
 }
-
-const webAddress = (location: string) => (/^https?:\/\/\S+$/i.test(location) ? location : null);
 
 /** Who it is with and what it is about, each a link to its record. */
 function Who({ meeting: { person, company, deal } }: { meeting: HomeMeeting }) {
@@ -176,7 +176,9 @@ function Asked({ meeting, busy, mayAnswer, inRow, onBusy, onAnswer }: { meeting:
     return () => { tell.current?.(false); };
   }, [preparing]);
   const tells = told.mayTell && told.due !== null && (told.due === "cancel" || Boolean(person));
-  const url = location && webAddress(location);
+  const url = joinLink(location);
+  // The way in is wanted on the day itself.
+  const join = url && (state === "now" || (state === "ahead" && localDay(new Date(startAt)) === localDay(new Date()))) ? url : null;
   const history = person ? { object: "contact", id: person.id } : deal ? { object: "deal", id: deal.id } : company ? { object: "account", id: company.id } : null;
   // Before it starts, all there is to say is that it won't be then.
   const choices = WENT.filter((o) => state !== "ahead" || (!fromCalendar && (o.value === "rescheduled" || o.value === "canceled")));
@@ -191,18 +193,20 @@ function Asked({ meeting, busy, mayAnswer, inRow, onBusy, onAnswer }: { meeting:
           <span className="text-muted-foreground"> · </span><RecordLink object="meeting" id={meeting.id} className="hover:underline">{meeting.title}</RecordLink>
         </p>
         {!preparing && <ToKnow notes={notes} />}
-        {state !== "ask" && location && <p className="break-words text-muted-foreground">{url ? <a href={url} target="_blank" rel="noreferrer" className="underline hover:text-foreground">{location}</a> : location}</p>}
+        {state !== "ask" && location && <p className="break-words text-muted-foreground">{url === location ? <a href={url} target="_blank" rel="noreferrer" className="underline hover:text-foreground">{location}</a> : location}</p>}
         {state === "ahead" && person && (told.held || told.unsure) && <p className="break-words">{told.unsure ? `Your mailbox didn’t confirm the last email about this to ${person.name}.`
           : told.due === "update" ? `${person.name} still has it as it was before it changed.` : told.accepted ? `${person.name} accepted the invitation.` : `${person.name} has the invitation.`}</p>}
-        {state === "ahead" && meeting.booked && !told.held && !told.unsure && <p className="break-words" data-testid="booked">{person ? `${person.name} booked this from your link and got a calendar file. It isn’t in your own calendar until you add it.`
+        {state === "ahead" && meeting.booked && !told.held && !told.unsure && <p className="break-words" data-testid="booked">{person ? `${person.name} booked this from your link and got a calendar file.`
           : "Booked from your link. Canon didn’t put a person on it: the note says who booked. Say who under Get ready, and you can invite them. If they aren’t in Canon yet, add them first."}</p>}
+        {state === "ahead" && !fromCalendar && !calendar && <InOwnCalendar meetingId={meeting.id} />}
         {state !== "ask" && history && <p className="break-words text-xs text-muted-foreground">
           {lastSaid && `Last message: ${lastSaid.summary}, ${formatRelativeTime(lastSaid.at)}. `}<RecordLink {...history} className="underline hover:text-foreground">See what was said</RecordLink>
         </p>}
       </div>
       <div className="flex flex-wrap items-start gap-2">
+        {join && <a className="view-action view-action-primary" href={join} target="_blank" rel="noreferrer" aria-label={`Join: ${named}`}><Video className="size-3.5" /> Join</a>}
         {(state !== "ask" || opened) && <button type="button" className="view-action" aria-expanded={preparing} aria-label={`${preparing ? "Close" : "Get ready"}: ${named}`} onClick={() => { setPreparing(!preparing); setOpened(true); }}><ClipboardList className="size-3.5" /> {preparing ? "Close" : "Get ready"}</button>}
-        {state === "ahead" && (!fromCalendar || told.due !== null || told.unsure) && <button type="button" className={cn("view-action", tells && "view-action-primary")} aria-expanded={calendar} onClick={() => { setCalendar(!calendar); setMoving(false); }}><CalendarPlus className="size-3.5" /> {told.unsure ? "Say if it went" : !tells ? "Add to calendar" : told.due === "cancel" ? "Tell who had it before" : told.due === "update" ? `Tell ${person!.name} of the change` : `Invite ${person!.name}`}</button>}
+        {state === "ahead" && (!fromCalendar || told.due !== null || told.unsure) && <button type="button" className={cn("view-action", tells && "view-action-primary")} aria-expanded={calendar} onClick={() => { setCalendar(!calendar); setMoving(false); }}><CalendarPlus className="size-3.5" /> {told.unsure ? "Say if it went" : !tells ? (told.held ? "Invitation" : person ? `Invite ${person.name}` : "Calendar") : told.due === "cancel" ? "Tell who had it before" : told.due === "update" ? `Tell ${person!.name} of the change` : `Invite ${person!.name}`}</button>}
         {mayAnswer && choices.map(({ value, label }) => value === "rescheduled"
           ? <button key={value} type="button" className="view-action" disabled={busy} aria-expanded={moving} aria-label={`${state === "ahead" ? "Move" : label}: ${named}`} onClick={() => { setMoving(!moving); setCalendar(false); }}>{state === "ahead" ? "Move" : label}</button>
           : <button key={value} type="button" className="view-action" disabled={busy} aria-label={`${state === "ahead" ? "Cancel" : label}: ${named}`} onClick={() => onAnswer(value)}>{state === "ahead" ? "Cancel meeting" : label}</button>)}

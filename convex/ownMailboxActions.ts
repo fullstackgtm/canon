@@ -25,7 +25,7 @@ const NEW_MAIL_MAX = 25;
 const AFRESH_MS = 7 * 86_400_000;
 
 /** Under each notice: someone who linked their mailbox before Canon sent any this way learns of it here. */
-const NOTICE_FOOTER = (address: string) => `Canon sent this through the mailbox you linked, ${address}, and only to you. Turn reminders off in Canon: tasks in My work, imports on Home, agent approvals in Settings, website enquiries and modules under the bell. An email your workspace's automation sends is set in that automation.`;
+const NOTICE_FOOTER = (address: string) => `Canon sent this through the mailbox you linked, ${address}, and only to you. Turn reminders off in Canon: tasks in My work, imports on Home, agent approvals in Settings, website enquiries and modules under the bell, meetings for your calendar under Integrations, Calendar. An email your workspace's automation sends is set in that automation.`;
 
 export type LinkResult = { ok: true } | { ok: false; field: "address" | "password" | "servers"; message: string; /** Who they can sign in with instead, which needs neither an app password nor a mail port. */ signIn?: "google" };
 
@@ -140,12 +140,12 @@ export const send = internalAction({
 
 /** Email a person one of their own notices (outboundDispatch.ts) from their mailbox to itself: it takes no other address. */
 export const sendNotice = internalAction({
-  args: { accountId: v.string(), key: v.string(), subject: v.string(), text: v.string() },
-  handler: async (ctx, { accountId, key, subject, text }): Promise<Answered<{ providerId: string }>> => {
+  args: { accountId: v.string(), key: v.string(), subject: v.string(), text: v.string(), calendar: emailV.fields.calendar },
+  handler: async (ctx, { accountId, key, subject, text, calendar }): Promise<Answered<{ providerId: string }>> => {
     let linkedAt: number | undefined;
     const sent = await on(ctx, accountId, async (box, read) => {
       linkedAt = read.linkedAt;
-      return { providerId: await box.send({ messageId: canonMessageId(`notice-${key}`, box.address), to: { address: box.address }, subject, html: bodyHtml(`${text}\n\n${NOTICE_FOOTER(box.address)}`), notice: true }) };
+      return { providerId: await box.send({ messageId: canonMessageId(`notice-${key}`, box.address), to: { address: box.address }, subject, html: bodyHtml(`${text}\n\n${NOTICE_FOOTER(box.address)}`), notice: true, ...(calendar ? { calendar } : {}) }) };
     });
     // Nobody watches this send: the mailbox says that Canon was refused, as when reading it is.
     if (!sent.ok && needsPerson(sent.problem) && linkedAt !== undefined) await ctx.runMutation(internal.ownMailbox.checked, { accountId, linkedAt, problem: sent.problem, host: sent.host });

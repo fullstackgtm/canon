@@ -30,6 +30,7 @@ import { filterValidator, runScopeValidator } from "./lib/scopeValidators";
 import { outcomeFields, traceValidator, wayKind } from "./lib/research/validators";
 import * as observations from "./lib/signals/observations";
 import { invitationV } from "./lib/calendar/invitations";
+import { copyEntryV } from "./lib/calendar/ownCopy";
 import { sealedV } from "./lib/sealed";
 import { crmProvider, historyRead, leadsAsked } from "./lib/crmHistory";
 import { leadScope } from "./lib/sfImportMapping";
@@ -3084,6 +3085,27 @@ export default defineSchema({
     .index("by_ownerUserId_and_startAt", ["ownerUserId", "startAt"])
     .index("by_meetingStreamId", ["meetingStreamId"]),
 
+  // What a member's own calendar was sent about a meeting planned in Canon (convex/ownCalendar.ts, docs/calendar-meetings.md,
+  // "In the member's own calendar"): one row a meeting and member. The meeting's words stay on the meeting.
+  calendarCopies: defineTable({
+    orgId: v.id("organizations"),
+    userId: v.id("users"),
+    meetingId: v.string(),
+    /** The latest last. */
+    told: v.array(copyEntryV),
+    /** They invite from their own calendar, which has an event of its own. */
+    released: v.optional(v.literal(true)),
+  }).index("by_meetingId", ["meetingId"]),
+
+  // How a member meets: where, and whether what they plan goes to their own calendar. No row: nowhere yet, and yes.
+  meetingSetups: defineTable({
+    orgId: v.id("organizations"),
+    userId: v.id("users"),
+    /** "" when they said nowhere. */
+    place: v.optional(v.string()),
+    ownCalendar: v.optional(v.boolean()),
+  }).index("by_userId_and_orgId", ["userId", "orgId"]),
+
   // The times a member offered a person in their latest email with any (convex/meetingOffers.ts), until one is planned.
   // One row a person and member for the email that went, one for a later draft, and one for each email nobody confirmed.
   meetingOffers: defineTable({
@@ -3097,6 +3119,7 @@ export default defineSchema({
     /** The time zones the email named: the member's, and the buyer's when it was known. */
     zone: v.string(),
     theirZone: v.optional(v.string()),
+    /** "" is nowhere; not said, it is where the member always meets (meetingSetups). */
     location: v.optional(v.string()),
     at: v.number(),
     /** Only a draft, or an email the mailbox never confirmed: the person may never have read these. */
@@ -3121,7 +3144,7 @@ export default defineSchema({
     days: v.array(v.number()),
     opensAt: v.number(),
     closesAt: v.number(),
-    /** Where the meeting is. Told only once someone has booked. */
+    /** Where the meeting is, when it isn't where the member always meets (meetingSetups); "" is nowhere. Told only once someone has booked. */
     location: v.optional(v.string()),
     /** Shown after the website forms this member published. */
     afterForms: v.boolean(),

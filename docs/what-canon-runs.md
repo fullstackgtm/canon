@@ -188,7 +188,7 @@ with an app password or by signing in with Google or Microsoft.
   **Send** on, with the copies and PDFs a deal's email has. An AI agent you
   connected can send one from it too, under the same approval as its other
   high-risk actions. Without a mail service on the install, it also sends you
-  your own reminders, to that mailbox's address and nobody else's. Sequences don't use it. If the
+  your own reminders and the meetings you plan, for your own calendar, to that mailbox's address and nobody else's. Sequences don't use it. If the
   server never confirms an email, Canon doesn't send it again.
 - **Reads:** new mail in the inbox and Sent, every few minutes, without marking
   it read. Canon puts a copy of what it sent in Sent when your provider didn't.

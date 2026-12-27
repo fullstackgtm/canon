@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { CalendarPlus, X } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
@@ -14,6 +15,11 @@ import { calendarFile, googleCalendarUrl, outlookCalendarUrl, type CalendarMeeti
 import { localDay } from "@/lib/my-tasks";
 import { cn } from "@/lib/utils";
 import { MeetingInvitation } from "./meeting-invitation";
+import { PlaceField, useUsualPlace } from "./meeting-place";
+import { meetingTime } from "./meeting-time";
+import { InOwnCalendar, useOwnCopy } from "./own-calendar";
+
+export { meetingTime };
 
 const MINUTES = [15, 30, 45, 60, 90, 120];
 
@@ -29,18 +35,6 @@ export const localInput = (at: number) => {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${localDay(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
-
-const clock = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-
-/** "Today, 2:00 PM to 2:30 PM", in the viewer's time. */
-export function meetingTime(startAt: number, endAt?: number): string {
-  const now = new Date();
-  const day = (offset: number) => localDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset));
-  const on = localDay(new Date(startAt));
-  const named = on === day(0) ? "Today" : on === day(1) ? "Tomorrow" : on === day(-1) ? "Yesterday"
-    : new Date(startAt).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", ...(new Date(startAt).getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) });
-  return `${named}, ${clock(startAt)}${endAt ? ` to ${clock(endAt)}` : ""}`;
-}
 
 /** Said beside every time a person types: theirs, wherever the buyer is. */
 export const TimeZoneNote = () => <span className="basis-full text-xs text-muted-foreground">Your time, {Intl.DateTimeFormat().resolvedOptions().timeZone}</span>;
@@ -95,8 +89,8 @@ export function useWhoAbout({ source, open, contactId: prefilled, dealId: aboutD
   };
 }
 
-type Draft = Chosen & { start: string; minutes: number; location: string; notes: string; outcome: string };
-const EMPTY: Draft = { start: "", minutes: DEFAULT_MINUTES, location: "", notes: "", outcome: "completed", contactId: null, dealId: null };
+type Draft = Chosen & { start: string; minutes: number; /** Null: where they always meet. */ location: string | null; notes: string; outcome: string };
+const EMPTY: Draft = { start: "", minutes: DEFAULT_MINUTES, location: null, notes: "", outcome: "completed", contactId: null, dealId: null };
 
 /** The meeting LogActivity saves about a record: its fields, and what they come to. */
 export function useMeetingPlan({ draftKey, source, open, contactId, dealId, title }: { draftKey: string; source?: Source; open: boolean; contactId?: string; dealId?: string; title: string }) {
@@ -104,6 +98,7 @@ export function useMeetingPlan({ draftKey, source, open, contactId, dealId, titl
   const [draft, setDraft] = useRecordDraft<Draft>(`${draftKey}-meeting`, EMPTY);
   // A field the viewer's role can't set is left out of what is saved.
   const may = (field: string) => mine.objects.meeting?.fields[field] === undefined;
+  const usual = useUsualPlace(), place = (draft.location ?? usual).trim();
   const who = useWhoAbout({ source, open, contactId, dealId, chosen: draft, may });
   const { person } = who;
   const startAt = draft.start ? new Date(draft.start).getTime() : NaN;
@@ -117,17 +112,18 @@ export function useMeetingPlan({ draftKey, source, open, contactId, dealId, titl
     draft, set, setStart: (start: string) => { setNow(Date.now()); set({ start }); }, who, loading: who.loading, past, may, titleHint: name,
     reset: () => setDraft(EMPTY),
     /** What is typed beyond what Canon filled in. */
-    typed: Boolean(draft.start || draft.location.trim() || draft.notes.trim()),
+    typed: Boolean(draft.start || draft.location?.trim() || draft.notes.trim()),
     targets: who.targets,
     values: (): Record<string, string | number | null> => ({
       title: name, startAt,
       ...(may("endAt") ? { endAt: startAt + draft.minutes * 60_000 } : {}),
-      ...(may("location") && draft.location.trim() ? { location: draft.location.trim() } : {}),
+      // Said also when it is empty: left out, it would be where they always meet.
+      ...(may("location") && (!past || place) ? { location: place || null } : {}),
       ...(may("notes") && draft.notes.trim() ? { notes: draft.notes.trim() } : {}),
       ...(may("outcome") ? { outcome: past ? draft.outcome : "scheduled" } : {}),
     }),
     saved: (id: string, version: number): SavedMeeting | null => (past ? null
-      : { id, version, title: name, startAt, endAt: startAt + draft.minutes * 60_000, location: draft.location.trim() || null, person }),
+      : { id, version, title: name, startAt, endAt: startAt + draft.minutes * 60_000, location: (may("location") && place) || null, person }),
   };
 }
 
@@ -168,9 +164,7 @@ export function MeetingFields({ plan, fieldClass }: { plan: ReturnType<typeof us
       </div>
       <div className="flex flex-wrap items-start gap-2">
         <WhoFields who={plan.who} set={set} />
-        {may("location") && <label className={cn(label, "flex-1 basis-48")}>Where
-          <input aria-label="Location" placeholder="Video link or address" value={draft.location} onChange={(e) => set({ location: e.target.value })} className={cn(fieldClass, "text-foreground")} />
-        </label>}
+        {may("location") && <PlaceField className={cn(label, "flex-1 basis-48")} label="Where" value={draft.location} who={plan.past ? null : plan.who.person?.name ?? "whoever you meet"} onChange={(location) => set({ location })} fieldClass={cn(fieldClass, "text-foreground")} />}
       </div>
       {may("notes") && <label className={label}>Notes, not put in the invitation
         <textarea aria-label="Notes" rows={2} value={draft.notes} onChange={(e) => set({ notes: e.target.value })} className={cn(fieldClass, "text-foreground")} />
@@ -191,22 +185,31 @@ function download(event: CalendarMeeting, organizer: { name: string; email: stri
 }
 
 /** A calendar's own page for the meeting, and its file. */
-function CalendarLinks({ event }: { event: CalendarMeeting }) {
+function CalendarLinks({ event, links = true, file = true, onOpen }: { event: CalendarMeeting; /** These make an event of their own. */ links?: boolean; file?: boolean; onOpen?: () => void }) {
   const { me } = useViewerSnapshot();
   return (
     <div className="flex flex-wrap gap-2">
-      <a className="view-action" href={googleCalendarUrl(event)} target="_blank" rel="noreferrer"><CalendarPlus className="size-3.5" /> Google Calendar</a>
-      <a className="view-action" href={outlookCalendarUrl(event)} target="_blank" rel="noreferrer"><CalendarPlus className="size-3.5" /> Outlook</a>
-      <button type="button" className="view-action" onClick={() => download(event, me)}>Calendar file (.ics)</button>
+      {links && <>
+        <a className="view-action" href={googleCalendarUrl(event)} target="_blank" rel="noreferrer" onClick={onOpen}><CalendarPlus className="size-3.5" /> Google Calendar</a>
+        <a className="view-action" href={outlookCalendarUrl(event)} target="_blank" rel="noreferrer" onClick={onOpen}><CalendarPlus className="size-3.5" /> Outlook</a>
+      </>}
+      {file && <button type="button" className="view-action" onClick={() => download(event, me)}>Calendar file (.ics)</button>}
     </div>
   );
 }
 
-/** A planned or moved meeting in both calendars: the other person's by an email from the linked mailbox, the viewer's own by a link or file. Without a mailbox the invitation goes from their calendar. */
+/**
+ * A planned or moved meeting in both calendars: the other person's by an email from the linked mailbox, the viewer's own by one Canon
+ * sends them. Without a mailbox the invitation goes from the viewer's calendar, as an event of its own that takes the place of Canon's.
+ */
 export function CalendarPanel({ meeting, moved = false, onClose }: { meeting: SavedMeeting; moved?: boolean; onClose?: () => void }) {
   const { person } = meeting;
   const event = { ...meeting, guest: person?.email ? { name: person.name, email: person.email } : null };
   const who = person?.name ?? "anyone";
+  const session = useViewerSession();
+  const own = useOwnCopy(meeting.id);
+  const copied = own !== undefined && own.state !== "none" && own.state !== "off" && own.state !== "failed";
+  const takeOver = () => { if (copied && event.guest) void session.run((client) => client.mutation(api.ownCalendar.release, { meetingId: meeting.id }), () => {}, () => {}); };
 
   return (
     <div role="status" className="grid gap-2 border border-border bg-muted/30 p-3 text-sm">
@@ -220,13 +223,12 @@ export function CalendarPanel({ meeting, moved = false, onClose }: { meeting: Sa
             : event.guest ? `Open it in your calendar, check that ${event.guest.email} is a guest, and send the invitation from there.`
             : person ? `Canon has no email address for ${person.name}, so add them as a guest in your calendar.` : "Open it in your calendar and add your guests there."}
         </p>
-        <CalendarLinks event={event} />
+        {event.guest && !moved && <p className="text-muted-foreground"><Link className="underline hover:text-foreground" href="/dashboard/integrations/gmail">Link your mailbox</Link> and Canon can send the invitation, its changes and its cancellation when you press it.{copied && " Or invite from your calendar: that makes an event of its own, so Canon takes the one it sent you out."}</p>}
+        {(!copied || (event.guest && !moved)) && <CalendarLinks event={event} file={!copied} onOpen={takeOver} />}
+        {(event.guest || copied) && <div className="border-t border-border pt-3"><InOwnCalendar meetingId={meeting.id} /></div>}
       </>}>
         {/* No guest: a calendar would send them a second invitation. */}
-        <div className="grid gap-2 border-t border-border pt-3">
-          <p className="text-muted-foreground">{moved ? "Change it in your own calendar too. The file changes the event if you added it that way; the links add a new one." : `Put it in your own calendar too. ${who} isn’t a guest there, because the invitation goes from here.`}</p>
-          <CalendarLinks event={{ ...event, guest: null }} />
-        </div>
+        <div className="border-t border-border pt-3"><InOwnCalendar meetingId={meeting.id}><CalendarLinks event={{ ...event, guest: null }} links={!copied} /></InOwnCalendar></div>
       </MeetingInvitation>
     </div>
   );

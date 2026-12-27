@@ -13,6 +13,8 @@ import { requireAuthBroker } from "./cliAuth";
 import { agentClientOf, getCurrentUser, memberInOrg, requireUser } from "./lib";
 import { fieldLevel } from "./lib/access";
 import { BOOKING_SOURCE } from "./lib/approvalNotice";
+import { copyPlanned, keepsCopies, linkPlace, placeOf, setupOf } from "./lib/calendar/copies";
+import { linkPlanned } from "./lib/calendar/links";
 import { linkOf, mayBeBooked, openLink } from "./lib/calendar/bookingLinks";
 import { bookingNotes, fullDays, hoursProblem, LOCATION_MAX } from "./lib/calendar/bookings";
 import { feedOf } from "./lib/calendar/feeds";
@@ -56,13 +58,15 @@ export const mine = query({
     return {
       link: link && {
         path: `/book/${link.publicId}`, on: link.on, minutes: link.minutes, zone: link.zone, days: link.days, opensAt: link.opensAt, closesAt: link.closesAt,
-        location: link.location ?? null, afterForms: link.afterForms, emailMe: link.emailMe, problem: link.problem ?? null,
+        location: await linkPlace(ctx, link), afterForms: link.afterForms, emailMe: link.emailMe, problem: link.problem ?? null,
       },
       calendar: feed !== null,
       /** What keeps visitors out of every public page here: only whoever runs this Canon can change it. */
       missing: intakeMissing(), selfHost: isSelfHost(),
       /** Canon can email them here. */
       canEmail: (await noticeRoute(ctx, user.orgId, user._id)).by !== null,
+      /** Each meeting goes to their own calendar by an email, which also says that someone booked. */
+      ownCalendar: await keepsCopies(ctx, user),
     };
   },
 });
@@ -87,7 +91,9 @@ export const save = mutation({
       if (!access || !mayBeBooked(access)) throw new ConvexError(NOT_BOOKABLE);
     }
     const link = await linkOf(ctx, user), now = Date.now();
-    const next = { ...set, days: [...set.days].sort(), location: location.trim() || undefined, problem: undefined, changedAt: now, setAt: now };
+    // The place they always meet stays that one, also when they change it later.
+    const place = location.trim(), usual = place === await placeOf(ctx, user);
+    const next = { ...set, days: [...set.days].sort(), location: usual && (await setupOf(ctx, user))?.place !== undefined ? undefined : place, problem: undefined, changedAt: now, setAt: now };
     if (link) await ctx.db.patch(link._id, next);
     else await ctx.db.insert("bookingLinks", { orgId: user.orgId, userId: user._id, publicId: newId(), ...next });
     return null;
@@ -212,31 +218,36 @@ async function holdTime(ctx: MutationCtx, { publicId, nonce, ipHash, startAt, se
 
   const access = (await principalAccess(ctx, orgId, [userId]))?.[0];
   if (!access || !mayBeBooked(access)) throw unbooked({ unbooked: "refused", said: NOT_BOOKABLE });
-  const all = { title: `${visitor.name} and ${await nameOf(ctx, user)}`, startAt, endAt, outcome: "scheduled", ownerId: userId, notes: bookingNotes(visitor), ...(link.location ? { location: link.location } : {}) };
+  const location = await linkPlace(ctx, link);
+  const all = { title: `${visitor.name} and ${await nameOf(ctx, user)}`, startAt, endAt, outcome: "scheduled", ownerId: userId, notes: bookingNotes(visitor), ...(location ? { location } : {}) };
   // An owner nobody may set is still the one it is with: it would be nobody's otherwise.
   const values = Object.fromEntries(Object.entries(all).filter(([field]) => field === "ownerId" || fieldLevel(access, "meeting", field) === "editable"));
   // Not through activityTargets.log: that is for what a person logged themselves, which may be copied to their CRM.
   await requireWritable(ctx, user, access, "meeting", "create");
   const saved = await saveAsCaller(ctx, user, "meeting", { op: "create", values }, { references: new Set(), access });
   if (saved.status !== "applied") throw unbooked({ unbooked: "refused", said: saved.status === "invalid" ? saved.errors.map((e) => e.message).join("; ") : "New meetings wait for someone's approval in this workspace." });
-  const its = { meetingId: saved.streamId, startAt, endAt, ...(link.location ? { location: link.location } : {}) };
+  await linkPlanned(ctx, orgId, userId, saved.streamId, startAt, []);
+  const its = { meetingId: saved.streamId, startAt, endAt, ...(location ? { location } : {}) };
   const bookingId = await ctx.db.insert("bookings", { orgId, userId, ...its, nonce, asked: { name: visitor.name, email: visitor.email, company: visitor.company } });
   await ctx.db.patch(link._id, { changedAt: now, problem: undefined });
   await ctx.scheduler.runAfter(0, internal.bookingActions.land, { bookingId, tries: 0 });
-  await tell(ctx, link, user, bookingId, startAt);
+  await tell(ctx, link, user, bookingId, saved.streamId, startAt);
   return bookedOf(ctx, its, user, visitor.name);
 }
 
 /** Tell the member. Neither the notice nor the email names who booked, or repeats what a stranger typed: Home says it. */
-async function tell(ctx: MutationCtx, link: Link, user: Doc<"users">, bookingId: Id<"bookings">, startAt: number) {
+async function tell(ctx: MutationCtx, link: Link, user: Doc<"users">, bookingId: Id<"bookings">, meetingId: string, startAt: number) {
   const when = `${dayIn(startAt, link.zone)}, ${clockIn(startAt, link.zone)}`, subject = "Someone booked a time with you";
   await writeNotice(ctx, link.orgId, user._id, { source: { kind: "module", moduleId: BOOKING_SOURCE }, badge: "Meeting", subject, message: `${when}. Home says who, and sends them the invitation when you press it.`, link: "/dashboard/home" });
-  if (!link.emailMe || (await noticeRoute(ctx, link.orgId, user._id)).by === null) return;
+  if ((await noticeRoute(ctx, link.orgId, user._id)).by === null) return;
+  // The email that puts it in their calendar says that someone booked, so it is the only one.
+  if (await keepsCopies(ctx, user)) return copyPlanned(ctx, link.orgId, meetingId);
+  if (!link.emailMe) return;
   const url = appUrl(), org = await ctx.db.get(link.orgId);
   await queueWorkspaceEmail(ctx, {
     orgId: link.orgId, to: { member: user._id }, subject: `${subject}: ${when}`, cause: `booking:${bookingId}`,
     body: [
-      `Someone booked ${when} (${link.zone.replace(/_/g, " ")}) from your booking link. Home shows who it is, and lets you send them an invitation. The meeting is not in your own calendar until you add it.${url ? `\nOpen Home: ${url}/dashboard/home` : ""}`,
+      `Someone booked ${when} (${link.zone.replace(/_/g, " ")}) from your booking link. Home shows who it is, and lets you send them an invitation. The meeting is not in your own calendar: Home puts it there when you press it.${url ? `\nOpen Home: ${url}/dashboard/home` : ""}`,
       `This is from ${org?.name ?? "Canon"}.${url ? ` To turn these emails off, open ${url}/dashboard/integrations/calendar and look under Your booking link.` : ""}`,
     ].join("\n\n"),
   });

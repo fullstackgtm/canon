@@ -41,6 +41,8 @@ export type InvitationLook = {
   steps: InvitationStep[];
   /** The caller's mailboxes an invitation can go from. */
   accounts: Array<{ id: Id<"emailAccounts">; address: string }>;
+  /** Where the meeting is. Null: whoever is invited won't know where to join. */
+  place: string | null;
 };
 
 async function sentOf(ctx: QueryCtx, orgId: Id<"organizations">, meetingId: string): Promise<SentInvitation[]> {
@@ -128,7 +130,7 @@ async function lookFor(ctx: ActionCtx, caller: Awaited<ReturnType<typeof require
     off: off.map((s) => ({ to: s.to, name: nameOf(s.contactId, s.to), at: s.at })),
     unsettled: unsettled && { sendId: unsettled.sendId as Id<"emailSends">, to: unsettled.to, subject: subjectOf(unsettled), at: unsettled.at, sending: unsettled.state === "sending", mine: unsettled.userId === userId },
     // With no mailbox linked there is nothing to press: the calendar links do it.
-    steps: steps.flatMap(({ step }) => (step.from || step.problem ? [step] : [])), accounts: usable.map(({ id, address }) => ({ id, address })),
+    steps: steps.flatMap(({ step }) => (step.from || step.problem ? [step] : [])), accounts: usable.map(({ id, address }) => ({ id, address })), place: meeting.location,
   };
   return { look, steps, version: row.version, dealId: text(row.values.dealId) };
 }

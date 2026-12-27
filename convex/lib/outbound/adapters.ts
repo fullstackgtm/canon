@@ -3,6 +3,7 @@ import { missingPinnedFetch } from "../integrationUrl.ts";
 import { integrationEnabled } from "../integrationsAvailable.ts";
 
 import { postToSlack, webhookUrlProblem } from "../agents/slack.ts";
+import type { MailCalendar } from "../linkedin/unipile.ts";
 import { signWebhook } from "../agents/webhook.ts";
 import { bodyHtml } from "../email/compose.ts";
 import { RECEIVER_TIMEOUT_MS, allowLoopbackWebhooks, destinationProblem, type WebhookPoster } from "../recordWebhooks.ts";
@@ -80,11 +81,13 @@ export async function sendWebhook(
   }
 }
 
+const base64 = (text: string) => btoa(Array.from(new TextEncoder().encode(text), (b) => String.fromCharCode(b)).join(""));
+
 /**
  * A workspace email through Postmark. Postmark takes no idempotency key, so an unconfirmed send lands unknown; a refusal it
  * answers (429, 5xx) is sent again. Inert without its token: nothing is sent and the row says why.
  */
-export async function sendPostmark(a: { to: string; subject: string; text: string }, fetchImpl: typeof fetch = twinFetch): Promise<Delivery> {
+export async function sendPostmark(a: { to: string; subject: string; text: string; calendar?: MailCalendar }, fetchImpl: typeof fetch = twinFetch): Promise<Delivery> {
   const twinned = twinsE2eMode() && isTwinnedUrl("https://api.postmarkapp.com/email");
   if (deliveryMode() === "sink" && !twinned) return { ok: true, providerId: "local" };
   const env = postmarkEnv();
@@ -93,7 +96,8 @@ export async function sendPostmark(a: { to: string; subject: string; text: strin
     const res = await fetchImpl("https://api.postmarkapp.com/email", {
       method: "POST", signal: AbortSignal.timeout(RECEIVER_TIMEOUT_MS),
       headers: { accept: "application/json", "content-type": "application/json", "x-postmark-server-token": env.token },
-      body: JSON.stringify({ From: env.from, To: a.to, Subject: a.subject, TextBody: a.text, HtmlBody: bodyHtml(a.text), MessageStream: "outbound" }),
+      body: JSON.stringify({ From: env.from, To: a.to, Subject: a.subject, TextBody: a.text, HtmlBody: bodyHtml(a.text), MessageStream: "outbound",
+        ...(a.calendar ? { Attachments: [{ Name: "invite.ics", Content: base64(a.calendar.text), ContentType: `text/calendar; charset=utf-8; method=${a.calendar.method}` }] } : {}) }),
     });
     const body = (await res.json()) as { ErrorCode?: number; Message?: string; MessageID?: string };
     if (res.ok && !body.ErrorCode && typeof body.MessageID === "string" && body.MessageID) return { ok: true, providerId: body.MessageID };

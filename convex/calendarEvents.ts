@@ -24,9 +24,11 @@ import { pickDeal, domainOfEmail } from "./lib/calls/granola";
 import { isOurSide, planSuggestions, teamOf } from "./lib/calls/suggestions";
 import { decideEvent, MERGE_WINDOW_MS, meetingValuesOf, type CalendarAttendee, type CalendarEvent, type EventDecision } from "./lib/calendar/events";
 import { calendarReadV, openRead, type CalendarReadRef } from "./lib/calendar/feeds";
+import { calendarSaid, isEcho } from "./lib/calendar/copies";
 import { calendarStart } from "./lib/calendar/follow";
 import { calendarMeetingFor, leftBehind, recordedMeetingFor } from "./lib/calendar/links";
 import { isPlannedUid } from "./lib/calendar/uid";
+import { meetingEnd } from "./lib/meetings";
 import { LIST_LIMIT_MAX } from "./lib/objects/listSpec";
 import { FREE_EMAIL_DOMAINS } from "../engine/src/freeEmailDomains";
 
@@ -59,6 +61,12 @@ async function followLink(
   const planned = isPlannedUid(link.icalUid);
   const was = calendarStart(link);
   const canceled = !event || event.cancelled;
+  const linked = { ...(read ? { calendarId: read.calendarId } : {}), canceled: canceled || undefined, updatedAt: now };
+  // What Canon sent this calendar comes back in its own time, also after the meeting changed here again.
+  if (planned && await isEcho(ctx, link, canceled ? null : event.startAt, now)) {
+    await ctx.db.patch(link._id, { ...linked, ...(event && !canceled ? { instanceStart: event.startAt } : {}) });
+    return "skipped";
+  }
   // A planned meeting can be moved in Canon too, so only a start the calendar has not said before moves it.
   const moved = event !== null && !canceled && event.startAt !== was;
   const back = !canceled && link.canceled === true;
@@ -80,11 +88,13 @@ async function followLink(
     if (Object.keys(values).length) {
       const result = await saveAsCaller(ctx, user, "meeting", { op: "update", streamId: link.meetingStreamId, values }, { byHand: true }); // Only when it is and whether it was called off, as the member's own calendar has it.
       if (result.status === "invalid" || result.status === "conflict") return "skipped";
+      const saved = planned ? (await view(ctx, link.orgId, link.meetingStreamId as Id<"canonEntities">, HELD_FACTS_MAX, new Map()))?.values : undefined;
+      if (typeof saved?.startAt === "number") await calendarSaid(ctx, link, { method: canceled ? "CANCEL" : "REQUEST", startAt: saved.startAt, endAt: meetingEnd(saved.startAt, saved.endAt) });
     }
   }
   await ctx.db.patch(link._id, {
     ...(!event ? {} : planned ? { instanceStart: event.startAt, ...(moved ? { startAt: event.startAt } : {}) } : { icalUid: event.icalUid, instanceStart: event.instanceStart, startAt: event.startAt }),
-    ...(read ? { calendarId: read.calendarId } : {}), canceled: canceled || undefined, updatedAt: now,
+    ...linked,
   });
   return Object.keys(values).length ? "updated" : "skipped";
 }

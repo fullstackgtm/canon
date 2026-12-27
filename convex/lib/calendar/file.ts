@@ -4,14 +4,18 @@
  */
 import { plannedUid } from "./uid.ts";
 
-/** A planned meeting as a calendar needs it. Nothing private goes in: the guest reads all of it. */
+/** A planned meeting as a calendar needs it. Nothing private goes in: whoever it is for reads all of it. */
 export type CalendarMeeting = {
   id: string;
   /** Its SEQUENCE: the record's version, or a higher one, so a calendar takes a moved meeting's file for the newer one. */
   version: number;
   title: string; startAt: number; endAt: number; location: string | null;
   guest: { name: string; email: string } | null;
+  /** Only in the member's own copy. */
+  description?: string;
 };
+/** Who a calendar takes changes from. `sentBy`: the mailbox that writes for them. */
+export type Organizer = { name: string; email: string; sentBy?: string };
 
 const stamp = (at: number) => new Date(at).toISOString().replace(/[-:]|\.\d{3}/g, "");
 /** Text as RFC 5545 writes it. A line break left as it is would start a property of its own. */
@@ -40,15 +44,16 @@ export type CalendarMethod = "REQUEST" | "CANCEL";
  * The meeting as a calendar file, in UTC so every calendar shows its own time. With a `method` it is the calendar part
  * of an email: a REQUEST needs a guest, and the organizer is the mailbox that sends it.
  */
-export function calendarFile(m: CalendarMeeting, organizer: { name: string; email: string }, now: number, method?: CalendarMethod): string {
+export function calendarFile(m: CalendarMeeting, organizer: Organizer, now: number, method?: CalendarMethod): string {
   return [
     "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Canon//Meetings//EN", "CALSCALE:GREGORIAN", ...(method ? [`METHOD:${method}`] : []),
     "BEGIN:VEVENT", `UID:${plannedUid(m.id)}`, `SEQUENCE:${m.version}`, `DTSTAMP:${stamp(now)}`,
     `DTSTART:${stamp(m.startAt)}`, `DTEND:${stamp(m.endAt)}`, `SUMMARY:${escaped(m.title)}`,
     ...(m.location ? [`LOCATION:${escaped(m.location)}`] : []),
+    ...(m.description ? [`DESCRIPTION:${escaped(m.description)}`] : []),
     ...(method ? [`STATUS:${method === "CANCEL" ? "CANCELLED" : "CONFIRMED"}`] : []),
     ...(m.guest ? [
-      `ORGANIZER;CN=${quoted(organizer.name)}:mailto:${address(organizer.email)}`,
+      `ORGANIZER;CN=${quoted(organizer.name)}${organizer.sentBy ? `;SENT-BY=${quoted(`mailto:${address(organizer.sentBy)}`)}` : ""}:mailto:${address(organizer.email)}`,
       `ATTENDEE;CN=${quoted(m.guest.name)};ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${address(m.guest.email)}`,
     ] : []),
     "END:VEVENT", "END:VCALENDAR", "",

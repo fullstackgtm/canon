@@ -31,7 +31,7 @@ export async function keepOffer(ctx: MutationCtx, on: Whose & { dealId?: string 
   const location = offer.location?.trim().slice(0, LOCATION_MAX);
   await ctx.db.insert("meetingOffers", {
     orgId, userId, contactId, ...(dealId ? { dealId } : {}), times, minutes: offer.minutes, zone: offer.zone, ...how,
-    ...(offer.theirZone ? { theirZone: offer.theirZone } : {}), ...(location ? { location } : {}), at: Date.now(),
+    ...(offer.theirZone ? { theirZone: offer.theirZone } : {}), ...(location === undefined ? {} : { location }), at: Date.now(),
   });
 }
 

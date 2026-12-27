@@ -24,6 +24,7 @@ import { queuedByAutomation } from "./lib/automationOutbound";
 import { approvalEmailVerdict, isApprovalEmail } from "./approvalNotices";
 import { enquiryEmailVerdict, isEnquiryEmail } from "./enquiryEmail";
 import { isOvernightEmail, overnightEmailVerdict } from "./overnightEmail";
+import { copyRef } from "./lib/calendar/ownCopy";
 import { problemText } from "./lib/email/ownMailbox";
 import { activeRoleIn } from "./lib/membership";
 
@@ -44,9 +45,12 @@ type Job =
   | P4MailboxJob
   | { ids: Id<"outboundMessages">[]; channel: "slack"; url: string; text: string }
   | { ids: Id<"outboundMessages">[]; channel: "webhook"; url: string; secret: string; id: string; body: string }
-  | { ids: Id<"outboundMessages">[]; channel: "email"; to: string; subject: string; text: string }
+  | { ids: Id<"outboundMessages">[]; channel: "email"; to: string; subject: string; text: string } & Copy
   /** Through the recipient's own mailbox, which knows its own address. */
-  | { ids: Id<"outboundMessages">[]; channel: "own"; accountId: string; key: string; subject: string; text: string };
+  | { ids: Id<"outboundMessages">[]; channel: "own"; accountId: string; key: string; subject: string; text: string } & Copy;
+
+/** An email that brings a meeting to its member's own calendar: which entry, whose calendar part is written when it goes (convex/ownCalendar.ts). */
+type Copy = { copy?: { copyId: string; sequence: number } };
 
 /** The draft the gate judges a stored row by: its module as it is installed now, and whether a person approved it. */
 async function draftOf(ctx: MutationCtx, row: Doc<"outboundMessages">): Promise<Draft | string> {
@@ -108,10 +112,11 @@ async function jobOf(ctx: MutationCtx, row: Doc<"outboundMessages">, ids: Id<"ou
   const email = digest.length
     ? { subject: `Your Canon digest: ${digest.length} ${digest.length === 1 ? "notice" : "notices"}`, text: digest.map((r) => `${r.rendered.subject ?? ""}\n${r.rendered.text}`.trim()).join("\n\n---\n\n") }
     : { subject: row.rendered.subject ?? "A notice from Canon", text: row.rendered.text };
+  const ref = row.module === undefined ? copyRef(row.cause) : null, copy = ref ? { copy: ref } : {};
   const route = "member" in row.to ? await noticeRoute(ctx, row.orgId, row.to.member) : null;
-  if (route?.by === "mailbox") return { ids, channel: "own", accountId: route.account.unipileAccountId, key: row._id, ...email };
+  if (route?.by === "mailbox") return { ids, channel: "own", accountId: route.account.unipileAccountId, key: row._id, ...email, ...copy };
   const address = "address" in row.to ? row.to.address : (await ctx.db.get(row.to.member))?.email;
-  return address ? { ids, channel: "email", to: address, ...email } : "The member has no email address.";
+  return address ? { ids, channel: "email", to: address, ...email, ...copy } : "The member has no email address.";
 }
 
 /** Claim due rows: each judged again, then `sending` (a digest's rows together, as one email). */
@@ -222,6 +227,13 @@ export const settleMailbox = internalMutation({
 });
 
 async function deliver(ctx: ActionCtx, job: Job): Promise<Delivery> {
+  let calendar: { method: "REQUEST" | "CANCEL"; text: string } | undefined;
+  if ("copy" in job && job.copy) {
+    // Nothing went yet, so it is tried again when the meeting can't be read just now.
+    const part = await ctx.runAction(internal.ownCalendar.part, job.copy).catch(() => undefined);
+    if (!part) return { ok: false, error: part === null ? "The meeting or its member is gone." : "Canon couldn't read the meeting.", retry: part === undefined };
+    calendar = part;
+  }
   try {
     if (job.channel === "mailbox") return await sendMailboxEmail(job.delivery);
     if (job.channel === "slack") return await sendSlack(await decryptFromStorage(job.url), job.text, integrationFetch(ctx, 8000));
@@ -232,12 +244,12 @@ async function deliver(ctx: ActionCtx, job: Job): Promise<Delivery> {
       );
     }
     if (job.channel === "own") {
-      const sent = await ctx.runAction(internal.ownMailboxActions.sendNotice, { accountId: job.accountId, key: job.key, subject: job.subject, text: job.text });
+      const sent = await ctx.runAction(internal.ownMailboxActions.sendNotice, { accountId: job.accountId, key: job.key, subject: job.subject, text: job.text, ...(calendar ? { calendar } : {}) });
       if (sent.ok) return { ok: true, providerId: sent.value.providerId };
       const error = problemText(sent.problem, sent.host);
       return sent.problem === "unconfirmed" ? { ok: false, error, retry: false, unknown: true } : { ok: false, error, retry: sent.problem === "unreachable" || sent.problem === "busy" || sent.problem === "limit" };
     }
-    return await sendPostmark({ to: job.to, subject: job.subject, text: job.text });
+    return await sendPostmark({ to: job.to, subject: job.subject, text: job.text, calendar });
   } catch {
     return { ok: false, error: "Sending failed.", retry: job.channel === "webhook", ...(job.channel !== "webhook" ? { unknown: true as const } : {}) };
   }

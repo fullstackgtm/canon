@@ -29,6 +29,7 @@ import { lowestThrough } from "./lib/collections";
 import { queueEntry } from "./lib/crmEntryQueue";
 import { fieldValue } from "./lib/objects/validators";
 import { readModuleActivities } from "./lib/modules/activities";
+import { copyPlanned, placeOf } from "./lib/calendar/copies";
 import { linkPlanned } from "./lib/calendar/links";
 import { createOnce, createdOrProposed } from "./lib/idempotency";
 import { fieldLevel, hiddenFields, may, type Access } from "./lib/access";
@@ -150,15 +151,18 @@ async function logAsUser(ctx: MutationCtx, user: Doc<"users">, input: LogInput, 
     }
     // An activity is its author's unless they say otherwise, also for a role that can't pick an owner: it would be nobody's, and out of their own sight.
     const owned = scope?.automation ? {} : { ownerId: user._id };
-    const result = await saveAsCaller(ctx, user, args.object, { op: "create", values: { ...owned, ...args.values, ...lookups } }, { references: admitted, access, automation: scope?.automation });
+    const { startAt, outcome } = args.values;
+    // Planned, as meetingState has it: a role that can't set the outcome plans one too.
+    const planned = args.object === "meeting" && typeof startAt === "number" && (outcome === "scheduled" || (!outcome && startAt > Date.now()));
+    const byThem = planned && !scope?.automation && startAt > Date.now();
+    const place = byThem && args.values.location === undefined && fieldLevel(access, "meeting", "location") === "editable" ? await placeOf(ctx, user) : "";
+    const result = await saveAsCaller(ctx, user, args.object, { op: "create", values: { ...owned, ...(place ? { location: place } : {}), ...args.values, ...lookups } }, { references: admitted, access, automation: scope?.automation });
     if (result.status === "applied" || result.status === "proposed") await attachTargets(ctx, user, result.streamId, targets.map((t) => t.id));
     if (result.status === "applied" && !scope?.automation) await queueEntry(ctx, user, args.object, result.streamId, args.values);
-    const { startAt, outcome } = args.values;
     const people = targets.filter((t) => t.object === "contact").map((t) => t.id);
-    // Planned, as meetingState has it: a role that can't set the outcome plans one too.
-    const planned = outcome === "scheduled" || (!outcome && typeof startAt === "number" && startAt > Date.now());
-    if (args.object === "meeting" && result.status === "applied" && planned && typeof startAt === "number" && people.length) {
+    if (planned && result.status === "applied") {
       await linkPlanned(ctx, user.orgId, user._id, result.streamId, startAt, people);
+      if (byThem) await copyPlanned(ctx, user.orgId, result.streamId);
     }
     return result;
   }

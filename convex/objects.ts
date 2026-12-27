@@ -6,6 +6,7 @@ import { CREDIT_RATES, MICRO } from "./lib/creditPacks";
  * through `save` in lib/objects/write.ts inside one mutation.
  */
 import { can, refusal } from "./lib/capabilities";
+import { copyChanged } from "./lib/calendar/copies";
 import { syncPlanned } from "./lib/calendar/links";
 import { meetingState } from "./lib/meetings";
 import { ConvexError, v, type Infer } from "convex/values";
@@ -382,6 +383,7 @@ export function convexObjectStore(ctx: MutationCtx, reads = { entries: 0 }, opti
       }
       if (existing) await ctx.db.replace(existing, doc);
       else hotRowIds.set(state.streamId, await ctx.db.insert("recordRows", doc));
+      if (def.apiName === "meeting") await copyChanged(ctx, org(orgId), state.streamId);
     },
     async addProposal(orgId, p) {
       await ctx.db.insert("proposalQueue", { orgId: org(orgId), streamId: p.streamId as Id<"canonEntities">, object: p.object, fieldId: p.fieldId, factId: p.factId, observedAt: p.observedAt });

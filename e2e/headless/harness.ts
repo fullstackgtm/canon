@@ -49,6 +49,18 @@ export const twins = {
   config: () => twinControl<{ telnyxPublicKey: string; stripeWebhookSecret: string; clerkWebhookSecret: string; services: string[] }>("GET", "/config"),
   reset: (seed: TwinSeed = {}) => twinControl<{ ok: true }>("POST", "/reset", seed),
   state: <T = Record<string, any>>(service?: string) => twinControl<T>("GET", service ? `/state/${service}` : "/state"),
+  /** A member's own calendar after the emails Canon sent them: one event per UID, as the highest SEQUENCE has it. `text` is that file. */
+  ownCalendar: async () => {
+    const events = new Map<string, { sequence: number; method: string; title: string; start: string; location: string; text: string; subject: string }>();
+    const { postmark } = await twinControl<{ postmark: { sent: Array<{ subject: string; calendar?: string }> } }>("GET", "/state/outbound");
+    for (const { subject, calendar } of postmark.sent) {
+      if (!calendar) continue;
+      const text = calendar.replace(/\r\n /g, ""), at = (name: string) => new RegExp(`^${name}[^:\\r\\n]*:(.*)$`, "m").exec(text)?.[1].trim() ?? "";
+      const sequence = Number(at("SEQUENCE")), held = events.get(at("UID"));
+      if (!held || sequence > held.sequence) events.set(at("UID"), { sequence, method: at("METHOD"), title: at("SUMMARY"), start: at("DTSTART"), location: at("LOCATION"), text, subject });
+    }
+    return events;
+  },
   calls: (service?: string) => twinControl<TwinCall[]>("GET", service ? `/calls?service=${encodeURIComponent(service)}` : "/calls"),
 
   injectFault: (fault: TwinFault) => twinControl<{ ok: true; count: number }>("POST", "/faults", fault),
