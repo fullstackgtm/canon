@@ -13,6 +13,7 @@ import { openDealsOf } from "./buyerReplies";
 import { currentContact } from "./dealCommittee";
 import { getCurrentUser, requireUser } from "./lib";
 import { fieldLevel } from "./lib/access";
+import { placeOf } from "./lib/calendar/copies";
 import { keepOffer, offersTo, offerV } from "./lib/calendar/offerRows";
 import { callerClient, requireCaller } from "./records";
 
@@ -119,11 +120,11 @@ export const plan = action({
     const dealId = may("dealId") ? offer.dealId ?? (deals.length === 1 ? deals[0].id : undefined) : undefined;
     const me = await ctx.runQuery(internal.meetingOffers.callerName, {});
     const name = person.title || "This person";
-    const title = `${name} and ${me}`, endAt = startAt + offer.minutes * 60_000, location = offer.location ?? null;
+    const title = `${name} and ${me}`, endAt = startAt + offer.minutes * 60_000, location = (offer.location ?? await ctx.runQuery(internal.meetingOffers.callerPlace, {})) || null;
     await ctx.runMutation(internal.meetingOffers.take, { offerId, startAt });
     const saved = await logFor(ctx, caller, {
       object: "meeting", idempotencyKey: `offer:${offerId}:${startAt}`,
-      values: { title, startAt, ...(may("endAt") ? { endAt } : {}), ...(may("location") && location ? { location } : {}), ...(may("outcome") ? { outcome: "scheduled" } : {}) },
+      values: { title, startAt, ...(may("endAt") ? { endAt } : {}), ...(may("location") ? { location } : {}), ...(may("outcome") ? { outcome: "scheduled" } : {}) },
       targets: [{ object: "contact", id: person.id }, ...(company ? [{ object: "account", id: company.id }] : []), ...(dealId ? [{ object: "deal", id: dealId }] : [])],
     });
     if (saved.status === "invalid") await ctx.runMutation(internal.meetingOffers.planned, { offerId, meetingId: null });
@@ -135,4 +136,5 @@ export const plan = action({
   },
 });
 
+export const callerPlace = internalQuery({ args: {}, handler: async (ctx): Promise<string> => placeOf(ctx, await requireUser(ctx)) });
 export const callerName = internalQuery({ args: {}, handler: async (ctx): Promise<string> => { const user = await requireUser(ctx); return user.name || user.email; } });

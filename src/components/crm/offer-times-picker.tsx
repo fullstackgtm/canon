@@ -11,6 +11,7 @@ import { useOrigin } from "@/hooks/use-origin";
 import { timezoneOptions } from "@/lib/timezones";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 import { localInput } from "./meeting-plan";
+import { PlaceField } from "./meeting-place";
 import type { Picked } from "./offer-times";
 
 /** Days of suggestions shown before "More days". */
@@ -80,9 +81,7 @@ export function OfferTimesPicker({ name, zone, picked, named, set, toggle, their
         <div className={label}>Lasts
           <SelectField aria-label="Length" value={String(minutes)} onValueChange={(v) => set({ minutes: Number(v) })} options={OFFER_MINUTES.map((m) => ({ value: String(m), label: `${m} minutes` }))} />
         </div>
-        <label className={`${label} flex-1 basis-48`}>Where, for the meeting itself
-          <input aria-label="Where" placeholder="Video link or address (optional)" value={location} maxLength={500} onChange={(e) => set({ location: e.target.value })} className={field} />
-        </label>
+        <PlaceField className={`${label} flex-1 basis-48`} name="Where" label="Where, for the meeting itself" value={location} who={name} onChange={(place) => set({ location: place })} fieldClass={field} />
       </div>
 
       <div className="grid gap-2" aria-live="polite">

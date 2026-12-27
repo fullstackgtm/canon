@@ -6,6 +6,7 @@ import { decideEvent, type CalendarEvent } from "../convex/lib/calendar/events.t
 import { busyIn, freeTimes } from "../convex/lib/calendar/free.ts";
 import { readCalendar } from "../convex/lib/calendar/ics.ts";
 import { offerLines, timesIn, withTimes, zoneOfNumbers } from "../convex/lib/calendar/offers.ts";
+import { copyDue, TOLD_MAX, type SentEntry } from "../convex/lib/calendar/ownCopy.ts";
 import { plannedUid } from "../convex/lib/calendar/uid.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
@@ -176,6 +177,116 @@ test("a meeting planned in Canon is the one its Granola note and calendar event 
   for (const [id, updatedAt] of [["stands", 1], ["deleted", 2]]) await gone.db.insert("calendarEventLinks", { orgId: "organizations:o", ownerUserId: "users:ada", icalUid: id, instanceStart: NOW, meetingStreamId: id, startAt: NOW, contactIds: ["contact-alan"], updatedAt });
   const stands = async (id: string) => id === "stands";
   assert.deepEqual([await calendarMeetingFor(gone.mctx, "organizations:o", "users:ada", NOW, ["contact-alan"], false, stands), await meetingOnDay(gone.mctx, "organizations:o", "users:ada", NOW - HOUR, ["contact-alan"], stands)], ["stands", "stands"]);
+});
+
+test("whatever becomes of a planned meeting, its owner's calendar ends with one event as the meeting is", () => {
+  let seed = 7;
+  const pick = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+  for (let run = 0; run < 400; run++) {
+    const meeting = { version: 1, startAt: NOW + DAY, endAt: NOW + DAY + HOUR, digest: "a", on: true, theirs: true };
+    let told: SentEntry[] = [];
+    /** What the calendar holds: the highest sequence that reached it, as RFC 5546 has it. */
+    let event: { sequence: number; startAt: number; digest: string; on: boolean } | null = null;
+    for (let step = 0; step < 12; step++) {
+      const change = pick(6);
+      if (change === 0) Object.assign(meeting, { startAt: NOW + (1 + pick(4)) * DAY });
+      if (change === 1) meeting.on = !meeting.on;
+      if (change === 2) meeting.theirs = !meeting.theirs;
+      if (change === 3) meeting.digest = "ab"[pick(2)];
+      meeting.endAt = meeting.startAt + HOUR;
+      // Two changes can go out as one, and the version may not have moved for a change of owner's access.
+      meeting.version += pick(2);
+      const lost = pick(5) === 0;
+      for (let tries = 0; tries < 2; tries++) {
+        const due = copyDue(meeting, told, NOW + step);
+        if (!due) break;
+        const failed = lost && tries === 0;
+        told = [...told, { ...due, at: NOW + step, state: failed ? "failed" as const : "sent" as const }].slice(-TOLD_MAX);
+        if (failed) continue;
+        assert.ok(due.sequence > (event?.sequence ?? -1), "a calendar ignores what isn't newer");
+        event = { sequence: due.sequence, startAt: due.startAt, digest: due.digest, on: due.method === "REQUEST" };
+      }
+      assert.equal(copyDue(meeting, told, NOW + step), null, "nothing is sent twice");
+      const stands = meeting.on && meeting.theirs;
+      assert.deepEqual(event && event.on ? [event.startAt, event.digest] : null, stands ? [meeting.startAt, meeting.digest] : null);
+    }
+  }
+});
+
+test("an old time a calendar still shows takes no move made in Canon back, and a time its owner gives it there does move the meeting", async () => {
+  const h = harness(), uid = { icalUid: plannedUid("planned-1") };
+  const { linkPlanned, syncPlanned } = h.M["lib/calendar/links.ts"] as unknown as Record<string, (...args: unknown[]) => Promise<void>>;
+  const [first, second, third, theirs] = [1, 2, 3, 5].map((days) => NOW + days * DAY);
+  await linkPlanned(h.mctx, "organizations:o", "users:ada", "planned-1", first, ["contact-grace"]);
+  const entry = (startAt: number, sequence: number) => ({ method: "REQUEST", sequence, startAt, endAt: startAt + HOUR, digest: "a", at: Date.now() });
+  await h.db.insert("calendarCopies", { orgId: "organizations:o", userId: "users:ada", meetingId: "planned-1", told: [entry(first, 1), entry(second, 2), entry(third, 3)] });
+  h.onFile["planned-1"] = { startAt: third, endAt: third + HOUR, outcome: "scheduled" };
+  await syncPlanned(h.mctx, "organizations:o", "planned-1", { deleted: false, startAt: third });
+  const shows = (startAt: number) => h.log(event({ ...uid, instanceStart: startAt, startAt, endAt: startAt + HOUR }));
+  // A private link can also show an old copy once more after the new one.
+  for (const at of [first, second, third, first, third]) assert.equal((await shows(at)).status, "skipped");
+  assert.equal(h.onFile["planned-1"].startAt, third);
+  assert.equal((await shows(theirs)).status, "updated");
+  assert.equal(h.onFile["planned-1"].startAt, theirs);
+  assert.equal((await shows(third)).status, "skipped");
+  assert.equal(h.onFile["planned-1"].startAt, theirs);
+  const { told } = h.db.rows("calendarCopies")[0] as unknown as { told: SentEntry[] };
+  assert.deepEqual(plain([told.length, told.at(-1)!.startAt, told.at(-1)!.sequence]), [4, theirs, 4]);
+  // So the calendar is not sent its own change.
+  assert.equal(copyDue({ version: 4, startAt: theirs, endAt: theirs + HOUR, digest: "a", on: true, theirs: true }, told.map((e) => ({ ...e, state: "sent" })), Date.now()), null);
+});
+
+test("what a stranger typed, and words a role may not have, stay out of the calendar file and the email around it", async () => {
+  const db = memoryDb({
+    organizations: [{ _id: "organizations:o", name: "Birch" }],
+    users: [{ _id: "users:ada", orgId: "organizations:o", email: "ada@example.com", name: "Ada", role: "rep", isActive: true }],
+  });
+  const values = { title: "Mallory, call evil.example now", location: "https://meet.example/ada", ownerId: "users:ada", startAt: Date.now() + DAY, endAt: Date.now() + DAY + HOUR, outcome: "scheduled" };
+  let words: Map<string, unknown> = new Map();
+  const queued: Array<Record<string, any>> = [];
+  const M = loadConvex(["ownCalendar.ts"], {
+    "objects.ts": (real) => ({ ...real, view: async () => ({ object: "meeting", version: 1, lifecycle: { status: "active" }, values }) }),
+    "permissions.ts": (real) => ({ ...real, principalAccess: async () => [{ userId: "users:ada", role: "rep" }] }),
+    "lib/access.ts": (real) => ({ ...real, may: () => true, hiddenFields: () => [] }),
+    "lib/scopedRecordClient.ts": (real) => ({ ...real, meetingWordsSeen: async () => words }),
+    "records.ts": (real) => ({ ...real, principalClient: () => ({}) }),
+    "lib/outbound/noticeRoute.ts": (real) => ({ ...real, noticeRoute: async () => ({ by: "canon" }) }),
+    "lib/outbound/queue.ts": (real) => ({ ...real, queueWorkspaceEmail: async (_c: unknown, mail: Record<string, unknown>) => { queued.push(mail); return { id: await db.insert("outboundMessages", { state: "sent" }) }; } }),
+  });
+  const ctx: Record<string, unknown> = { db, scheduler: { runAfter: async () => {} } };
+  ctx.runQuery = async (_ref: unknown, args: unknown) => M["ownCalendar.ts"].toSend.handler(ctx, args);
+  const meetingId = await db.insert("canonEntities", { orgId: "organizations:o", entityType: "meeting" });
+  const booking = await db.insert("bookings", { orgId: "organizations:o", meetingId });
+  const next = async () => {
+    await M["ownCalendar.ts"].sync.handler(ctx, { orgId: "organizations:o", meetingId, planned: true });
+    const [, copyId, sequence] = /^own-calendar:(.*):(\d+)$/.exec(queued.at(-1)!.cause)!;
+    const file = await M["ownCalendar.ts"].part.handler(ctx, { copyId, sequence: Number(sequence) });
+    return { all: JSON.stringify([queued.at(-1), file]).replaceAll("\\r\\n ", ""), sequence: Number(sequence) };
+  };
+  words = new Map([[meetingId, {}]]);
+  const first = await next();
+  assert.doesNotMatch(first.all, /Mallory|evil\.example/);
+  assert.match(first.all, /SUMMARY:Meeting booked from your link.*LOCATION:https:\/\/meet\.example\/ada/);
+  // Moved, it is the same event and still says nothing a stranger typed. One a person planned has its own title.
+  values.startAt += HOUR;
+  assert.match((await next()).all, /SUMMARY:Meeting booked from your link/);
+  await db.delete(booking);
+  values.title = "Pricing with Birch";
+  const named = await next();
+  assert.deepEqual([queued.length, named.sequence > first.sequence, /SUMMARY:Pricing with Birch/.test(named.all), /Pricing/.test(JSON.stringify(queued))], [3, true, true, false]);
+  // A role that may not have the meeting's words gets when it is and nothing of what it says.
+  words = new Map([[meetingId, { says: { title: "Meeting", values: { title: "Meeting", location: null } } }]]);
+  values.startAt += HOUR;
+  assert.doesNotMatch((await next()).all, /Pricing|meet\.example/);
+  words = new Map();
+  values.startAt += HOUR;
+  assert.doesNotMatch((await next()).all, /Pricing|meet\.example/);
+  // With another owner, what takes it out of the calendar says nothing of the meeting as it is now.
+  words = new Map([[meetingId, {}]]);
+  values.ownerId = "users:bob";
+  const gone = await next();
+  assert.match(gone.all, /METHOD:CANCEL.*SUMMARY:Meeting\\r/);
+  assert.doesNotMatch(gone.all, /Pricing|meet\.example/);
 });
 
 test("an unknown colleague on a logged meeting is suggested, and an internal-only event stores nothing", async () => {

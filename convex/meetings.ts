@@ -13,6 +13,7 @@ import { callerClient, requireCaller } from "./records";
 import { asListError } from "./objects";
 import { dialable } from "./contactHistory";
 import { hiddenFields, may } from "./lib/access";
+import type { OwnCopy } from "./ownCalendar";
 import { contactRules, waysToWrite, type WriteBy } from "./lib/contactRules";
 import { guestOf, invitationDue } from "./lib/calendar/invitations";
 import { ASK_DAYS, meetingEnd, meetingStands, meetingState, type MeetingState } from "./lib/meetings";
@@ -52,6 +53,8 @@ export type HomeMeeting = {
   booked: boolean;
   /** What the person was told of it from Canon (meetingInvitations.ts). */
   told: ToldOf;
+  /** What the member's own calendar has of it, when it was planned in Canon and is ahead (ownCalendar.ts). */
+  own: OwnCopy | null;
 };
 export type ToldOf = {
   /** It is in their calendar, as far as Canon knows, and they accepted. */
@@ -131,13 +134,14 @@ export const forHome = action({
     ]);
     const known = [...people.values()];
     const phoneOf = (row: ListRow) => { const phone = text(row.values.phone); return dialable(phone) ? phone : null; };
-    const [companies, rules, ways, log, inCalendar, booked] = await Promise.all([
+    const [companies, rules, ways, log, inCalendar, booked, copies] = await Promise.all([
       may(access, "account", "read") ? rowsById(client, orgId, "account", [...named("accountId"), ...[...people.values()].flatMap((p) => p.accountId ?? [])]) : new Map<string, RegisterListRow>(),
       contactRules(ctx, orgId, "phone", known.map(phoneOf)),
       waysToWrite(ctx, orgId, known, false),
       people.size ? ctx.runQuery(internal.observations.forPeople, { orgId, contactIds: [...people.keys()], since: now - HISTORY_DAYS * DAY, until: now }) : [],
       listed.length ? ctx.runQuery(internal.calendarFeeds.inCalendar, { orgId, userId: access.userId as Id<"users">, meetingIds: listed.map((r) => r.id) }) : [] as string[],
       ahead.length ? ctx.runQuery(internal.bookings.among, { orgId, meetingIds: ahead.map((r) => r.id) }) : [] as string[],
+      ahead.length ? ctx.runQuery(internal.ownCalendar.of, { orgId, userId: access.userId as Id<"users">, meetingIds: ahead.map((r) => r.id) }) : null,
     ]);
     const reach = new Map(known.map((row, i) => {
       const phone = phoneOf(row);
@@ -164,6 +168,13 @@ export const forHome = action({
       };
     };
 
+    const ownOf = (id: string): OwnCopy | null => {
+      const found = inCalendar.includes(id) ? undefined : copies?.copies.find((c) => c.meetingId === id);
+      if (!found) return null;
+      const { meetingId: _, ...own } = found;
+      return own;
+    };
+
     const meetingOf = (row: ListRow): HomeMeeting => {
       const { person, company, deal } = partiesOf(row, { people, companies, deals });
       const startAt = row.values.startAt as number;
@@ -171,6 +182,7 @@ export const forHome = action({
         id: row.id, version: row.version, title: text(row.values.title) ?? UNNAMED_MEETING, state: meetingState(row, now) as HomeMeeting["state"],
         startAt, endAt: meetingEnd(startAt, row.values.endAt), location: text(row.values.location), notes: text(row.values.notes),
         person: person ? personOf(person) : null, company: company ? companyOf(company) : null, deal: deal ? { id: deal.id, name: deal.title } : null,
+        own: ownOf(row.id),
         told: toldOf(row, person, inCalendar.includes(row.id)),
         ...(person ? reach.get(person.id)! : { phone: null }), lastSaid: person ? said.get(person.id) ?? null : null, calendar: inCalendar.includes(row.id), booked: booked.includes(row.id) && !(text(row.values.contactId) && !person),
       };

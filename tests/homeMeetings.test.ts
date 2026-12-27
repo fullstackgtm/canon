@@ -46,7 +46,7 @@ async function load(rules: ObjectRule[], /** Who else its meetings are with. */ 
 }
 const open = { blocked: false, reasons: [] };
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
-const home = async (rules: ObjectRule[] = []): Promise<HomeMeetings | null> => plain(await (await load(rules)).forHome.handler({ runQuery: async (ref: unknown, args: { identifiers?: unknown[]; meetingIds?: string[] }) => String(ref).endsWith("told") ? { sent: args.meetingIds!.map(() => []), accounts: [] } : args.meetingIds ? [] : (args.identifiers ?? []).map(() => ({ voice: open, email: open, linkedin: open })) }, {}));
+const home = async (rules: ObjectRule[] = []): Promise<HomeMeetings | null> => plain(await (await load(rules)).forHome.handler({ runQuery: async (ref: unknown, args: { identifiers?: unknown[]; meetingIds?: string[] }) => String(ref).endsWith("told") ? { sent: args.meetingIds!.map(() => []), accounts: [] } : String(ref).endsWith("ownCalendar.of") ? null : args.meetingIds ? [] : (args.identifiers ?? []).map(() => ({ voice: open, email: open, linkedin: open })) }, {}));
 /** What planning from Dana's page is told, when Dana is on the deal. */
 const about = async (rules: ObjectRule[] = []): Promise<MeetingAbout> => plain(await (await load(rules)).about.handler({
   runQuery: async (ref: unknown) => (String(ref).endsWith("dealsOfContact") ? [{ streamId: "deal", name: "Birch pilot", outcome: "open" }] : []),

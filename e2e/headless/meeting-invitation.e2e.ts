@@ -1,9 +1,11 @@
 // From a buyer's reply to a meeting in both calendars, on the Unipile twin: times go out in the answer, the one they take
 // plans the meeting, and its invitation, a change and the cancellation go from the linked mailbox as one calendar event.
+// The member's own calendar gets the same meeting by an email to them, and follows it by itself.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { offerLines } from "../../convex/lib/calendar/offers.ts";
 import { createDriver } from "./driver.ts";
+import { plannedUid } from "../../convex/lib/calendar/uid.ts";
 import { api, runId } from "./harness.ts";
 
 const DAY = 86_400_000;
@@ -12,7 +14,7 @@ test("times offered in an answer become one meeting that the buyer is invited to
   const canon = createDriver();
   const id = runId(), zone = "America/New_York";
   const [rep, buyer] = [`rep-${id}@twin.example`, `dana-${id}@birch-${id}.example`];
-  await canon.twins.reset({ unipile: {} });
+  await canon.twins.reset({ unipile: {}, outbound: {} });
   const accountId = (await canon.crm.upsertAccount({ name: `Birch ${id}`, domain: `birch-${id}.example` }, `birch-${id}`)).ids[0]!;
   const write = (args: object) => canon.client.action(api.objects.writeScoped, args) as Promise<{ status: string; streamId: string; version: number; id?: string }>;
   const contactId = (await canon.crm.upsertContact({ accountId, fullName: "Dana Reyes", email: buyer }, `dana-${id}`)).ids[0]!;
@@ -60,6 +62,15 @@ test("times offered in an answer become one meeting that the buyer is invited to
   assert.deepEqual([meeting.values.contactId, meeting.values.accountId, meeting.values.dealId, meeting.values.endAt - meeting.values.startAt, meeting.values.location, meeting.values.outcome],
     [contactId, accountId, deal.streamId, 30 * 60_000, offer.location, "scheduled"]);
   assert.equal((await emails()).length, 1, "planning tells nobody");
+  const stamp = (at: number) => new Date(at).toISOString().replace(/[-:]|\.\d{3}/g, "");
+  const own = (what: string, method: string, startAt: number) => canon.eventually(what, async () => {
+    const events = await canon.twins.ownCalendar(), event = events.get(plannedUid(planned.id));
+    return event?.method === method && event.start === stamp(startAt) && { ...event, events: events.size };
+  }, 60_000);
+  const mine = async () => (await canon.client.query(api.ownCalendar.mine, { meetingIds: [planned.id] })).copies[0].state as string;
+  const kept = await own("it in the member's own calendar", "REQUEST", offer.times[1]);
+  assert.deepEqual([kept.location, kept.events], [offer.location, 1]);
+  await canon.eventually("Home knows it went", async () => (await mine()) === "sent", 30_000);
 
   const look = () => canon.client.action(api.meetingInvitations.look, { meetingId: planned.id, zone });
   const tell = async (kind: string) => {
@@ -92,6 +103,8 @@ test("times offered in an answer become one meeting that the buyer is invited to
   await write({ object: "meeting", streamId: planned.id, expectedVersion: await version(), values: { startAt, endAt: startAt + 30 * 60_000 } });
   const moved = await tell("update");
   assert.deepEqual([moved.method, moved.uid, moved.sequence > invited.sequence, moved.start !== invited.start], ["REQUEST", invited.uid, true, true]);
+  const followed = await own("the move in the member's own calendar", "REQUEST", startAt);
+  assert.deepEqual([followed.sequence > kept.sequence, followed.events], [true, 1]);
 
   await write({ object: "meeting", streamId: planned.id, expectedVersion: await version(), values: { outcome: "canceled" } });
   const untold = async () => ((await canon.client.action(api.meetings.forHome, {})).untold as Array<{ id: string }>).some((m) => m.id === planned.id);
@@ -99,5 +112,7 @@ test("times offered in an answer become one meeting that the buyer is invited to
   const off = await tell("cancel");
   assert.deepEqual([off.method, off.status, off.uid, off.sequence > moved.sequence], ["CANCEL", "CANCELLED", invited.uid, true]);
   assert.equal(await untold(), false);
+  assert.equal((await own("it out of the member's own calendar", "CANCEL", startAt)).events, 1);
+  await canon.eventually("Home knows it is out", async () => (await mine()) === "off", 30_000);
   await canon.email.disconnect(mailbox._id);
 });

@@ -2,6 +2,11 @@
 // Resend (transactional email), Instantly v2, Smartlead v1, EmailBison, and Explee hot-leads feed.
 import { parseRequestBody, sendJson, type OutboundSeed, type ParsedRequest, type TwinClock } from "../types.ts";
 
+const calendarOf = (attachments: unknown): string | undefined => {
+  const file = (Array.isArray(attachments) ? attachments : []).find((a) => String(a?.ContentType).startsWith("text/calendar"));
+  return file && Buffer.from(String(file.Content), "base64").toString("utf8");
+};
+
 type SentMail = {
   id: string;
   from: string;
@@ -9,6 +14,8 @@ type SentMail = {
   subject: string;
   textBody?: string;
   htmlBody?: string;
+  /** The calendar part of it, as text. */
+  calendar?: string;
   sentAt: number;
 };
 
@@ -180,6 +187,7 @@ export class OutboundTwin {
         subject: String(body.Subject ?? ""),
         textBody: typeof body.TextBody === "string" ? body.TextBody : undefined,
         htmlBody: typeof body.HtmlBody === "string" ? body.HtmlBody : undefined,
+        calendar: calendarOf(body.Attachments),
         sentAt: this.clock.now(),
       });
       return sendJson(res, 200, { To: body.To, SubmittedAt: this.clock.nowIso(), MessageID: id, ErrorCode: 0, Message: "OK" });

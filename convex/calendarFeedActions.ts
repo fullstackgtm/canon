@@ -20,6 +20,7 @@ import { keepEvents, matchEvents, suggestUnknown } from "./calendarEvents";
 import { nameFromEmail } from "./lib/personName";
 import { domainOfEmail } from "./lib/calls/granola";
 import { isOurSide, teamOf } from "./lib/calls/suggestions";
+import { isPlannedUid } from "./lib/calendar/uid";
 import { bounded } from "./lib/calendar/bounded";
 import type { SkipReason } from "./lib/calendar/events";
 import { CONNECTED_READ_MS, keptDays, type CalendarReadRef } from "./lib/calendar/feeds";
@@ -241,7 +242,8 @@ async function apply(ctx: ActionCtx, claim: Claimed, opened: Opened, readAt: num
   const strangers = new Map<string, ReadEvent>();
   for (const e of inWindow) {
     const decision = decided.get(e)!;
-    if (decision.log || decision.reason !== "no_match" || e.startAt < readAt - SUGGEST_BACK_MS || strangers.has(e.icalUid)) continue;
+    // One planned in Canon is its owner's already, and the address that sent it to this calendar is Canon's.
+    if (isPlannedUid(e.icalUid) || decision.log || decision.reason !== "no_match" || e.startAt < readAt - SUGGEST_BACK_MS || strangers.has(e.icalUid)) continue;
     if (e.attendees.some((a) => a.email === claimed.memberEmail && a.response === "pending")) continue;
     if (e.attendees.some((a) => a.email !== claimed.memberEmail && !FREE_EMAIL_DOMAINS.has(domainOfEmail(a.email)))) strangers.set(e.icalUid, e);
   }
@@ -252,10 +254,11 @@ async function apply(ctx: ActionCtx, claim: Claimed, opened: Opened, readAt: num
   }
 
   // An event that names nobody is the member's to say while Home would ask how it went, unless something else leaves it out anyway.
-  const asking = new Set([...unnamed].filter((e) => e.startAt >= readAt - ASK_DAYS * DAY).map((e) => e.icalUid));
+  const ours = new Set(links.flatMap((l) => (isPlannedUid(l.icalUid) ? [l.icalUid] : [])));
+  const asking = new Set([...unnamed].filter((e) => !isPlannedUid(e.icalUid) && e.startAt >= readAt - ASK_DAYS * DAY).map((e) => e.icalUid));
   const reasonOf = (e: ReadEvent): LeftReason | "outside_window" | "unnamed" | null => {
     const decision = decided.get(e)!;
-    if (decision.log) return null;
+    if (decision.log || ours.has(e.icalUid)) return null;
     return decision.reason !== "internal" ? decision.reason : unnamed.has(e) ? (asking.has(e.icalUid) ? "unnamed" : "unsaid") : notBuyer.has(e) ? "not_buyer" : "internal";
   };
   const byReason = new Map<string, ReadEvent[]>();
@@ -263,7 +266,7 @@ async function apply(ctx: ActionCtx, claim: Claimed, opened: Opened, readAt: num
   const listed = (reason: string) => itemsOf(byReason.get(reason) ?? [], readAt, (e) => outside(e).map((a) => a.name ?? a.email));
   const asked = listed("unnamed"), found = listed("found");
   const wrote = await ctx.runMutation(internal.calendarFeeds.finish, {
-    calendarRead, readAt, applied: { digest, total: read.total, namesGuests: read.namesGuests, found: logged.length, unnamed: asked.length, done: added.length <= NEW_MAX },
+    calendarRead, readAt, applied: { digest, total: read.total, namesGuests: read.namesGuests, found: inWindow.filter((e) => reasonOf(e) === null).length, unnamed: asked.length, done: added.length <= NEW_MAX },
   });
   if (!wrote || !report) return null;
   const left = (["no_match", "internal", "unsaid", "not_buyer", "declined", "too_many", "all_day", "time_block", "private"] as const).flatMap((reason) => {

@@ -22,6 +22,9 @@ export const ALLOWLIST: Record<string, string[]> = {
   "Broker-only booking link: a visitor is told the member's name, the length, free times, and their own meeting once booked, before Canon looks for who they are; no match, record or outage of one is told": [
     "bookingActions.times", "bookingActions.book",
   ],
+  "The caller's own meetings only (ownMeeting refuses every other owner), answered with nothing; the email carries the meeting's words only when the owner's role has them (ownCalendar.part)": [
+    "ownCalendar.release", "ownCalendar.send",
+  ],
   "Local auth broker only: requireBroker checks local mode, the service issuer and the dedicated broker subject; reads login credentials or registers a member, never returns CRM records": [
     "localAuth.credential", "localAuth.register",
   ],

@@ -14,14 +14,15 @@ import { lazyPart, PartFailed } from "@/lib/lazy-part";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 import { getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
+import { useUsualPlace } from "./meeting-place";
 import { CalendarPanel, type SavedMeeting } from "./meeting-plan";
 
 /** Its list of time zones would be on every visit to Home otherwise. */
 const pickerPart = lazyPart(() => import("./offer-times-picker"));
 const here = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-export type Picked = { to: string; times: number[]; minutes: number; location: string; /** Where the buyer is, as the person said; null: they don't know; undefined: as Canon can tell. */ theirZone: string | null | undefined };
-const nothing = (to: string): Picked => ({ to, times: [], minutes: DEFAULT_MINUTES, location: "", theirZone: undefined });
+export type Picked = { to: string; times: number[]; minutes: number; /** Null: where they always meet. */ location: string | null; /** Where the buyer is, as the person said; null: they don't know; undefined: as Canon can tell. */ theirZone: string | null | undefined };
+const nothing = (to: string): Picked => ({ to, times: [], minutes: DEFAULT_MINUTES, location: null, theirZone: undefined });
 type Read = { of: string; free: FreeTimes } | { of: string; failed: string };
 
 /**
@@ -34,6 +35,7 @@ export function useOfferTimes({ contactId, name, body, edit, className, disabled
 }) {
   const session = useViewerSession();
   const [zone] = useState(here);
+  const usual = useUsualPlace();
   const [picked, setPicked] = useState(() => nothing(contactId));
   const [opened, setOpened] = useState<boolean | null>(null);
   const [read, setRead] = useState<Read | null>(null);
@@ -58,7 +60,7 @@ export function useOfferTimes({ contactId, name, body, edit, className, disabled
   const about = read && "free" in read && (JSON.parse(read.of) as string[])[0] === contactId ? read.free : null;
   const theirs = theirZone === undefined ? about?.theirs?.zone : theirZone ?? undefined;
 
-  const offer: Offer = { times: picked.times, minutes, zone, ...(theirs ? { theirZone: theirs } : {}), ...(picked.location.trim() ? { location: picked.location.trim() } : {}) };
+  const offer: Offer = { times: picked.times, minutes, zone, ...(theirs ? { theirZone: theirs } : {}), location: (picked.location ?? usual).trim() };
   // The lines follow the picks, wherever the change came from.
   if (offerLines(offer) !== (written ? offerLines(written) : "")) {
     setWritten(offer.times.length ? offer : null);

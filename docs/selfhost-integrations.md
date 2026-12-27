@@ -330,6 +330,25 @@ These need a real account:
 5. As someone whose administrator hasn't allowed the calendar, try to connect
    it. Canon says who can allow it, and the mailbox still works.
 
+#### Check your own calendar with a real account
+
+A meeting you plan goes to your own calendar by an email to yourself. Mail
+programs decide what they do with it, so try it with yours:
+
+1. Under **Integrations → Calendar**, say where you always meet.
+2. Plan a meeting with a contact for tomorrow. An email "For your calendar"
+   arrives within two minutes. In Google Calendar the event may wait until you press **Yes** or
+   say that you know the sender; note which. It has the right time and the link to join.
+3. Move the meeting on Home. The same event moves. There is no second one.
+4. Change its place, and look again.
+5. Cancel it on Home. The event is gone, or crossed out.
+6. Book a time through your own booking link in a private window. One email arrives, and
+   the event names nobody. Send the invitation from Home, and the event gets its name.
+7. With your calendar connected, Home says "It is in your own calendar" within
+   about ten minutes, or hours with a private link. No meeting shows twice.
+8. Repeat 2 to 5 without Postmark keys, with only your own mailbox linked: the
+   organizer is then your address with `+canon`.
+
 Canon only connects to mail servers on the public internet. To allow one on
 your own network, name it in `.env.integrations`:
 
@@ -342,7 +361,7 @@ For your own certificate authority, mount its file into the container and set
 `NODE_EXTRA_CA_CERTS` to that path.
 
 Canon also emails you your own reminders through the mailbox you linked, to its
-own address: tasks due that day, imports to review, agent calls to approve and module notices.
+own address: tasks due that day, imports to review, agent calls to approve, module notices, and the meetings you plan, for your calendar.
 Turn off the ones you don't want where Canon shows them, such as **My work**. A
 teammate who links no mailbox gets none, and their screens say so. To email
 everyone from one address instead, set the [Postmark keys](#configure-docker-compose).

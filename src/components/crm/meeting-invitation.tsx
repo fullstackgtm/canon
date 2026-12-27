@@ -11,6 +11,7 @@ import { SelectField } from "@/components/ui/select";
 import { getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
 import { announceDealEmail } from "./email-extras";
+import { PlaceField, useUsualPlace } from "./meeting-place";
 import { sentOn } from "./unanswered";
 
 const SEND: Record<InvitationStep["kind"], { button: string; done: string }> = {
@@ -37,6 +38,8 @@ export function MeetingInvitation({ meetingId, name, otherwise, children }: { me
       (found) => { if (live) setLook(found); }, (cause) => { if (live) setLook({ failed: getErrorMessage(cause) }); });
     return () => { live = false; };
   }, [session, meetingId, zone, accountId, round]);
+  const [place, setPlace] = useState<string | null>(null);
+  const usual = useUsualPlace();
   const again = () => { setRound((n) => n + 1); announceDealEmail(session); announceRecordsSaved(session, []); };
 
   if (!look) return <p className="text-muted-foreground">Looking at what {name} has been told…</p>;
@@ -52,6 +55,12 @@ export function MeetingInvitation({ meetingId, name, otherwise, children }: { me
     if (!went && r.went) void viewerToast(session).success("It did go: your mailbox has it. Nothing to send again.");
     again();
   });
+  const where = (place ?? usual).trim();
+  const setWhere = () => void run((client) => client.action(api.objects.writeScoped, { object: "meeting", streamId: asked.meetingId, values: { location: where } }), (saved) => {
+    if (saved.status === "applied") announceRecordsSaved(session, [{ shard: saved.shard, seq: saved.seq }]);
+    else if (saved.status !== "unchanged") void viewerToast(session).error("The place could not be saved on the meeting.");
+    again();
+  }, (cause) => void viewerToast(session).error(getErrorMessage(cause)));
   const upToDate = held.filter((h) => !steps.some((s) => s.to === h.to));
 
   return (
@@ -66,6 +75,11 @@ export function MeetingInvitation({ meetingId, name, otherwise, children }: { me
         </div> : <p>A teammate’s mailbox didn’t confirm “{unsettled.subject}” to {unsettled.to}. Ask them to say on Home whether it went.</p>)}
       {!unsettled && upToDate.map((h) => <p key={h.to} className="break-words">{h.accepted ? `${h.name} accepted the invitation.` : `${h.name} has the invitation, sent to ${h.to} on ${sentOn(h.at)}.`}</p>)}
       {!unsettled && off.filter((o) => !steps.some((s) => s.to === o.to)).map((o) => <p key={o.to} className="break-words">{o.name} was told it is canceled, at {o.to} on {sentOn(o.at)}.</p>)}
+      {look.place === null && steps.some((s) => s.kind !== "cancel" && s.from) && <div className="grid gap-2 border border-border bg-background p-3" data-testid="invitation-no-place">
+        <p className="text-warning">This meeting has no place, so {name} won’t know where to join.</p>
+        <PlaceField className="grid min-w-0 gap-1 text-xs text-muted-foreground" label="Where" value={place} who={name} onChange={setPlace} fieldClass="w-full border border-input bg-background px-2 py-1.5 text-sm text-foreground" />
+        <div><button type="button" className="view-action" disabled={busy || !where} onClick={setWhere}>Add it to the meeting</button></div>
+      </div>}
       {steps.map((step) => (
         <div key={step.to} className="grid min-w-0 gap-2">
           <p className="font-medium">{step.kind === "invite" ? (off.some((o) => o.to === step.to) ? `${step.name} was told it is canceled.` : `${step.name} has not been told yet.`) : step.kind === "update" ? `${step.name} still has it as it was.` : `${step.name} still has it in their calendar.`}</p>

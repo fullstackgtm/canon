@@ -208,6 +208,8 @@ export const ARCHIVE_TABLES = {
   calendarSignIns: local("a member's calendar sign-in under way on this deployment, or why it failed"),
   calendarNames: local("who a member's calendar meetings are with; they go with the calendar's link or sign-in, which never moves"),
   calendarEventLinks: local("which calendar event each meeting came from; the member's calendar links them again"),
+  calendarCopies: local("what each member's own calendar was sent about a meeting, by this deployment's sender"),
+  meetingSetups: local("where a member meets and whether their calendar is kept up to date; they say it again in a minute"),
   meetingOffers: local("times a member offered someone, until one is planned; the emails that offered them move as observations"),
   bookingLinks: local("a member's public address for booking a meeting, which opens on this deployment only"),
   bookings: local("which meetings were booked through that address; the meetings themselves move"),
