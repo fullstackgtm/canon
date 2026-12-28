@@ -212,7 +212,8 @@ export function buildStartingPlan(args: {
       href: "/dashboard/automations#signals",
     },
   ];
-  if (archetypes.includes("S2"))
+  // A CRM only seen on their website has to be backed by a sales team that would use it.
+  if (archetypes.includes("S2") || answers.crm === "hubspot" || answers.crm === "salesforce")
     tasks.splice(0, 1, {
       id: "connect_crm",
       label: `Connect ${crm === "salesforce" ? "Salesforce" : "HubSpot"}`,

@@ -13,6 +13,7 @@ import { awaitsLogin } from "./lib/clerkRoles";
 import { readIcps } from "./lib/icpsInterface";
 import { integrationEnabled, mailboxEnabled } from "./lib/integrationsAvailable";
 import { activeRoleIn } from "./lib/membership";
+import { NOT_WRITTEN } from "./lib/syncUnchanged";
 import { RECORD_MICRO } from "./lib/research/runPlan";
 import { accessFor } from "./permissions";
 import { maySaveKey, tregSet } from "./lib/providers/key";
@@ -167,6 +168,11 @@ export const getSteps = query({
         .withIndex("by_claimedByOrgId", (q) => q.eq("claimedByOrgId", orgId)).order("desc").first();
       if (session?.signupAddedRecords || (session?.importedAccounts ?? 0) > 0) flags.add("add_records");
     }
+    if (ids.has("add_records") && !flags.has("add_records")) {
+      // A CRM sync brings companies in without marking the step. It makes their rows before it writes them.
+      const synced = await ctx.db.query("crmAccounts").withIndex("by_orgId_crmId", (q) => q.eq("orgId", orgId)).take(20);
+      if (synced.some((account) => account.lastSyncAt !== NOT_WRITTEN)) flags.add("add_records");
+    }
     // Where the workspace can search for companies, finding ones that fit is the first step, and it starts from who they sell to.
     let find: { icp: string | null; turnOn: boolean } | null = null;
     if (ids.has("connect_agent") && !flags.has("connect_agent") && await hasAgentConnection(ctx, user)) flags.add("connect_agent");
@@ -185,13 +191,17 @@ export const getSteps = query({
         if (!csv) ids.delete("add_records");
       }
     }
-    const crmProvider = plannedCrm(org);
-    if (ids.has("connect_crm") && !flags.has("connect_crm")) {
+    let crmProvider = plannedCrm(org);
+    if (ids.has("connect_crm")) {
+      let active = false;
       for (const provider of crmProvider ? [crmProvider] : CRMS) {
         const crm = await ctx.db.query("integrations")
           .withIndex("by_orgId_provider", (q) => q.eq("orgId", orgId).eq("provider", provider)).first();
-        if (crm?.isActive) flags.add("connect_crm");
+        active ||= Boolean(crm?.isActive);
       }
+      // Marked but not connected means skipped: setup no longer starts from the CRM they named.
+      if (flags.has("connect_crm") && !active) crmProvider = null;
+      if (active) flags.add("connect_crm");
     }
     if (ids.has("invite_team") && !flags.has("invite_team") && await hasTeammate(ctx, user)) flags.add("invite_team");
 

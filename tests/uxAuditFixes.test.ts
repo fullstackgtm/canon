@@ -8,7 +8,6 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { buildStartingPlan } from "../convex/lib/startingPlan.ts";
 import { matchPage, moduleSlug, pagesOf, parseModuleManifest } from "../modules/kernel/manifest.ts";
-import * as agentOnboarding from "../src/lib/agentOnboarding.ts";
 import { emptySpec } from "../convex/lib/icps.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 import { SAFE_STUBS } from "./support/safeStubs.ts";
@@ -69,10 +68,8 @@ function workspace(role = "admin") {
 }
 
 const { checklistSteps } = loadTsx<Pick<typeof import("../src/hooks/use-onboarding-steps.ts"), "checklistSteps">>("src/hooks/use-onboarding-steps.ts", {
-  "@/components/shell/agent-onboarding": {},
   "@/components/shell/use-nav-sections": {},
   "@/lib/use-optional-query": {},
-  "@/lib/agentOnboarding": agentOnboarding,
   "@/lib/authMode": { LOCAL_AUTH: true },
   "../../convex/_generated/api": {},
 });
@@ -83,8 +80,13 @@ async function checklist(ctx: ReturnType<typeof workspace>, hidden: string[] = [
   const steps = await onboarding.getSteps.handler(ctx, {});
   const unmarked = steps.some((step: { id: string; done: boolean }) => step.id === "add_records" && !step.done);
   const hasAccounts = unmarked && (await handlers["records.ts"].count.handler(ctx, { filter: {} })).total > 0;
-  return checklistSteps({ steps, items, origin: "http://localhost", agent: null, hasAccounts });
+  const offered = checklistSteps({ steps, items, hasAccounts });
+  const path = offered.filter((step) => !step.optional);
+  assert.ok(path.length <= 3, `setup is three steps at most, not ${path.map((step) => step.id)}`);
+  return offered;
 }
+/** Every step the server knows for this member, also those no page lists. */
+const known = (ctx: ReturnType<typeof workspace>): Promise<{ id: string; done: boolean; skippable: boolean }[]> => onboarding.getSteps.handler(ctx, {});
 
 test("checklist writes refuse preview and unauthorized members and mark only the active workspace once", async () => {
   const ctx = workspace();
@@ -101,7 +103,7 @@ test("checklist writes refuse preview and unauthorized members and mark only the
   await assert.rejects(complete, /preview/);
   await db.delete(preview);
   await db.patch("membership", { role: "manager" });
-  assert.ok(!(await checklist(ctx)).some((step) => ["invite_team", "watch_signals"].includes(step.id)));
+  assert.ok(!(await known(ctx)).some((step) => ["invite_team", "watch_signals"].includes(step.id)));
   await assert.rejects(skip);
   await assert.rejects(complete);
   await db.patch("membership", { role: "rep" });
@@ -116,7 +118,7 @@ test("checklist writes refuse preview and unauthorized members and mark only the
   assert.deepEqual(db.rows("orgOnboardingSteps").slice(10).map((row) => [row.orgId, row.stepId]), [
     ["active", "invite_team"], ["active", "watch_signals"],
   ]);
-  const steps = await checklist(ctx);
+  const steps = await known(ctx);
   assert.ok(steps.find((step) => step.id === "watch_signals")?.done);
   assert.ok(steps.find((step) => step.id === "invite_team")?.done);
 });
@@ -126,7 +128,7 @@ test("where companies can be searched for, or an admin can turn that on, setup a
   for (const key of ["fixture", undefined]) {
     if (key) env.TREG_TOKEN = key; else delete env.TREG_TOKEN;
     const ctx = workspace();
-    const next = async () => (await checklist(ctx)).find((step) => !step.skippable && !step.done);
+    const next = async () => (await checklist(ctx)).find((step) => !step.optional && !step.done);
     assert.deepEqual([(await next())?.label, (await next())?.href], ["Say who you sell to", "/dashboard/icps"]);
     await ctx.db.insert("icps", { _id: "clinics", orgId: "org", name: "Clinics", active: true, spec: emptySpec() });
     assert.deepEqual([(await next())?.label, (await next())?.href], ["Find your first companies and buyers", "/dashboard/accounts?fill=clinics"]);
@@ -142,7 +144,10 @@ test("where companies can be searched for, or an admin can turn that on, setup a
   await moving.db.insert("icps", { _id: "clinics", orgId: "org", name: "Clinics", active: true, spec: emptySpec() });
   await moving.db.patch("org", { startingPlan: buildStartingPlan({ answers: { crm: "other", sellers: "3-10" } }) });
   const first = (await checklist(moving)).find((step) => !step.skippable && !step.done);
-  assert.deepEqual([first?.label, first?.href], ["Bring in your CRM's files", "/dashboard/integrations/move"]);
+  assert.deepEqual([first?.label, first?.href, first?.completable], ["Bring in your CRM's files", "/dashboard/integrations/move", false]);
+  const typed = (await checklist(moving, ["integrations"])).find((step) => step.id === "add_records");
+  assert.notEqual(typed?.label, first?.label, "it says so only where the files can be brought in");
+  assert.ok(typed?.href?.startsWith("/dashboard/accounts?"));
 });
 
 test("a core workspace offers only usable record entry paths and needs no research provider", async (t) => {
@@ -154,12 +159,12 @@ test("a core workspace offers only usable record entry paths and needs no resear
   assert.equal(next?.id, "add_records");
   assert.equal(next?.href, "/dashboard/accounts?fill=new", "it opens the box to add one in");
   await ctx.db.patch("owner", { role: "admin" });
-  const steps = await checklist(ctx);
+  const steps = await known(ctx);
   assert.ok(!steps.some((step) => step.id === "research_accounts"));
   assert.ok(!next?.completable);
   await assert.rejects(onboarding.skipStep.handler(ctx, { stepId: "research_accounts" }));
   await onboarding.skipStep.handler(ctx, { stepId: "connect_agent" });
-  assert.ok((await checklist(ctx)).find((step) => step.id === "connect_agent")?.done);
+  assert.ok((await known(ctx)).find((step) => step.id === "connect_agent")?.done);
   await ctx.db.patch("owner", { role: "manager" });
   const rule = await ctx.db.insert("rolePermissions", { orgId: "org", role: "manager", rules: [{ object: "account", create: false }] });
   const entry = async () => {
@@ -212,13 +217,13 @@ test("a saved plan still offers the first account until an import actually saves
   const session = await ctx.db.insert("researchSessions", { claimedByOrgId: "org", importStatus: "failed", importedAccounts: 0 });
   await ctx.db.insert("researchSessions", { claimedByOrgId: "other", importStatus: "done", importedAccounts: 12 });
   await ctx.db.patch("owner", { role: "manager" });
-  const next = async () => (await checklist(ctx)).find((step) => !step.done && !step.skippable);
+  const next = async () => (await checklist(ctx)).find((step) => !step.done && !step.optional);
   assert.equal((await next())?.id, "add_records");
-  assert.ok(!(await checklist(ctx)).some((step) => step.id === "triage_tam" && step.completable));
   await ctx.db.patch(session, { importStatus: "done" });
   assert.equal((await next())?.id, "add_records");
   await ctx.db.patch(session, { importedAccounts: 1 });
-  assert.equal((await next())?.href, "/dashboard/accounts?segment=clinics");
+  assert.deepEqual([(await next())?.id, (await next())?.href], ["send_email", "/dashboard/accounts?segment=clinics"]);
+  assert.ok((await checklist(ctx)).find((step) => step.id === "add_records")?.done, "a finished step stays, ticked");
   assert.deepEqual((await ctx.db.get("org"))?.startingPlan, startingPlan);
 });
 
@@ -240,6 +245,18 @@ test("a planned CRM opens and counts only the selected provider and never forwar
   const connected = await crm(hubspot);
   assert.equal(connected?.href, hubspot);
   assert.equal(connected?.done, true);
+  // Synced companies count as the first accounts. Skipping the CRM instead brings back saying who they sell to.
+  const path = async () => (await checklist(ctx)).filter((step) => !step.optional).map((step) => step.id + (step.done ? " done" : "")).join(", ");
+  assert.equal(await path(), "connect_crm done, add_records, send_email");
+  const synced = await ctx.db.insert("crmAccounts", { orgId: "org", crmId: "1", name: "Atlas", lastSyncAt: 0 });
+  assert.equal(await path(), "connect_crm done, add_records, send_email", "a sync that stopped before writing it brought nothing in");
+  await ctx.db.patch(synced, { lastSyncAt: 1 });
+  assert.equal(await path(), "connect_crm done, add_records done, send_email");
+  await ctx.db.delete(synced);
+  await crm(salesforce);
+  await onboarding.skipStep.handler(ctx, { stepId: "connect_crm" });
+  assert.equal(await path(), "review_icp, add_records, send_email");
+  await ctx.db.delete(ctx.db.rows("orgOnboardingSteps")[0]._id);
   assert.equal((await crm(salesforce + "&redirect=https://example.test"))?.href, "/dashboard/integrations");
   assert.equal((await crm("https://example.test" + salesforce))?.href, "/dashboard/integrations");
 });
@@ -251,11 +268,13 @@ test("plan links follow available pages, preserve the segment and count only com
   await db.insert("researchSessions", { claimedByOrgId: "org", importStatus: "done", importedAccounts: 1 });
   await db.insert("integrations", { orgId: "org", provider: "stripe", isActive: true });
   await db.insert("users", { ...owner, _id: "synced", clerkUserId: "salesforce:123" });
+  const server = await known(ctx);
+  assert.ok(!server.some((step) => step.id === "watch_signals" || step.id === "research_accounts"));
+  assert.equal(server.find((step) => step.id === "invite_team")?.done, false);
   const before = await checklist(ctx);
-  assert.ok(!before.some((step) => step.id === "watch_signals" || step.id === "research_accounts"));
-  assert.equal(before.find((step) => step.id === "triage_tam")?.href, "/dashboard/accounts?segment=clinics");
+  assert.equal(before.find((step) => !step.optional)?.id, "connect_crm", "the CRM they named comes first");
+  assert.equal(before.find((step) => step.id === "send_email")?.href, "/dashboard/accounts?segment=clinics");
   assert.equal(before.find((step) => step.id === "connect_crm")?.done, false);
-  assert.equal(before.find((step) => step.id === "invite_team")?.done, false);
   await db.insert("integrations", { orgId: "org", provider: "salesforce", isActive: true });
   await db.insert("chatgptAuth", { userId: "owner", status: "connected" });
   const run = { orgId: "org", scope: { entity: "account", filter: {} }, done: 1, answered: 1, status: "running" };
@@ -264,9 +283,8 @@ test("plan links follow available pages, preserve the segment and count only com
   await handlers["researchAgents.ts"].progressRun.handler(ctx, { runId: contactRun, set: { status: "done" } });
   const unanswered = await db.insert("researchRuns", { ...run, answered: 0, unknown: 1 });
   await handlers["researchAgents.ts"].stopForCredits.handler(ctx, { runId: unanswered, reason: "cap" });
-  const steps = await checklist(ctx);
+  const steps = await known(ctx);
   const research = steps.find((step) => step.id === "research_accounts");
-  assert.equal(research?.href, "/dashboard/fields");
   assert.equal(research?.skippable, true);
   assert.equal(research?.done, false);
   assert.ok(steps.find((step) => step.id === "connect_crm")?.done);
@@ -274,6 +292,6 @@ test("plan links follow available pages, preserve the segment and count only com
   const runId = await db.insert("researchRuns", run);
   await handlers["researchAgents.ts"].progressRun.handler(ctx, { runId, set: { status: "done" } });
   await db.delete(runId);
-  assert.ok((await checklist(ctx)).find((step) => step.id === "research_accounts")?.done);
+  assert.ok((await known(ctx)).find((step) => step.id === "research_accounts")?.done);
   assert.deepEqual((await db.get("org"))?.startingPlan, startingPlan);
 });

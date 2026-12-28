@@ -1,27 +1,24 @@
 "use client";
 
-import { AgentPermissions } from "@/components/agent-permissions";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useViewerSession } from "./viewer-session";
-import { CheckCircle2, ChevronDown, ChevronUp, Circle, Copy } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronUp, Circle } from "lucide-react";
 import { viewerToast } from "@/lib/viewer-toast";
 import { cn } from "@/lib/utils";
 import { CreditsMeter } from "@/components/shell/credits-meter";
 import { api } from "../../../convex/_generated/api";
 import { searchTime } from "@/components/shell/overnight";
 import { useOptionalQuery } from "@/lib/use-optional-query";
-import { copyText } from "@/lib/clipboard";
 
 export type OnboardingStep = {
   id: string;
   label: string;
   href?: string;
   hint?: string;
-  prompt?: string;
-  /** Optional steps get a Skip button. */
+  /** Offers a Skip button. The first email has one too, so this does not mean `optional`. */
   skippable?: boolean;
-  /** Not suggested as the next step. */
+  /** Not one of the steps to a first email, so the sidebar leaves it out. Home offers the other ways in. */
   optional?: boolean;
   completable?: boolean;
   done: boolean;
@@ -59,11 +56,9 @@ function writeFlag(key: string, value: boolean) {
 }
 
 /**
- * Setup checklist: steps can be completed or skipped in any order so users
- * without an agent are never blocked. Agent-driven steps copy a prompt for the
- * user's agent. Data comes entirely from `steps`; the shell feeds it from
- * `useOnboardingSteps()`. Once every step is done or skipped, the same slot
- * shows the workspace's credits.
+ * The way from an empty workspace to a first email. Steps can be done or skipped in any order; only the next one explains
+ * itself. Data comes entirely from `steps`; the shell feeds it from `useOnboardingSteps()`. Once every step is done or
+ * skipped, the same slot shows the workspace's credits.
  */
 export function OnboardingChecklist({
   steps,
@@ -73,7 +68,6 @@ export function OnboardingChecklist({
   collapsed?: boolean;
 }) {
   const [expanded, setExpanded] = useState(true);
-  const [showPermissions, setShowPermissions] = useState(false);
   const session = useViewerSession();
   const toast = viewerToast(session);
 
@@ -87,7 +81,7 @@ export function OnboardingChecklist({
   const completed = steps.filter((s) => s.done).length;
   if (completed === total) return <CreditsMeter collapsed={collapsed} />;
 
-  const next = steps.find((step) => !step.done && !step.optional);
+  const next = steps.find((step) => !step.done);
   const pct = (completed / total) * 100;
 
   if (collapsed) {
@@ -115,7 +109,7 @@ export function OnboardingChecklist({
         className="flex w-full items-center gap-2 px-2 py-1 text-xs font-medium text-sidebar-foreground/70 hover:text-sidebar-foreground"
       >
         {expanded ? <ChevronDown className="size-3" /> : <ChevronUp className="size-3" />}
-        <span>{next ? "Getting started" : "Optional setup"}</span>
+        <span>Getting started</span>
         <span className="ml-auto text-sidebar-foreground/70">
           {completed}/{total}
         </span>
@@ -127,11 +121,6 @@ export function OnboardingChecklist({
       {expanded && (
         <div className="mt-2 flex flex-col gap-0.5">
           <SignupImport />
-          {steps.some((step) => !step.done && (step.skippable || step.completable)) && (
-            <p className="px-2 pb-1 text-[11px] text-sidebar-foreground/75">
-              Skip and Mark done apply to the whole workspace.
-            </p>
-          )}
           {steps.map((step) => (
             <div key={step.id} className={cn("flex items-center gap-2 px-2 py-1", step === next && "bg-sidebar-accent font-medium")} aria-current={step === next ? "step" : undefined}>
               {/* One status mark per step: done, open, or open with a click that marks it done. */}
@@ -160,25 +149,10 @@ export function OnboardingChecklist({
               {step.href ? (
                 <Link href={step.href} className={cn("min-w-0 flex-1 text-xs hover:underline", step.done && "text-sidebar-foreground/65 line-through")}>
                   {step.label}
-                  {step.hint && !step.done && <span className="mt-0.5 block font-normal text-sidebar-foreground/80">{step.hint}</span>}
+                  {step.hint && step === next && <span className="mt-0.5 block font-normal text-sidebar-foreground/80">{step.hint}</span>}
                 </Link>
               ) : (
                 <span className={cn("min-w-0 flex-1 text-xs", step.done && "text-sidebar-foreground/65 line-through")}>{step.label}</span>
-              )}
-              {step.prompt && !step.done && (
-                <button type="button" title="Copy agent prompt" aria-label={`Copy agent prompt for ${step.label}`}
-                  onClick={() => void session.run(
-                    (client) => client.step(() => copyText(step.prompt ?? "", { success: null, failure: null })),
-                    (ok) => {
-                      if (ok) void toast.success("Prompt copied. Paste it into your agent.");
-                      else void toast.error("Couldn't copy. Select the text and copy it by hand.");
-                    },
-                    () => { void toast.error("Couldn't copy the prompt."); },
-                  )}
-                  className="flex min-h-7 min-w-7 shrink-0 items-center justify-center gap-1 text-xs hover:bg-sidebar-accent">
-                  <Copy className="size-3.5" />
-                  {!step.href && "Copy"}
-                </button>
               )}
               {step.skippable && !step.done && (
                 <button
@@ -199,12 +173,6 @@ export function OnboardingChecklist({
               )}
             </div>
           ))}
-          {steps.some((step) => step.id === "connect_agent" && !step.done) && (
-            <details className="px-2 py-1 text-xs" onToggle={(e) => setShowPermissions(e.currentTarget.open)}>
-              <summary className="cursor-pointer">What can my agent do?</summary>
-              {showPermissions && <AgentPermissions />}
-            </details>
-          )}
         </div>
       )}
     </div>
