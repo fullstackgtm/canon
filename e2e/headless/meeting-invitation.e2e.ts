@@ -10,7 +10,7 @@ import { api, runId } from "./harness.ts";
 
 const DAY = 86_400_000;
 
-test("times offered in an answer become one meeting that the buyer is invited to, told of a change to, and told is off", { timeout: 180_000 }, async () => {
+test("times offered in an answer become one meeting that the buyer is invited to, told of a change to, and told is off", { timeout: 180_000 }, async (t) => {
   const canon = createDriver();
   const id = runId(), zone = "America/New_York";
   const [rep, buyer] = [`rep-${id}@twin.example`, `dana-${id}@birch-${id}.example`];
@@ -19,6 +19,8 @@ test("times offered in an answer become one meeting that the buyer is invited to
   const write = (args: object) => canon.client.action(api.objects.writeScoped, args) as Promise<{ status: string; streamId: string; version: number; id?: string }>;
   const contactId = (await canon.crm.upsertContact({ accountId, fullName: "Dana Reyes", email: buyer }, `dana-${id}`)).ids[0]!;
   const deal = await canon.client.action(api.deals.createScoped, { name: `Birch pilot ${id}`, companyId: accountId, stage: "prospecting", closeDate: new Date(Date.now() + 30 * DAY).toISOString().slice(0, 10), idempotencyKey: `deal-${id}` });
+  // Theirs and open, it would keep everyone else's deals off Home in the scenarios that follow, also when this one fails.
+  t.after(() => canon.client.action(api.objects.bulkScoped, { object: "deal", op: "delete", streamIds: [deal.streamId] }));
   await write({ object: "contact", id: contactId, values: { phone: "+44 20 7946 0018" }, idempotencyKey: `phone-${id}` });
   await canon.eventually("their number on record", async () => (await canon.crm.findContacts(buyer)).some((c) => c.id === contactId && c.phone), 30_000);
 
