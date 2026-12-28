@@ -8,7 +8,8 @@ const fillPoints: Point[] = [
   ["Companies and the people at them.", "Each person comes with a name and company, plus the title, seniority and LinkedIn profile Canon finds. Look up emails and phone numbers with credits when you need them."],
   ["Your own spreadsheet too.", "Bring in one Excel or CSV file with companies, people and deals. You match its columns and statuses, and see what every row will do before anything is saved."],
   ["Your old CRM's files.", "Moving from Pipedrive, Zoho CRM or another CRM that exports CSV files? Canon shows which files to bring in, in what order, and links the companies, people, deals and notes in them by their IDs."],
-  ["New buyers when you want them.", "Turn on Auto-import and Canon searches again every day, then holds the new matches for your review."],
+  ["Canon keeps looking for new buyers.", "It searches for companies and people by industry, company size, region and job title, and holds the new matches until you approve them."],
+  ["Canon looks up missing work emails on its own.", "It works down the list from the buyers who fit best and saves only verified addresses. This uses part of your free monthly credits and none that you bought."],
   ["Updates from your conversations.", "Let Canon read your email, LinkedIn messages or Granola notes on your ChatGPT plan, and it suggests next steps, close dates and new contacts."],
 ];
 
@@ -23,7 +24,7 @@ const fillExample: Row[] = [
 const cleanPoints: Point[] = [
   ["Your edits hold through a sync.", "When Salesforce or HubSpot sends a different value for a field you edited, Canon keeps yours, shows you both and lets you switch."],
   ["New records are checked against the ones you have.", "Companies match by domain. People match by email, LinkedIn profile, or name at the same company."],
-  ["Canon finds the duplicates already in your CRM.", "It lists likely matches for you to merge, and you can undo a merge."],
+  ["Canon merges clear duplicates of a person.", "Each pair is on a list for at least three days before it merges, and you can undo the merge. Companies and less certain matches are listed for you to decide."],
   ["One deal from two CRMs.", "A deal that HubSpot copied from Salesforce shows up once."],
   ["Changes have a history.", "Open a record to see who or what changed it, and when."],
 ];
