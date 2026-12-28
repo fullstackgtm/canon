@@ -3,7 +3,7 @@
 import { IntegrationGate, useCapability, useHydrated } from "@/components/integration-gate";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "convex/react";
 import { Check, Copy, ExternalLink, FileText, Loader2, Mail, MessageSquare, Send } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
@@ -13,6 +13,8 @@ import type { Enquiry } from "../../../convex/enquiries";
 import { MAILBOX_FEATURES } from "../../../convex/lib/integrationsAvailable";
 import { BODY_MAX, signed, SUBJECT_MAX, unsigned } from "../../../convex/lib/email/compose";
 import { CC_MAX } from "../../../convex/lib/email/deal";
+import { keepsThread } from "../../../convex/lib/email/threads";
+import type { ThreadToAnswer } from "../../../convex/emailThreads";
 import { answerSubject } from "../../../convex/lib/email/replies";
 import { SILENT_DAYS } from "../../../convex/lib/email/silence";
 import { publicIdentifierOf } from "../../../convex/lib/linkedin/cadence";
@@ -26,6 +28,7 @@ import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { readRegisterRow } from "@/components/records/list-operations";
 import { SelectField } from "@/components/ui/select";
 import { useEmailDraft } from "./draft-email";
@@ -43,7 +46,8 @@ import { calendarSignInOf, NotLinked, OfferCalendar } from "./link-sign-in";
 import { useOfferTimes } from "./offer-times";
 import { CallWays, LookForWays, useReach, type Reaching } from "./reach-person";
 import { PhoneLink } from "@/components/records/fields";
-import { answersInThread, AnswerThread, useTheirEmail } from "./their-email";
+import { EmailThreadList, threadKey, useEmailThreads } from "./email-threads";
+import { answersInThread, AnswerThread, useTheirEmail, type PickedThread } from "./their-email";
 import { notRead, sentOn } from "./unanswered";
 import { useMayWrite, useTextWay } from "./use-may-write";
 import { ANSWER_HASH, LINKEDIN_HASH, nextWayLabel, TEXT_HASH, useAskedToWrite, WRITE_HASH } from "./write-to";
@@ -135,9 +139,9 @@ const blanks = (start: Start | undefined, subject: string, body: string) => (sta
 /** What goes with the email: the deal it is on, who is in copy, such as the others on the one it answers, and its files. */
 const withArgs = (deal: OnDeal | undefined, cc: string[], { ids: files }: EmailFiles) => (deal ? { deal: { id: deal.id, cc, files } } : { ...(cc.length ? { cc } : {}), ...(files.length ? { files } : {}) });
 /** The email it answers, and who is in copy: the others on that one, whoever was added on the deal, and until it is out, whoever was on an email written again. */
-function useCopies(deal: OnDeal | undefined, reply: HomeReply | undefined, name: string, restored: Restored | undefined): { theirs: ReturnType<typeof useTheirEmail>; cc: string[]; rows: ReactNode; held: string | null; /** The email is out. */ out: () => void } {
+function useCopies(deal: OnDeal | undefined, reply: HomeReply | undefined, name: string, restored: Restored | undefined, thread?: PickedThread): { theirs: ReturnType<typeof useTheirEmail>; cc: string[]; rows: ReactNode; held: string | null; /** The email is out. */ out: () => void } {
   const [wereOn, setWereOn] = useState<readonly string[] | null>(restored?.cc ?? null);
-  const theirs = useTheirEmail(reply, name, Boolean(restored && wereOn));
+  const theirs = useTheirEmail(reply, name, Boolean(restored && wereOn), thread);
   const kept = deal ? [] : wereOn ?? [];
   const cc = [...new Set([...theirs.cc, ...deal?.cc ?? kept])];
   const label = theirs.copy ? "Also" : "Cc";
@@ -217,27 +221,40 @@ function ComposeEmailEnabled(props: {
   // Drawn only after hydration (IntegrationGate), so the first render may read the address bar.
   const { returned, why } = useMailboxReturn();
   // The message box is open for someone sent here to write, or on a reply that waits, until the person closes the box or it is sent.
-  const reply = waiting?.class === "unsubscribe" ? undefined : waiting;
+  const waits = waiting?.class === "unsubscribe" ? undefined : waiting;
+  /** The thread they chose to go on with, instead of the reply that waits or a new email. */
+  const [picked, setPicked] = useState<ThreadToAnswer | null>(null);
+  const reply = picked ? undefined : waits;
   const [unanswered, readLast] = useLastEmail(contactId);
   const [opened, setOpen] = useState<boolean | null>(returned !== null ? true : null);
-  const open = Boolean(deal) || (opened ?? (Boolean(reply ?? enquiry ?? start ?? restored) || arrived() || movedOn(unanswered, email)));
+  const open = Boolean(deal) || (opened ?? (Boolean(waits ?? enquiry ?? start ?? restored) || arrived() || movedOn(unanswered, email)));
   const [seen, setSeen] = useState(asked);
   if (asked !== seen) { setSeen(asked); setOpen(true); }
   const [from, setFrom] = useState<Id<"emailAccounts"> | "">("");
   const [typed, setSubject] = useState<string | null>(restored?.subject ?? subjectOf(start));
-  const last = reply || enquiry ? null : unanswered;
-  const subject = typed ?? (firstSubject(reply, enquiry, last) || start?.subject || "");
+  const last = picked || reply || enquiry ? null : unanswered;
+  const subject = typed ?? (picked ? answerSubject(picked.subject) : firstSubject(reply, enquiry, last) || start?.subject || "");
   const [typedBody, setBody] = useState<string | null>((restored ?? start)?.body ?? null);
   const accounts = mine?.accounts.filter((a) => a.status === "ok") ?? [];
-  const sender = accounts.find((a) => a._id === from) ?? accounts.find((a) => a.address === reply?.inbox) ?? accounts.find((a) => a._id === last?.sent?.accountId) ?? accounts[0];
+  const sender = accounts.find((a) => a._id === from) ?? accounts.find((a) => a._id === picked?.accountId) ?? accounts.find((a) => a.address === reply?.inbox) ?? accounts.find((a) => a._id === last?.sent?.accountId) ?? accounts[0];
   const again = last && movedOn(last, email) ? unsigned(last.body, sender?.signature) : "";
   const body = typedBody ?? again;
   const [failedAddress, readAddress] = useFailedAddress(contactId, email);
   const [signing, setSigning] = useState(false);
   const times = useOfferTimes({ contactId, name, body, edit: (change) => setBody((was) => change(was ?? again)), className: btn, disabled: sending });
-  const copies = useCopies(deal, open && sender && email ? reply : undefined, name, restored), { theirs, cc } = copies;
+  const copies = useCopies(deal, open && sender && email ? reply : undefined, name, restored, picked ? { key: threadKey(picked), answer: picked.answer, theirs: picked.theirs } : undefined), { theirs, cc } = copies;
+  const { mine: viewer } = useViewerSnapshot();
+  const [threads, readThreads] = useEmailThreads(contactId, open && Boolean(sender && email) && !deal && !viewer.preview);
+  const writing = useRef<HTMLTextAreaElement>(null);
+  function pick(thread: ThreadToAnswer | null) {
+    setPicked(thread);
+    // The subject and the mailbox are the thread's. What they wrote stays.
+    setSubject(null);
+    setFrom("");
+    if (thread) writing.current?.focus();
+  }
   const ownFiles = useEmailFiles({ contactId }, restored?.files), files = deal?.files ?? ownFiles;
-  const drafted = useEmailDraft({ contactId, dealId: deal?.id ?? lost, about, answers: reply?.receivedAt ?? null, shown: theirs.shown, written: Boolean(typedBody?.trim()), className: btn, disabled: sending || theirs.opening, onDraft: (made) => { setSubject(made.subject); setBody(times.redrafted(made.body)); } });
+  const drafted = useEmailDraft({ contactId, dealId: deal?.id ?? lost, about, answers: picked ? picked.theirs?.at ?? null : reply?.receivedAt ?? null, thread: picked ? { subject: picked.subject, inbox: picked.address } : undefined, shown: theirs.shown, written: Boolean(typedBody?.trim()), className: btn, disabled: sending || theirs.opening, onDraft: (made) => { if (!picked) setSubject(made.subject); setBody(times.redrafted(made.body)); } });
   if (drafted.stale) { drafted.clear(); times.clear(); setSubject(null); setBody(""); }
   /** Whether they write from their own mail program: as they chose here, else when a message is written for them to read, else as they did last time. */
   const [ownMail, setOwnMail] = useState<boolean | null>(null);
@@ -265,15 +282,16 @@ function ComposeEmailEnabled(props: {
   if (!sender && returned !== "connected" && (ownMail ?? (!why && (start ? true : last?.own)))) return <HandOff {...props} onLink={() => setOwnMail(false)} />;
 
   // As the server decides it (convex/lib/unanswered.ts threadOf).
-  const sameThread = reply ? answersInThread(reply, sender, subject) : Boolean(last?.sent && sender?._id === last.sent.accountId && last.to === email.trim().toLowerCase() && [last.subject, answerSubject(last.subject)].includes(subject.trim()));
+  const sameThread = picked ? sender?._id === picked.accountId && keepsThread(picked.subject, subject) : reply ? answersInThread(reply, sender, subject) : Boolean(last?.sent && sender?._id === last.sent.accountId && last.to === email.trim().toLowerCase() && [last.subject, answerSubject(last.subject)].includes(subject.trim()));
 
   const calendarFrom = sender && calendarSignInOf(sender);
   function submit(asDraft = false) {
     if (!sender) return;
-    const args = { accountId: sender._id, contactId, subject, body: signed(body, sender.signature), ...withArgs(deal, cc, files), ...(last?.sent ? { after: last.sent.id } : {}), reply: reply?.ids[0] ?? null, ...times.offer };
+    const args = { accountId: sender._id, contactId, subject, body: signed(body, sender.signature), ...withArgs(deal, cc, files), ...(last?.sent ? { after: last.sent.id } : {}), reply: picked ? (sameThread ? picked.continues : null) : reply?.ids[0] ?? null, ...times.offer };
     void run((client): Promise<{ threaded: boolean }> => asDraft ? client.action(api.emailActions.draftToContact, args) : client.action(api.emailActions.sendToContact, args), ({ threaded }) => {
-      const asNew = sameThread && !threaded ? ` as a new email, because your mailbox couldn’t find ${reply ? "theirs" : "the earlier one"}` : "";
+      const asNew = sameThread && !threaded ? ` as a new email, because your mailbox couldn’t find ${picked ? "the one you picked" : reply ? "theirs" : "the earlier one"}` : "";
       void viewerToast(session).success(asDraft ? `Saved to ${sender.address} drafts${asNew}. Send it from ${mailProgram(sender.provider)}, and it goes on ${deal ? `${name}’s timeline, without its files and not on this deal. To have it here, send it from this box.` : files.ids.length ? "the timeline here, without its files. To have those here too, send it from this box." : "the timeline here."}` : `Sent to ${email}${!deal && cc.length ? `, with ${cc.join(", ")} in copy,` : ""} from ${sender.address}${asNew}. When they reply, Canon tells you on Home. If they don’t, ${start && !deal ? "your planned follow-ups go on" : `Home brings them up in ${SILENT_DAYS} days`}.`);
+      setPicked(null);
       setSubject(null);
       setBody("");
       drafted.clear();
@@ -282,6 +300,7 @@ function ComposeEmailEnabled(props: {
       ownFiles.clear();
       setOpen(false);
       readLast();
+      readThreads();
       if (asDraft) deal?.onDrafted();
       else { deal?.onSent(subject.trim()); onSent?.(); }
     }, (cause) => {
@@ -308,6 +327,7 @@ function ComposeEmailEnabled(props: {
         </div>
       ) : <>
         {returned === "connected" && calendarFrom && <OfferCalendar provider={calendarFrom} address={sender.address} />}
+        {!deal && !viewer.preview && <div className="mb-4"><EmailThreadList name={name} read={threads} again={readThreads} picked={picked} onPick={pick} disabled={sending || drafted.drafting} /></div>}
         <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); if (sendOffer && !sendOffer.disabled) void submit(); }}>
           <div className="grid grid-cols-[4rem_minmax(0,1fr)] items-center gap-2 text-sm">
             <span className="text-muted-foreground">From</span>
@@ -322,16 +342,17 @@ function ComposeEmailEnabled(props: {
             {copies.rows}
           </div>
           {theirs.email}
+          {picked && <p className="break-words text-xs text-muted-foreground" data-testid="answer-thread">{sameThread ? "Your answer goes out in the thread you picked." : `Your answer goes out as a new email, not in the thread you picked. The same thread needs ${picked.address} and its subject.`}</p>}
           {reply && !theirs.opening && <AnswerThread reply={reply} joins={sameThread} found={theirs.found} />}
           {!deal && <CustomerNote accountId={accountId} />}
-          {!reply && enquiry && <div className="py-1 text-sm"><Words said={enquiry} /></div>}
+          {!picked && !reply && enquiry && <div className="py-1 text-sm"><Words said={enquiry} /></div>}
           {last && <EarlierEmail last={last} email={email} onCameBack={() => { readAddress(); readLast(); }} onUse={(last.failed || last.returned) && last.body && !body.trim() ? () => setBody(unsigned(last.body, sender.signature)) : undefined}>
             {last.failed ? `This one goes to ${email}.`
               : sameThread ? "What you write now goes out in the same email thread." : `What you write now goes out as a new email, not in the same thread. ${last.sent ? "The same thread needs the same mailbox, address and subject." : "Canon can only continue a thread it sent the last email in."}`}
           </EarlierEmail>}
           <LastNote contactId={contactId} dealId={deal?.id ?? lost} about={about} />
           <input className={input} placeholder="Subject" value={subject} maxLength={SUBJECT_MAX} readOnly={drafted.drafting} onChange={(e) => setSubject(e.target.value)} aria-label="Subject" />
-          <textarea className={`${input} min-h-40`} placeholder="Message" value={body} maxLength={BODY_MAX} readOnly={drafted.drafting} onChange={(e) => setBody(e.target.value)} aria-label="Message" />
+          <textarea ref={writing} className={`${input} min-h-40`} placeholder="Message" value={body} maxLength={BODY_MAX} readOnly={drafted.drafting} onChange={(e) => setBody(e.target.value)} aria-label="Message" />
           {times.panel}
           {drafted.connect}
           {drafted.note}

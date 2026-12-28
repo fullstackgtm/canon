@@ -28,6 +28,7 @@ import { EMAIL_NOTIFY_PATH, EMAIL_STATE_TTL_MS, signEmailState, verifyEmailState
 import { isOwnMailbox, MailboxError, OTHER_MAILBOX } from "./lib/email/ownMailbox";
 import { withDeadline } from "./lib/deadline";
 import { writtenBy } from "./lib/email/theirEmail";
+import { continuedIn } from "./lib/email/threads";
 import { mailTransport, type MailTransport } from "./lib/email/transport";
 import { answering, type Answers } from "./emailAccounts";
 import { intakeMailOf, sentMailOf, webhookEventOf } from "./lib/conversations/email";
@@ -153,15 +154,16 @@ function onDealOf(args: { deal?: Infer<typeof deal>; cc?: string[]; files?: Id<"
 /** Someone waits on the send. */
 const PARENT_MS = 12_000;
 /**
- * The mail service's id of the buyer's email this one answers, from the caller's own mailbox now: an id kept from when it
+ * The mail service's id of the email this one answers, from the caller's own mailbox now: an id kept from when it
  * came could be gone or another's. Null when it isn't there or can't be read, so the answer goes as a new email.
  */
 async function parentIn(client: Pick<MailTransport, "emailsById">, account: { unipileAccountId: string; address: string; replyTo: string | null; answers: Answers | null }, theirs: () => Promise<string[]>): Promise<string | null> {
   const { answers } = account;
   if (account.replyTo || !answers) return account.replyTo;
-  const from = answers.from?.toLowerCase();
+  const from = answers.from?.toLowerCase(), { thread } = answers;
   return withDeadline(PARENT_MS, async () => {
-    const [mails, wrote] = await Promise.all([client.emailsById(account.unipileAccountId, answers.messageId, from), from ? [from] : theirs()]);
+    const [mails, wrote] = await Promise.all([client.emailsById(account.unipileAccountId, answers.messageId, from), from && !thread ? [from] : theirs()]);
+    if (thread && from) return continuedIn(mails, account.address, { messageId: answers.messageId, from }, new Set(wrote.map((a) => a.toLowerCase())), thread.subject);
     return writtenBy(mails, account.address, (address) => wrote.includes(address))?.providerId ?? null;
   }).catch(() => null);
 }

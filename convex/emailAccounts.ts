@@ -35,6 +35,7 @@ import { intakeView } from "./lib/conversations/intakeJob";
 import { messageIdForms } from "./lib/email/messageIds";
 import { answerAddresses, answerReplies, tellReply, waitingReplies, writtenToMember } from "./lib/buyerReplies";
 import { forget, restored, stopped } from "./lib/connectionStops";
+import { bareMessageId } from "./lib/email/messageIds";
 import { awaitAnswer, notDelivered, threadOf, wroteElsewhere } from "./lib/unanswered";
 import { colleagueValidator, replyClassValidator } from "./lib/signals/observations";
 
@@ -200,15 +201,15 @@ export async function bindAccount(ctx: MutationCtx, args: {
   return ctx.db.insert("emailAccounts", { orgId: args.orgId, userId: args.userId, ...fresh, connectedAt: now });
 }
 
-/** A buyer's email that a new one answers: its Message-ID, and who wrote it, which a notice from before Canon kept it doesn't say. */
-export type Answers = { messageId: string; from: string | null };
+/** The email a new one answers: its Message-ID, and who wrote it, which a notice from before Canon kept it doesn't say. `thread`: one of a thread the sender picked, which they may have written themselves. */
+export type Answers = { messageId: string; from: string | null; thread?: { subject: string } };
 type Parent = { /** The mail service's id of the email it continues. */ replyTo: string | null; /** Without one, the email to look up for its id, which the mailbox alone knows (emailActions.parentIn). */ answers: Answers | null };
 
-/** Which of a buyer's replies an email answers, as the message box shows it: null when it shows none. Left out by a caller that shows none, such as an agent, for whom it is the latest that waits. */
-export const answering = v.optional(v.union(v.id("notifications"), v.null()));
+/** Which of a buyer's replies an email answers, as the message box shows it, or the email of a thread picked there (convex/emailThreads.ts): null when it shows none. Left out by a caller that shows none, such as an agent, for whom it is the latest that waits. */
+export const answering = v.optional(v.union(v.id("notifications"), v.object({ messageId: v.string(), from: v.string() }), v.null()));
 /** That reply: the member's own, and written by this person themselves. */
 async function replyAnswered(ctx: QueryCtx, next: { orgId: Id<"organizations">; userId: Id<"users">; contactId: string; reply?: Infer<typeof answering> }) {
-  if (next.reply === null) return null;
+  if (next.reply === null || typeof next.reply === "object") return null;
   if (!next.reply) return (await waitingReplies(ctx, next.orgId, next.userId)).find((w) => w.contactId === next.contactId && !writerOf(w.reply))?.reply ?? null;
   const notice = await ctx.db.get(next.reply), reply = notice?.reply;
   if (!notice || !reply || notice.orgId !== next.orgId || notice.userId !== next.userId || writerOf(reply)) return null;
@@ -219,6 +220,11 @@ async function replyAnswered(ctx: QueryCtx, next: { orgId: Id<"organizations">; 
 async function parentOf(ctx: QueryCtx, account: Doc<"emailAccounts">, next: Parameters<typeof threadOf>[1] & Parameters<typeof replyAnswered>[1]): Promise<Parent> {
   const parent = await threadOf(ctx, next);
   if (parent) return { replyTo: parent, answers: null };
+  if (next.reply && typeof next.reply === "object") {
+    const messageId = bareMessageId(next.reply.messageId);
+    if (!/^[^\s<>]{1,300}$/.test(messageId) || !next.reply.from.trim()) return { replyTo: null, answers: null };
+    return isOwnMailbox(account.unipileAccountId) ? { replyTo: messageId, answers: null } : { replyTo: null, answers: { messageId, from: next.reply.from, thread: { subject: next.subject } } };
+  }
   const reply = await replyAnswered(ctx, next);
   if (!reply || reply.inbox !== account.address || ![reply.subject, answerSubject(reply.subject)].includes(next.subject)) return { replyTo: null, answers: null };
   const { messageId, from } = reply;

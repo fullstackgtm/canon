@@ -44,6 +44,7 @@ const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "duplicates:list",
   "emailHistory:language",
   "emailHistory:lastNote",
+  "emailThreads:withPerson",
   "employmentChecks:forPerson",
   "employmentChecks:suggestions",
   "enquiries:forHome",

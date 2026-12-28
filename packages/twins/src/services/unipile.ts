@@ -515,7 +515,9 @@ export class UnipileTwin {
       const after = url.searchParams.get("after");
       const afterMs = after ? Date.parse(after) : 0;
       const messageId = url.searchParams.get("message_id");
-      const items = this.emails.filter((e) => (!messageId || e.message_id === messageId) && (!accountId || e.account_id === accountId) && (!afterMs || Date.parse(e.date) >= afterMs));
+      const people = url.searchParams.get("any_email")?.toLowerCase().split(",");
+      const on = (e: (typeof this.emails)[number]) => !people || [e.from_attendee, ...e.to_attendees, ...e.cc_attendees ?? []].some((p) => p && people.includes(p.identifier.toLowerCase()));
+      const items = this.emails.filter((e) => on(e) && (!messageId || e.message_id === messageId) && (!accountId || e.account_id === accountId) && (!afterMs || Date.parse(e.date) >= afterMs));
       return sendJson(res, 200, { items, cursor: null });
     }
     const emailMatch = /^\/api\/v1\/emails\/([^/]+)$/.exec(path);

@@ -35,11 +35,19 @@ const squeezed = (text: string) => text.replace(/\s+/g, " ").trim();
 /** A file's name without what could hide it or turn it around. */
 const shownName = (name: unknown) => (typeof name === "string" ? name : "").replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 200) || "A file without a name";
 
+/** All of an email's text. */
+export const fullTextOf = (raw: unknown) => mailTextOf(raw).trim().slice(0, TEXT_MAX);
+/** What the mail service continues an email's thread by. */
+export function providerIdOf(raw: unknown): string | null {
+  const { provider_id, id } = raw as { provider_id?: unknown; id?: unknown };
+  return [provider_id, id].find((x): x is string => typeof x === "string" && x !== "") ?? null;
+}
+
 /** One email a mailbox gave (Unipile's shape), or null for one its owner deleted or that isn't somebody else's. */
 export function theirEmailOf(raw: unknown, inbox: string): TheirEmail | null {
   const mail = intakeMailOf(raw, inbox);
   if (!mail || mail.direction === "out") return null;
-  const all = mailTextOf(raw).trim().slice(0, TEXT_MAX);
+  const all = fullTextOf(raw);
   const text = mail.text || all;
   const attachments = ((raw as { attachments?: unknown }).attachments ?? []) as unknown;
   const files = (Array.isArray(attachments) ? attachments : []) as Array<{ name?: unknown; mime?: unknown; cid?: unknown; inline?: unknown } | null>;
@@ -60,8 +68,7 @@ export function writtenBy(raws: readonly unknown[], inbox: string, wrote: (addre
   for (const raw of raws) {
     const mail = theirEmailOf(raw, inbox);
     if (!mail || !wrote(mail.from.email.toLowerCase())) continue;
-    const { provider_id, id } = raw as { provider_id?: unknown; id?: unknown };
-    return { mail, providerId: [provider_id, id].find((x): x is string => typeof x === "string" && x !== "") ?? null };
+    return { mail, providerId: providerIdOf(raw) };
   }
   return null;
 }

@@ -5,7 +5,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
 type Folder = "inbox" | "sentitems" | "drafts" | "deleteditems" | "junkemail";
-export type StoredMail = { id: string; folder: Folder; at: number; mime: string; messageId: string; files: Array<{ name: string; bytes: number }> };
+export type StoredMail = { id: string; folder: Folder; at: number; mime: string; messageId: string; conversationId?: string; files: Array<{ name: string; bytes: number }> };
 const TENANT = "11111111-1111-1111-1111-111111111111", CLIENT = "22222222-2222-2222-2222-222222222222", SECRET = "stand-in-secret";
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -85,7 +85,7 @@ export function microsoftStandIn({ address = "riley@acme.example", now = Date.no
     return new Response(null, { status: 201 });
   }
 
-  const shown = (m: StoredMail) => ({ id: m.id, receivedDateTime: new Date(m.at).toISOString().replace(/\.\d+/, ""), sentDateTime: new Date(m.at).toISOString().replace(/\.\d+/, ""), internetMessageId: `<${m.messageId}>`, isDraft: m.folder === "drafts", parentFolderId: `folder-${m.folder}` });
+  const shown = (m: StoredMail) => ({ id: m.id, receivedDateTime: new Date(m.at).toISOString().replace(/\.\d+/, ""), sentDateTime: new Date(m.at).toISOString().replace(/\.\d+/, ""), internetMessageId: `<${m.messageId}>`, isDraft: m.folder === "drafts", parentFolderId: `folder-${m.folder}`, conversationId: m.conversationId ?? m.id });
 
   async function graph(at: URL, init: RequestInit): Promise<Response> {
     const method = init.method ?? "GET", path = decodeURIComponent(at.pathname.replace(/^\/v1\.0/, "")), headers = new Headers(init.headers);
@@ -122,6 +122,8 @@ export function microsoftStandIn({ address = "riley@acme.example", now = Date.no
       next.searchParams.set("$skip", String(skip + top));
       return json({ value: all.slice(skip, skip + top).map(shown), ...(skip + top < all.length ? { "@odata.nextLink": next.href } : {}) });
     }
+    // A search answers the latest first. This one finds every email.
+    if (path === "/me/messages" && at.searchParams.has("$search")) return json({ value: [...box.mails].sort((a, b) => b.at - a.at).map(shown) });
     if (path === "/me/messages") {
       const id = /^internetMessageId eq '<(.*)>'$/.exec(filter)?.[1].replaceAll("''", "'");
       return json({ value: box.mails.filter((m) => m.messageId === id).map(shown) });

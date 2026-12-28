@@ -174,6 +174,12 @@ export const past = internalAction({
   handler: async (ctx, { accountId, ...page }) => on(ctx, accountId, (box) => box.past(page)),
 });
 
+/** The latest emails with one person, for their mailbox's owner to read (convex/emailThreads.ts). */
+export const withPerson = internalAction({
+  args: { accountId: v.string(), addresses: v.array(v.string()), limit: v.number() },
+  handler: async (ctx, { accountId, addresses, limit }) => on(ctx, accountId, (box) => box.withPerson(addresses, limit)),
+});
+
 /** One email with its text, for its mailbox's owner to read (convex/theirEmail.ts). */
 export const byId = internalAction({
   args: { accountId: v.string(), messageId: v.string(), from: v.optional(v.string()) },

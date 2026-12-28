@@ -279,7 +279,7 @@ test("times offered stay the ones the buyer has until newer ones are known to ha
 });
 
 /** Ada's mailbox with Sam's reply waiting in it: what each email or draft she writes was posted as, by the id it continues. */
-async function answering(o: { mails?: unknown[] | Error; refuse?: string; subject?: string; accountId?: string; action?: "sendToContact" | "draftToContact"; from?: string | null; /** A colleague of theirs answered later, under the same subject. */ colleague?: boolean; /** The reply the message box shows. */ reply?: string | null; /** They wrote again since, to the second mailbox. */ again?: boolean; /** An own mailbox, not one linked through Unipile. */ own?: boolean } = {}) {
+async function answering(o: { mails?: unknown[] | Error; refuse?: string; subject?: string; accountId?: string; action?: "sendToContact" | "draftToContact"; from?: string | null; /** A colleague of theirs answered later, under the same subject. */ colleague?: boolean; /** The reply the message box shows. */ reply?: string | { messageId: string; from: string } | null; /** They wrote again since, to the second mailbox. */ again?: boolean; /** An own mailbox, not one linked through Unipile. */ own?: boolean } = {}) {
   const posts: Array<string | null> = [], asked: string[] = [];
   const post = async (_account: string, { replyTo = null }: { replyTo?: string | null }) => {
     posts.push(replyTo);
@@ -322,6 +322,13 @@ test("an answer goes on in the thread of the buyer's email as the mailbox has it
   // The box says which reply it shows: that one and no other is answered, and only a reply of this person's.
   assert.deepEqual([await answering({ again: true, reply: "n" }), await answering({ again: true, reply: "again" })], [[true, ["theirs"], 1], [false, [null], 0]]);
   assert.deepEqual([await answering({ reply: null }), await answering({ colleague: true, reply: "later" })], [[false, [null], 0], [false, [null], 0]]);
+  // An email of a thread they picked, their own too: from its writer, with this person on it and under its subject, else a new email.
+  const picked = (from: string) => ({ messageId: "r1@buyer.example", from }), ours = { ...mailOf("ours", "ada@acme.example"), role: "sent", folders: ["SENT"], to_attendees: [{ identifier: "sam@home.example" }] };
+  assert.deepEqual(await answering({ mails: [spoof, mailOf("theirs", "sam@home.example")], reply: picked("sam@home.example") }), [true, ["theirs"], 1]);
+  assert.deepEqual(await answering({ mails: [spoof, ours], reply: picked("ada@acme.example") }), [true, ["ours"], 1]);
+  assert.deepEqual(await answering({ mails: [spoof], reply: picked("kim@buyer.example") }), [false, [null], 1]);
+  assert.deepEqual(await answering({ mails: [ours], reply: picked("ada@acme.example"), subject: "Prices" }), [false, [null], 1]);
+  assert.deepEqual(await answering({ own: true, reply: picked("ada@acme.example") }), [true, ["r1@buyer.example"], 0]);
   // An agent shows none: it answers the latest.
   assert.deepEqual([await answering({ again: true }), await answering({ again: true, accountId: "second" })], [[false, [null], 0], [true, ["theirs"], 1]]);
   for (const mails of [[], [spoof], new Error("no answer")]) assert.deepEqual(await answering({ mails }), [false, [null], 1]);

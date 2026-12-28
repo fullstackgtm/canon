@@ -37,6 +37,8 @@ export type MailWire = {
   places(): Promise<{ inbox: InboxPlace; sent: InboxPlace | null }>;
   fresh(from: { inbox: InboxPlace; sent: InboxPlace | null; since: number }, limit: number): Promise<{ inbox: NewMail; sent: NewMail | null }>;
   past(page: { afterMs: number; cursor?: string; limit: number }): Promise<{ items: RawMail[]; cursor: string | null }>;
+  /** The latest emails to or from any of these addresses, which are plain addresses (lib/email/threads.ts). */
+  withPerson(addresses: readonly string[], limit: number): Promise<ThreadedMail[]>;
   byId(messageId: string, from?: string): Promise<RawMail[]>;
 };
 
@@ -47,6 +49,7 @@ export const serverWire = (box: Mailbox): MailWire => ({
   places: () => readPlaces(box),
   fresh: (from, limit) => newMail(box, from, limit),
   past: (page) => pastMail(box, page),
+  withPerson: (addresses, limit) => mailsWith(box, addresses, limit),
   byId: (messageId, from) => mailsById(box, messageId, from),
 });
 
@@ -169,6 +172,8 @@ async function open(imap: ImapFlow, box: Mailbox, path: string) {
 }
 
 export type RawMail = ReturnType<typeof rawMailOf>;
+/** With the thread the mailbox itself has the email in, where it says one. */
+export type ThreadedMail = RawMail & { thread_id?: string };
 
 /** The files on an email, as Unipile's API lists them. From its structure: a file can lie past the bytes that are read. */
 function filesIn(part: MessageStructureObject | undefined): NonNullable<RawMail["attachments"]> {
@@ -180,19 +185,19 @@ function filesIn(part: MessageStructureObject | undefined): NonNullable<RawMail[
   return [{ name: name ?? "", mime: part.type, ...(part.id ? { cid: part.id } : {}), ...(part.disposition ? { inline: part.disposition === "inline" } : {}) }];
 }
 
-async function mailsAt(imap: ImapFlow, box: Mailbox, uids: number[], role: MailRole, uidValidity: string, files = false): Promise<Array<{ uid: number; at: number; mail: RawMail | null }>> {
-  const out: Array<{ uid: number; at: number; mail: RawMail | null }> = [];
+async function mailsAt(imap: ImapFlow, box: Mailbox, uids: number[], role: MailRole, uidValidity: string, files = false, threads = false): Promise<Array<{ uid: number; at: number; mail: ThreadedMail | null }>> {
+  const out: Array<{ uid: number; at: number; mail: ThreadedMail | null }> = [];
   if (!uids.length) return out;
-  for await (const m of imap.fetch(uids, { uid: true, internalDate: true, flags: true, source: { start: 0, maxLength: SOURCE_MAX }, ...(files ? { bodyStructure: true } : {}) }, { uid: true })) {
+  for await (const m of imap.fetch(uids, { uid: true, internalDate: true, flags: true, source: { start: 0, maxLength: SOURCE_MAX }, ...(files ? { bodyStructure: true } : {}), ...(threads ? { threadId: true } : {}) }, { uid: true })) {
     const date = new Date(m.internalDate ?? NaN).getTime();
     const at = Number.isFinite(date) ? date : Date.now();
     if (!m.source || m.flags?.has("\\Draft") || (files && m.flags?.has("\\Deleted"))) { out.push({ uid: m.uid, at, mail: null }); continue; }
     const parsed = parseMime(new Uint8Array(m.source), { quotes: true });
     if (isCanonNotice(parsed, box.address)) { out.push({ uid: m.uid, at, mail: null }); continue; }
-    out.push({ uid: m.uid, at, mail: rawMailOf(parsed, {
+    out.push({ uid: m.uid, at, mail: { ...rawMailOf(parsed, {
       accountId: box.accountId, inbox: box.address, id: `${role}:${uidValidity}:${m.uid}`, at,
       role: parsed.from?.email === box.address ? "sent" : role, source: m.source.toString("latin1"), ...(files ? { attachments: filesIn(m.bodyStructure) } : {}),
-    }) });
+    }), ...(threads && m.threadId ? { thread_id: m.threadId } : {}) } });
   }
   return out.sort((a, b) => a.uid - b.uid);
 }
@@ -274,6 +279,21 @@ export const pastMail = (box: Mailbox, page: { afterMs: number; cursor?: string;
   const mails = await mailsAt(imap, box, picked, folder.role, String(opened.uidValidity));
   const next = uids.length > picked.length ? `${index}:${picked[picked.length - 1]}` : index + 1 < folders.length ? `${index + 1}:0` : null;
   return { items: mails.flatMap((m) => (m.mail && m.at >= page.afterMs ? [m.mail] : [])).reverse(), cursor: next };
+});
+
+/** The latest emails with someone: from all mail where the server has such a folder (Gmail), else from the inbox, the archive and Sent. */
+const mailsWith = (box: Mailbox, addresses: readonly string[], limit: number): Promise<ThreadedMail[]> => reading(box, async (imap) => {
+  const all = await folderOf(imap, "\\All");
+  const paths = all ? [all] : ["INBOX", await folderOf(imap, "\\Archive"), await folderOf(imap, "\\Sent")];
+  const mails: ThreadedMail[] = [];
+  for (const path of paths) {
+    const folder = path && (path === "INBOX" || path === all ? await open(imap, box, path) : await open(imap, box, path).catch(noFolder));
+    if (!folder || !folder.exists) continue;
+    const uids = await search(imap, box, { or: addresses.flatMap((address) => [{ from: address }, { to: address }, { cc: address }]) });
+    const latest = uids.sort((a, b) => b - a).slice(0, limit);
+    mails.push(...(await mailsAt(imap, box, latest, "inbox", String(folder.uidValidity), false, true)).flatMap(({ mail }) => mail ?? []));
+  }
+  return mails.sort((a, b) => Date.parse(b.date) - Date.parse(a.date)).slice(0, limit);
 });
 
 const NOT_KEPT = new Set(["\\Trash", "\\Junk", "\\Drafts", "\\Sent", "\\All"]);
