@@ -67,6 +67,7 @@ const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "modules:records",
   "modules:report",
   "modules:transcriptScoped",
+  "moduleTrials:run",
   "objects:groups",
   "objects:historyScoped",
   "objects:job",

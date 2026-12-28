@@ -887,6 +887,7 @@ import type * as moduleRecords from "../moduleRecords.js";
 import type * as moduleSnapshots from "../moduleSnapshots.js";
 import type * as moduleSocialActions from "../moduleSocialActions.js";
 import type * as moduleTasks from "../moduleTasks.js";
+import type * as moduleTrials from "../moduleTrials.js";
 import type * as moduleWebActions from "../moduleWebActions.js";
 import type * as modules from "../modules.js";
 import type * as nightlyEmails from "../nightlyEmails.js";
@@ -1883,6 +1884,7 @@ declare const fullApi: ApiFromModules<{
   moduleSnapshots: typeof moduleSnapshots;
   moduleSocialActions: typeof moduleSocialActions;
   moduleTasks: typeof moduleTasks;
+  moduleTrials: typeof moduleTrials;
   moduleWebActions: typeof moduleWebActions;
   modules: typeof modules;
   nightlyEmails: typeof nightlyEmails;

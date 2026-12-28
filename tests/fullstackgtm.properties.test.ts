@@ -34,6 +34,9 @@ import { partsForAgent, readEdits } from "../convex/lib/modules/pageAsk.ts";
 import { changesOnly, over, promoted, rebase, savedOver, stored, waits, wholePage, type Kept } from "../convex/lib/modules/pageRebase.ts";
 import { editAll, editParts, keptWords, linesOf, offeredColumns, pageParts, parseLines, renderLines, settle, type PartEdit, type PartLine } from "../modules/kernel/pageVersion.ts";
 import type { ModuleManifest, Node, Role } from "../modules/kernel/manifest.ts";
+import { touchedBy, compareSides, trialPlan, type Held, type Side } from "../modules/kernel/trial.ts";
+import type { Intent } from "../modules/kernel/calls.ts";
+import { canonicalJson } from "../modules/kernel/integrity.ts";
 import { readdirSync, readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -2041,5 +2044,86 @@ test("an edit on a module's page does what it says, or says why not", () => {
       lines = linesOf(next);
       assert.deepEqual(parseLines(renderLines(lines)), { lines, problems: [] }, "a version reads back as it was written");
     }
+  }, settings);
+});
+
+/** A module with a keyed collection, a keyless one and a set, for the trial properties below. */
+const trialModule = {
+  id: "@x/t", title: "T", version: "1.0.0", views: {}, ops: {}, machines: {}, calls: {}, pages: [],
+  collections: {
+    sums: { schema: { type: "object", value: { n: { fieldType: { type: "number" }, optional: true }, tag: { fieldType: { type: "string" }, optional: true } } }, key: { from: ["tag"] }, indexes: {}, access: {} },
+    logs: { schema: { type: "object", value: { n: { fieldType: { type: "number" }, optional: true } } }, key: "auto", indexes: {}, access: {} },
+    lines: { schema: { type: "object", value: { n: { fieldType: { type: "number" }, optional: true } } }, key: "auto", indexes: {}, access: {}, setOf: { parent: "sums" } },
+  },
+} as unknown as ModuleManifest;
+const NOW = 1_800_000_000_000;
+const anyIntents = (tc: hegel.TestCase): Intent[] => Array.from({ length: tc.draw(gs.integers({ minValue: 0, maxValue: 5 })) }, (): Intent => {
+  const n = () => tc.draw(gs.sampledFrom([0, 1, 2, 3, NOW])), few = () => tc.draw(gs.integers({ minValue: 0, maxValue: 3 })), key = tc.draw(gs.sampledFrom(["a", "b"]));
+  switch (tc.draw(gs.sampledFrom(["put", "patch", "delete", "log", "set", "notify"]))) {
+    case "put": return { op: "put", collection: "sums", data: { tag: key, n: n() } };
+    case "patch": return { op: "patch", collection: "sums", key, data: { n: n() } };
+    case "delete": return { op: "delete", collection: "sums", key };
+    case "log": return { op: "put", collection: "logs", data: { n: n() } };
+    case "set": return { op: "replaceSet", collection: "lines", parentKey: key, docs: Array.from({ length: few() }, () => ({ n: n() })) };
+    default: return { op: "notify", to: ["u"], message: `m${n()}` };
+  }
+});
+const anyHeld = (tc: hegel.TestCase): Held => ({
+  docs: Object.fromEntries(["a", "b"].map((k) => [`sums/${k}`, tc.draw(gs.booleans()) ? { tag: k, n: tc.draw(gs.integers({ minValue: 0, maxValue: 3 })) } : null])),
+  sets: Object.fromEntries(["a", "b"].map((k) => [`lines/${k}`, tc.draw(gs.booleans()) ? [{ n: 1 }] : []])),
+});
+
+test("a version tried against itself differs nowhere, and one that leaves any record otherwise is said to", () => {
+  hegel.test((tc) => {
+    const a = anyIntents(tc), b = anyIntents(tc), held = anyHeld(tc), value = tc.draw(gs.integers({ minValue: 0, maxValue: 2 }));
+    const compared = (x: Side, y: Side) => compareSides(trialModule, trialModule, x, y, held, NOW);
+    const turned = JSON.parse(JSON.stringify(a), (_k, v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).reverse()) : v)) as Intent[];
+    assert.deepEqual(compared({ intents: a, value: { value } }, { intents: turned, value: { value } }), { state: "same", changes: [], more: 0 });
+    // What each leaves in the keyed docs, worked out one write at a time.
+    const left = (intents: Intent[]) => {
+      const docs: Record<string, unknown> = { ...held.docs };
+      for (const it of intents) {
+        if (it.op === "put" && it.collection === "sums") docs[`sums/${it.data.tag}`] = it.data;
+        if (it.op === "patch") docs[`sums/${it.key}`] = { ...(docs[`sums/${it.key}`] as object | null), ...it.data };
+        if (it.op === "delete") docs[`sums/${it.key}`] = null;
+      }
+      return docs;
+    };
+    const out = compared({ intents: a }, { intents: b });
+    if (canonicalJson(left(a)) !== canonicalJson(left(b))) assert.equal(out.state, "differs");
+    // A set by what it holds, in any order. The moment of the run counts as any other value: a write that only stamps a doc is one.
+    const sets = (l: Intent[]) => { const s: Record<string, unknown> = { ...held.sets }; for (const it of l) if (it.op === "replaceSet") s[`lines/${it.parentKey}`] = it.docs; return canonicalJson(Object.entries(s).map(([k, d]) => [k, (d as unknown[]).map((x) => canonicalJson(x)).sort()])); };
+    if (sets(a) !== sets(b)) assert.equal(out.state, "differs");
+    if (![...a, ...b].some((it) => it.op === "notify")) {
+      const logs = (l: Intent[]) => canonicalJson(l.flatMap((it) => (it.op === "put" && it.collection === "logs" ? [it.data.n] : [])).sort());
+      assert.equal(out.state === "same", canonicalJson(left(a)) === canonicalJson(left(b)) && logs(a) === logs(b) && sets(a) === sets(b), "nor is anything said to differ that doesn't");
+    }
+    assert.ok(out.state === "same" || out.changes.length > 0, "a difference always shows something");
+    for (const c of touchedBy(trialModule, { intents: a }).docs) assert.ok(c.collection === "sums", "only docs a result names are looked up");
+    // Nor is a write either version asks something else for, though both would leave the same.
+    if (a.length) { const i = tc.draw(gs.integers({ minValue: 0, maxValue: a.length - 1 })); assert.equal(compared({ intents: a }, { intents: a.map((it, k) => (k === i ? { ...it, require: { field: "n", eq: 1 } } : it) as Intent) }).state, "differs"); }
+    // Neither version running is never "no difference"; one of the two is a difference.
+    assert.equal(compared({ failed: "x" }, { failed: "y" }).state, "failed");
+    assert.equal(compared({ intents: a }, { failed: "y" }).state, "differs");
+  }, settings);
+});
+
+test("a call is tried only where both versions read the same, whatever else of the module changed", () => {
+  const withCalls = readdirSync("modules/examples").flatMap((s) => { try { const m = JSON.parse(readFileSync(`modules/examples/${s}/module.json`, "utf8")) as ModuleManifest; return m.server ? [m] : []; } catch { return []; } });
+  hegel.test((tc) => {
+    const from = tc.draw(gs.sampledFrom(withCalls)), to = structuredClone(from) as any;
+    const tried = trialPlan(from, from, false).calls;
+    if (!tried.length) return;
+    const name = tc.draw(gs.sampledFrom(tried)).name, call = to.calls[name], read = Object.keys(call.reads).find((k) => "view" in call.reads[k]);
+    const collection = read && to.views[call.reads[read].view].collection;
+    const change = tc.draw(gs.sampledFrom(["roles", "read", "view", "access", "rewritten"]));
+    if (change !== "roles" && change !== "read" && !collection) return;
+    if (change === "roles") call.roles = [...call.roles, "someone"];
+    if (change === "read") call.reads.extra = { canon: "users.all" };
+    if (change === "view") to.views[call.reads[read!].view].where = { field: "x", in: [1] };
+    if (change === "access") to.collections[collection].access = { rep: "none" };
+    const plan = trialPlan(from, to, change === "rewritten");
+    assert.ok(!plan.calls.some((c) => c.name === name), change);
+    assert.ok(plan.skipped.some((x) => x.label === call.label));
   }, settings);
 });

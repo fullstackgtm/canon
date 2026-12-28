@@ -184,6 +184,7 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.modules.installDevelopment": "installing a module's code from a local build is a self-hosted admin's decision on the install screen; agents never install code",
   "api.moduleDrafts.publish": "publishing a draft puts its code and pages in front of the whole workspace; an admin reviews the exact build and decides (agents save and try drafts)",
   "api.moduleDrafts.preview": "the install screen of a saved draft, read where a person publishes it; an agent gets the same preview from draft_save",
+  "api.moduleTrials.run": "trying a new version runs code nobody has approved on the workspace's own records and shows the person deciding what it changes; an agent tries a draft on reads it makes up (canon_module draft_run)",
   "api.modules.setEnabled": "turning a module on or off adds or removes its nav entry and pages for the whole workspace; an admin's call",
   "api.modules.chooseProvider": "choosing which module serves a shared interface decides where every reader's data comes from; an admin's call",
   "api.modules.uninstall": "uninstalling a module removes it from the workspace; an admin's call",

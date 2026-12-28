@@ -144,11 +144,11 @@ export const MODULE_TIMEOUT_MS = 15_000;
 /**
  * Run one call of a module's server code (docs/modules.md, "Server code") in the recipe runtime, in the isolate for
  * `isolate` ("<orgId>:user:<userId>"), and return what the call returned. Module code runs only there: without a
- * runtime this refuses, and there is no in-process path.
+ * runtime this refuses, and there is no in-process path. A trial of a version not installed yet brings its own code.
  */
-export async function runModuleCall(ctx: ActionCtx, bundle: { hash: string; storageId: string }, body: Omit<ModuleBody, "bundle">): Promise<ModuleResult> {
+export async function runModuleCall(ctx: ActionCtx, bundle: { hash: string; storageId: string } | Bundle, body: Omit<ModuleBody, "bundle">): Promise<ModuleResult> {
   const url = integrationEnabled("recipeRuntime") ? process.env.RECIPE_RUNTIME_URL : undefined;
   if (!url) return fail("a module's code runs only in the customization runtime, and this deployment has no RECIPE_RUNTIME_URL.");
-  const out = await post<{ result?: ModuleResult }>(url, "/module", { hash: bundle.hash, code: () => storedCode(ctx, bundle.hash, bundle.storageId) }, body, MODULE_TIMEOUT_MS, `the module call ${body.call}`);
+  const out = await post<{ result?: ModuleResult }>(url, "/module", "code" in bundle ? bundle : { hash: bundle.hash, code: () => storedCode(ctx, bundle.hash, bundle.storageId) }, body, MODULE_TIMEOUT_MS, `the module call ${body.call}`);
   return out.result ?? fail(`the module call ${body.call} answered without a result`);
 }

@@ -23,7 +23,7 @@ const MODULES_MAX = 20;
 const BUILDS_KEPT = 10;
 export const DRAFT_RUNS_PER_DAY = 200;
 const PROBLEMS_SHOWN = 8;
-const RUN_REFUSED = "This Canon doesn't run or publish modules made in a workspace: its operator turns that on with CANON_MODULE_DRAFTS. A saved draft is still checked.";
+export const RUN_REFUSED = "This Canon doesn't run or publish modules made in a workspace: its operator turns that on with CANON_MODULE_DRAFTS. A saved draft is still checked.";
 const EDITORS_ONLY = "Only an admin or manager drafts modules.";
 
 /** An admin or manager, or the agent working for one: drafting serves nothing, so an agent may. */
@@ -158,7 +158,7 @@ export const discard = mutation({
   },
 });
 
-async function filesOf(ctx: ActionCtx, row: Doc<"moduleDrafts">): Promise<{ manifest: string; bundle?: string }> {
+export async function filesOf(ctx: ActionCtx, row: Doc<"moduleDrafts">): Promise<{ manifest: string; bundle?: string }> {
   const text = async (id: Id<"_storage">) => {
     const blob = await ctx.storage.get(id);
     if (!blob) throw new ConvexError("This draft's files are gone. Save it again.");

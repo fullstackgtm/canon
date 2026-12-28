@@ -4,7 +4,7 @@
  * runtime (services/recipe-runtime, POST /module). Pure, with no Node-only imports: the action, the runtime's tests
  * and module authors (for the types) all import it.
  */
-import type { Predicate, Role } from "./manifest.ts";
+import type { JobDecl, Predicate, Role } from "./manifest.ts";
 import type { FactsForRecordsRow } from "./facts.ts";
 import type { AdsResult } from "./ads.ts";
 import type { ProposalOutcome } from "./proposals.ts";
@@ -170,6 +170,12 @@ export function outputProblems(raw: unknown): string[] {
 
 /** A job key's parts: each a value of letters, digits and _.:@~- , or "*" for every value of the last parts. */
 const PART = /^(?:\*|[A-Za-z0-9_.:@~-]{1,100})$/;
+/** What a job's call is given for a batch of keys: the keys, the parts they share as values, the others as lists. */
+export function jobArgs(decl: Pick<JobDecl, "key" | "batchBy">, keys: readonly string[]) {
+  const by = decl.batchBy ?? 0;
+  const split = keys.map((k) => k.split("|"));
+  return { keys: [...keys], ...Object.fromEntries(decl.key.map((p, i) => [p, i < by ? split[0][i] : [...new Set(split.map((s) => s[i]))]])) };
+}
 /** Why `key` isn't a key of a job whose key has `parts` parts, or null. */
 export function jobKeyProblem(key: string, parts: number): string | null {
   const values = key.split("|");
