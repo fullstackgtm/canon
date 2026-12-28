@@ -151,6 +151,13 @@ test("a company with nobody to a first email and its reply, then LinkedIn, throu
   const { mails, drafts, sent: sends } = await thread();
   assert.deepEqual([sends, mails.length, drafts.at(-1).thread_id, mails[2].in_reply_to.message_id, mails[2].attachments[0].startsWith("%PDF-1.4")], [3, 5, mails[0].thread_id, `<ask1-${id}@mail.example>`, true]);
 
+  // With nothing waiting, their thread is still there to read and go on with, from the rep's own last email in it. Their first reply names no email it answers, so it stands alone.
+  const { threads: listed, problems } = await canon.client.action(api.emailThreads.withPerson, { contactId });
+  assert.deepEqual([problems, listed.length, listed[0]?.emails.length, listed[0]?.emails.at(-1)?.text, listed[0]?.continues.from], [[], 2, 5, "And the prices.", senderEmail]);
+  assert.equal((await canon.client.action(api.emailActions.draftToContact, { ...answer, body: "One more thing.", reply: listed[0]!.continues })).threaded, true);
+  const kept = (await canon.twins.state("unipile")).drafts.at(-1);
+  assert.deepEqual([kept.in_reply_to.message_id.replace(/[<>]/g, ""), kept.thread_id], [listed[0]!.continues.messageId, mails[0].thread_id]);
+
   // The buyer copies a colleague in. The rep reads that email from their own mailbox, and the answer goes to both of them.
   const waiting = async () => (await canon.client.action(api.buyerReplies.forHome, { contactId })).rows;
   const colleague = `kim@buyer-${id}.example`, words = `Kim signs this off, code ${id}.`;

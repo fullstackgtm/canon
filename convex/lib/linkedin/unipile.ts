@@ -579,6 +579,12 @@ export function createUnipileClient(config: UnipileConfig) {
       return { items: out.items ?? [], cursor: str(out.cursor) };
     },
 
+    /** The latest emails to or from any of these addresses, in full with headers. */
+    async emailsWith(accountId: string, addresses: readonly string[], limit: number): Promise<unknown[]> {
+      const q = new URLSearchParams({ account_id: accountId, any_email: addresses.join(","), limit: String(limit), include_headers: "true" });
+      return (await call<{ items?: unknown[] }>("GET", `/emails?${q}`)).items ?? [];
+    },
+
     /** One email in full with headers, or null when it is gone. */
     async getEmail(accountId: string, emailId: string): Promise<unknown | null> {
       try {

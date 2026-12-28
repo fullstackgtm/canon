@@ -28,7 +28,7 @@ type Basis = { sources: readonly DraftSource[]; read: string | null; quote: stri
  * answer to a reply that waits (convex/emailDraftActions.ts). `button` starts it, with the language it writes in to see and change, `connect` says what to connect without a plan, and `note` says what
  * the draft came from or why there is none.
  */
-export function useEmailDraft({ contactId, dealId, about, channel, answers: waiting, shown, written, className, disabled, onDraft }: {
+export function useEmailDraft({ contactId, dealId, about, channel, answers: waiting, thread, shown, written, className, disabled, onDraft }: {
   contactId: string;
   /** The deal it is written on. */
   dealId?: string;
@@ -38,6 +38,8 @@ export function useEmailDraft({ contactId, dealId, about, channel, answers: wait
   channel?: Exclude<WriteBy, "email">;
   /** When the reply of theirs that waits came in, and this answers it; null when none does. */
   answers: number | null;
+  /** The thread it is in, when the person picked one and `shown` is what they wrote last in it. */
+  thread?: { subject: string; inbox: string };
   /** That reply as the box shows it (their-email.tsx), so nobody pastes it. */
   shown?: { text: string; language: string | null | "short" } | null;
   /** The box holds a message. */
@@ -79,7 +81,7 @@ export function useEmailDraft({ contactId, dealId, about, channel, answers: wait
     const asked = { contactId, ...click, ...(dealId && { dealId }), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...(own && { language: own }) };
     void run(async (client): Promise<(Drafted & { language: string | null; basis: Basis }) | null> => {
       if (answers !== null) {
-        const made = await client.action(api.emailDraftActions.answer, { ...asked, ...(theirs?.trim() ? { theirs } : {}) });
+        const made = await client.action(api.emailDraftActions.answer, { ...asked, ...(theirs?.trim() ? { theirs } : {}), ...(thread ? { to: { ...thread, receivedAt: answers } } : {}) });
         return "needsTheirs" in made ? null : { ...made, basis: { sources: made.sources, read: null, quote: null, to: contactId } };
       }
       const made = await client.action(api.emailDraftActions.firstEmail, { ...asked, ...(channel && { channel }), ...(about && { about }) });

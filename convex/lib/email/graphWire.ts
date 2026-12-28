@@ -6,7 +6,7 @@
  */
 import { parseMime } from "../emailLog/mime.ts";
 import { bareMessageId } from "./messageIds.ts";
-import { compose, SOURCE_MAX, type InboxPlace, type MailWire, type NewMail, type Outgoing, type RawMail } from "./mailboxWire.ts";
+import { compose, SOURCE_MAX, type InboxPlace, type MailWire, type NewMail, type Outgoing, type RawMail, type ThreadedMail } from "./mailboxWire.ts";
 import { GRAPH } from "./microsoft.ts";
 import { isCanonNotice, MailboxError, MICROSOFT, needsPerson, rawMailOf, type MailProblem, type MailRole } from "./ownMailbox.ts";
 import { askWith, GROUP as SECOND, orElse, placesOf, SEND_REPLY_MS, STAYED, WHOLE, type Ask, type SignedInBox, type Tokens } from "./signInWire.ts";
@@ -203,6 +203,9 @@ async function newIn(box: SignedInBox, folder: Folder, role: MailRole, known: In
 
 /** Deleted mail and junk aren't mail its owner kept. */
 const NOT_KEPT = ["deleteditems", "junkemail"] as const;
+const notKept = (box: SignedInBox) => Promise.all(NOT_KEPT.map(async (name) => (await read<{ id?: string }>(box, `/me/mailFolders/${name}?${query({ select: "id" })}`)).id));
+/** Microsoft allows four requests to one mailbox at once. */
+const AT_ONCE = 4;
 
 export const graphWire = (box: SignedInBox): MailWire => ({
   send: (mail, kept) => send(box, mail, kept),
@@ -227,11 +230,24 @@ export const graphWire = (box: SignedInBox): MailWire => ({
     for (const item of items) { const mail = await mailOf(box, item, role); if (mail) mails.push(mail); }
     return { items: mails.reverse(), cursor: more ? `${index}:${items[items.length - 1].at}` : index + 1 < folders.length ? `${index + 1}:0` : null };
   },
+  withPerson: async (addresses, limit) => {
+    // A search answers the latest first, and takes neither an order nor a filter.
+    const search = `"${addresses.map((address) => `participants:${address}`).join(" OR ")}"`;
+    const [{ value = [] }, apart] = await Promise.all([
+      read<{ value?: Array<{ id: string; receivedDateTime: string; internetMessageId?: string; isDraft?: boolean; parentFolderId?: string; conversationId?: string }> }>(box, `/me/messages?${query({ search, select: "id,receivedDateTime,internetMessageId,isDraft,parentFolderId,conversationId", top: String(limit) })}`), notKept(box),
+    ]);
+    const kept = value.filter((m) => !m.isDraft && !apart.includes(m.parentFolderId)), mails: ThreadedMail[] = [];
+    for (let i = 0; i < kept.length; i += AT_ONCE) mails.push(...(await Promise.all(kept.slice(i, i + AT_ONCE).map(async (m) => {
+      const mail = await mailOf(box, { id: m.id, at: Date.parse(m.receivedDateTime) || Date.now(), messageId: m.internetMessageId ? bareMessageId(m.internetMessageId) : null, draft: false }, "inbox");
+      return mail ? [{ ...mail, ...(m.conversationId ? { thread_id: m.conversationId } : {}) }] : [];
+    }))).flat());
+    return mails;
+  },
   byId: async (messageId, from) => {
     const id = bareMessageId(messageId);
     const { value = [] } = await read<{ value?: Array<{ id: string; receivedDateTime: string; isDraft?: boolean; parentFolderId?: string }> }>(box, `/me/messages?${query({ filter: `internetMessageId eq '${`<${id}>`.replaceAll("'", "''")}'`, select: "id,receivedDateTime,isDraft,parentFolderId", top: "5" })}`);
     if (!value.length) return [];
-    const apart = await Promise.all(NOT_KEPT.map(async (name) => (await read<{ id?: string }>(box, `/me/mailFolders/${name}?${query({ select: "id" })}`)).id));
+    const apart = await notKept(box);
     const mails: RawMail[] = [];
     for (const m of value) {
       if (m.isDraft || apart.includes(m.parentFolderId)) continue;

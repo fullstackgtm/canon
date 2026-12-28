@@ -15,6 +15,8 @@ import { useViewerSession } from "@/components/shell/viewer-session";
 import { CopyList, Words } from "./email-parts";
 
 type NoticeId = Id<"notifications">;
+/** A thread picked to go on with (email-threads.tsx), which is read already. */
+export type PickedThread = { key: string; answer: NonNullable<ReadEmail["answer"]>; theirs: { text: string; language: string | null } | null };
 const FAILED: ReadEmail = { email: null, problem: "Canon couldn’t open this email right now.", answer: null };
 const link = "text-xs text-muted-foreground underline hover:text-foreground";
 const firstName = (name: string) => name.split(" ")[0];
@@ -101,20 +103,21 @@ export function AnswerThread({ reply, joins, found }: { reply: HomeReply; joins:
 /**
  * The reply the message box answers: its text beside the box (`email`), the draft's words (`shown`), and who the answer
  * goes to besides them (`cc`, with `copy` to see and change it). An answer written `again` goes to whom it went to before,
- * so nobody else on their email is in copy until the person says so. `held` says why it can't go yet.
+ * so nobody else on their email is in copy until the person says so. `held` says why it can't go yet. With a `thread`, it answers that one.
  */
-export function useTheirEmail(reply: HomeReply | undefined, name: string, again = false): { email: ReactNode; copy: ReactNode; cc: string[]; opening: boolean; /** Their email is there, in the mailbox. */ found: boolean; held: string | null; shown: { text: string; language: string | null } | null } {
+export function useTheirEmail(reply: HomeReply | undefined, name: string, again = false, thread?: PickedThread): { email: ReactNode; copy: ReactNode; cc: string[]; opening: boolean; /** Their email is there, in the mailbox. */ found: boolean; held: string | null; shown: { text: string; language: string | null } | null } {
   const { mine } = useViewerSnapshot();
-  const id = mine.preview ? undefined : reply?.ids[0];
-  const [read, reopen] = useRead(id);
-  const [wholeOf, setWholeOf] = useState<NoticeId | null>(null);
+  const notice = mine.preview || thread ? undefined : reply?.ids[0], id = thread?.key ?? notice;
+  const [fetched, reopen] = useRead(notice);
+  const read: Pick<ReadEmail, "answer"> & Partial<ReadEmail> | null = thread ?? fetched;
+  const [wholeOf, setWholeOf] = useState<string | null>(null);
   /** Who the person took out of this answer, or everyone, which needs no waiting for who there was. `unasked`: written again, and nobody of them was put in copy anew. */
-  const [chosen, setOut] = useState<{ id: NoticeId; out: readonly string[] | "all" | "unasked" } | null>(null);
-  if (!reply || !id) return { email: null, copy: null, cc: [], opening: false, found: false, held: null, shown: null };
+  const [chosen, setOut] = useState<{ id: string; out: readonly string[] | "all" | "unasked" } | null>(null);
+  if (!id) return { email: null, copy: null, cc: [], opening: false, found: false, held: null, shown: null };
 
   const out = chosen?.id === id ? chosen.out : again ? "unasked" : [];
   // Without the email, whom Canon saw in copy when it came in.
-  const seen = reply.colleagues.flatMap((c) => (c.how !== "named" && c.address ? [{ address: c.address, name: c.name, barred: c.barred }] : []));
+  const seen = (reply?.colleagues ?? []).flatMap((c) => (c.how !== "named" && c.address ? [{ address: c.address, name: c.name, barred: c.barred }] : []));
   const open = seen.filter((c) => !c.barred);
   const { cc: on, left, more }: NonNullable<ReadEmail["answer"]> = !read ? { cc: [], left: [], more: 0 } : read.answer
     ?? { cc: open.slice(0, CC_MAX), left: [...seen.filter((c) => c.barred).map((c) => ({ ...c, why: "barred" as const })), ...open.slice(CC_MAX).map((c) => ({ ...c, why: "full" as const }))], more: 0 };
@@ -126,7 +129,7 @@ export function useTheirEmail(reply: HomeReply | undefined, name: string, again 
   const waits = !read && Array.isArray(out);
   const first = firstName(name);
   return {
-    email: <div className="space-y-2 py-1"><Letter read={read} again={reopen} whole={whole} setWhole={(on) => setWholeOf(on ? id : null)} /><Others key={id} ids={reply.ids.slice(1)} /></div>,
+    email: !notice || !reply ? null : <div className="space-y-2 py-1"><Letter read={fetched} again={reopen} whole={whole} setWhole={(on) => setWholeOf(on ? id : null)} /><Others key={id} ids={reply.ids.slice(1)} /></div>,
     copy: !waits && !unseen && !on.length && !left.length ? null : <>
       <span className="self-start pt-0.5 text-muted-foreground">Cc</span>
       <div className="min-w-0 space-y-1" data-testid="their-email-copy">
@@ -142,6 +145,6 @@ export function useTheirEmail(reply: HomeReply | undefined, name: string, again 
     </>,
     cc, opening: !read, found: Boolean(read?.email && !read.problem),
     held: waits ? "Canon is finding out who else was on their email." : null,
-    shown: read?.email?.text.trim() ? { text: textShown(read.email, whole), language: read.email.language } : null,
+    shown: thread ? thread.theirs : read?.email?.text.trim() ? { text: textShown(read.email, whole), language: read.email.language } : null,
   };
 }

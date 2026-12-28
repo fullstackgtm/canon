@@ -6,7 +6,7 @@
  */
 import { parseMime } from "../emailLog/mime.ts";
 import { GMAIL } from "./google.ts";
-import { compose, SOURCE_MAX, type InboxPlace, type MailWire, type NewMail, type Outgoing, type RawMail } from "./mailboxWire.ts";
+import { compose, SOURCE_MAX, type InboxPlace, type MailWire, type NewMail, type Outgoing, type RawMail, type ThreadedMail } from "./mailboxWire.ts";
 import { bareMessageId } from "./messageIds.ts";
 import { CANON_ID_HEADER, GOOGLE, isCanonNotice, MailboxError, needsPerson, rawMailOf, type MailProblem, type MailRole } from "./ownMailbox.ts";
 import { askWith, GROUP, orElse, placesOf, SEND_REPLY_MS, STAYED, WHOLE, type Ask, type SignedInBox, type Tokens } from "./signInWire.ts";
@@ -245,6 +245,7 @@ function filesIn(part: Part | undefined): NonNullable<RawMail["attachments"]> {
 }
 
 const PAGE = "gmail:";
+const AT_ONCE = 6;
 
 export const gmailWire = (box: SignedInBox): MailWire => ({
   send: (mail) => send(box, mail),
@@ -268,6 +269,15 @@ export const gmailWire = (box: SignedInBox): MailWire => ({
       if (mail && at !== null && at >= page.afterMs) items.push(mail);
     }
     return { items: items.reverse(), cursor: listed.nextPageToken ? `${PAGE}${listed.nextPageToken}` : null };
+  },
+  withPerson: async (addresses, limit) => {
+    // Gmail's search leaves out spam and deleted mail by itself.
+    const q = `{${addresses.flatMap((address) => [`from:${address}`, `to:${address}`, `cc:${address}`]).join(" ")}} -in:chats -in:drafts`;
+    const { messages = [] } = await read<{ messages?: Named[] }>(box, `${ME}/messages?${query({ q, maxResults: String(limit) })}`);
+    const mails: ThreadedMail[] = [];
+    // Someone waits for these, and Google allows only so many at once.
+    for (let i = 0; i < messages.length; i += AT_ONCE) mails.push(...(await Promise.all(messages.slice(i, i + AT_ONCE).map(async (m) => { const id = idOf(m), mail = id && (await mailOf(box, id, "inbox")).mail; return mail ? [{ ...mail, ...(typeof m.threadId === "string" ? { thread_id: m.threadId } : {}) }] : []; }))).flat());
+    return mails;
   },
   byId: async (messageId, from) => {
     const mails: RawMail[] = [];

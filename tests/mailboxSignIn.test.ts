@@ -73,6 +73,18 @@ for (const provider of ["google", "microsoft"] as const) test(`a sign-in with ${
   assert.deepEqual(db.rows("mailboxCredentials"), []);
 });
 
+for (const provider of ["google", "microsoft"] as const) test(`a person's emails read from ${provider} say which conversation it keeps each in`, async () => {
+  const { there, call, setUp, link, account } = install(provider);
+  await setUp();
+  await call("mailboxSignInActions.finishLink", await link());
+  const pilot = there.deliver("Sam <sam@atlas.example>", "Pilot", "Is the pilot on?"), renewal = there.deliver("Sam <sam@atlas.example>", "Renewal", "Another matter", { inReplyTo: pilot.messageId });
+  // The mailbox keeps the second apart, though it names the first.
+  if ("threadId" in renewal) renewal.threadId = renewal.id;
+  const got = await call("ownMailboxActions.withPerson", { accountId: account().unipileAccountId, addresses: ["sam@atlas.example"], limit: 30 });
+  const mails = (got.value ?? got) as Array<{ message_id: string; thread_id?: string }>, threadOf = (m: { messageId: string }) => mails.find((x) => x.message_id.includes(m.messageId))?.thread_id;
+  assert.deepEqual([threadOf(pilot), threadOf(renewal)], [pilot.id, renewal.id]);
+});
+
 test("a token that ran out is renewed and kept, also by two reads at once, and a refusal says who can fix it", async () => {
   const { there: microsoft, ctx, riley, call, setUp, link, db, credentials, account } = install("microsoft");
   await setUp();

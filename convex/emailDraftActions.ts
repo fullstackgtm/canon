@@ -123,11 +123,11 @@ const answered = (entries: readonly HistoryEntry[], reply: { subject: string; re
 /** The answer to the reply from this person that waits for the caller, from the conversation in the caller's own inbox. */
 export const answer = action({
   /** `theirs`: what they wrote, as the caller pasted it, for a mailbox whose messages Canon doesn't read. */
-  args: { ...args, theirs: v.optional(v.string()) },
-  handler: async (ctx, { theirs, dealId, timeZone, language: chosen, ...args }): Promise<Drafted | { needsTheirs: true }> => {
+  args: { ...args, theirs: v.optional(v.string()), /** The email `theirs` is from, for one in a thread the caller picked (emailThreads.ts) and not the reply that waits. */ to: v.optional(v.object({ subject: v.string(), inbox: v.string(), receivedAt: v.number() })) },
+  handler: async (ctx, { theirs, to, dealId, timeZone, language: chosen, ...args }): Promise<Drafted | { needsTheirs: true }> => {
     const want = asked(chosen);
     const { caller, about, write } = await draftFor(ctx, args);
-    const reply = await ctx.runQuery(internal.buyerReplies.toAnswer, { contactId: args.contactId });
+    const reply = to ? { ...to, messages: [] as Array<{ from: string; direction: "us" | "them"; text: string }> } : await ctx.runQuery(internal.buyerReplies.toAnswer, { contactId: args.contactId });
     if (!reply) throw new ConvexError("No reply from this person waits for your answer.");
     const read = reply.messages.some((m) => m.direction === "them" && m.text.trim());
     if (!read && !theirs?.trim()) return { needsTheirs: true };
