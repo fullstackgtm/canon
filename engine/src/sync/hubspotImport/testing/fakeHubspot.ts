@@ -136,6 +136,7 @@ export function northwindPortal(opts: { forbidden?: readonly string[]; columns?:
     properties: {
       companies: [
         { name: "name", label: "Company name", type: "string", fieldType: "text", hubspotDefined: true },
+        { name: "lifecyclestage", label: "Lifecycle Stage", type: "enumeration", fieldType: "radio", hubspotDefined: true, options: [{ label: "Lead", value: "lead" }, { label: "Opportunity", value: "opportunity" }, { label: "Customer", value: "customer" }] },
         { name: "tier", label: "Customer tier", type: "enumeration", fieldType: "select", options: [{ label: "Gold", value: "gold" }, { label: "Silver", value: "silver" }] },
         { name: "contract_end", label: "Contract end", type: "date", fieldType: "date" },
         { name: "health_formula", label: "Health formula", type: "number", fieldType: "calculation_equation", calculated: true },
@@ -373,7 +374,7 @@ function page<T>(items: readonly T[], url: URL, max: number) {
 }
 
 type SearchFilter = { propertyName: string; operator: string } & ({ value: string; values?: never } | { value?: never; values: string[] });
-type SearchBody = { filterGroups?: Array<{ filters: SearchFilter[] }>; sorts?: Array<{ propertyName: string; direction?: string }>; limit?: number; after?: string };
+type SearchBody = { properties?: string[]; filterGroups?: Array<{ filters: SearchFilter[] }>; sorts?: Array<{ propertyName: string; direction?: string }>; limit?: number; after?: string };
 
 /** A record's value for a search filter or sort, as a number: ids, epoch milliseconds and ISO times compare alike. */
 function searchValue(r: HsRecord, property: string): number {
@@ -443,6 +444,11 @@ export function fakeHubspotFetch(portal: FakePortal, opts: FakeFetchOptions = {}
   }) as typeof fetch;
 }
 
+/** The properties a read asks for and the portal defines, all null: HubSpot answers so where a record has no value, and leaves out one the portal does not define. */
+function emptyOf(portal: FakePortal, object: string, asked: readonly string[] = []): Record<string, null> {
+  return Object.fromEntries((portal.properties[object] ?? []).filter((p) => asked.includes(p.name)).map((p) => [p.name, null]));
+}
+
 function fakeHubspotServe(portal: FakePortal) {
   return (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -478,9 +484,11 @@ function fakeHubspotServe(portal: FakePortal) {
       if (portal.forbidden.includes(object)) return json({ status: "error", category: "MISSING_SCOPES" }, 403);
       const history = new Set((url.searchParams.get("propertiesWithHistory") ?? "").split(",").filter(Boolean));
       const assoc = (url.searchParams.get("associations") ?? "").split(",").filter(Boolean);
+      const empty = emptyOf(portal, object, url.searchParams.get("properties")?.split(","));
       // Shaped once paged: only a page's records read their history and associations.
       const shape = (r: HsRecord) => ({
         ...r,
+        properties: { ...empty, ...r.properties },
         propertiesWithHistory: history.size ? Object.fromEntries(Object.entries(r.propertiesWithHistory ?? {}).filter(([k]) => history.has(k))) : undefined,
         ...(assoc.length ? { associations: Object.assign({}, ...assoc.map((to) => v3Associations(portal, object, r.id, to))) } : {}),
       });
@@ -492,6 +500,7 @@ function fakeHubspotServe(portal: FakePortal) {
     if (search && method === "POST") {
       if (portal.forbidden.includes(search[1])) return json({ status: "error", category: "MISSING_SCOPES" }, 403);
       const body = JSON.parse(String(init?.body ?? "{}")) as SearchBody;
+      const empty = emptyOf(portal, search[1], body.properties);
       const rows = (portal.objects[search[1]] ?? []).filter((r) => !body.filterGroups?.length || body.filterGroups.some((g) => g.filters.every((f) => passes(r, f))));
       const sort = body.sorts?.[0];
       if (sort) rows.sort((a, b) => (searchValue(a, sort.propertyName) - searchValue(b, sort.propertyName)) * (sort.direction === "DESCENDING" ? -1 : 1));
@@ -500,13 +509,15 @@ function fakeHubspotServe(portal: FakePortal) {
       // HubSpot's search pages by offset and refuses one past 10,000 results.
       if (start + limit > 10_000) return json({ status: "error", message: "Search results are capped at 10,000" }, 400);
       return json({ total: rows.length, // Like the list endpoint, search never returns history the request did not ask for.
-      results: rows.slice(start, start + limit).map(({ propertiesWithHistory: _history, ...row }) => row), ...(start + limit < rows.length ? { paging: { next: { after: String(start + limit) } } } : {}) });
+      results: rows.slice(start, start + limit).map(({ propertiesWithHistory: _history, ...row }) => ({ ...row, properties: { ...empty, ...row.properties } })), ...(start + limit < rows.length ? { paging: { next: { after: String(start + limit) } } } : {}) });
     }
     const byId = /^\/crm\/v3\/objects\/(\w+)\/batch\/read$/.exec(path);
     if (byId && method === "POST") {
       if (portal.forbidden.includes(byId[1])) return json({ status: "error", category: "MISSING_SCOPES" }, 403);
-      const ids = new Set((JSON.parse(String(init?.body ?? "{}")) as { inputs?: Array<{ id: string }> }).inputs?.map((i) => String(i.id)));
-      const results = (portal.objects[byId[1]] ?? []).filter((r) => ids.has(r.id));
+      const body = JSON.parse(String(init?.body ?? "{}")) as { properties?: string[]; inputs?: Array<{ id: string }> };
+      const ids = new Set(body.inputs?.map((i) => String(i.id)));
+      const empty = emptyOf(portal, byId[1], body.properties);
+      const results = (portal.objects[byId[1]] ?? []).filter((r) => ids.has(r.id)).map((r) => ({ ...r, properties: { ...empty, ...r.properties } }));
       return json({ status: "COMPLETE", results }, results.length === ids.size ? 200 : 207);
     }
     const batch = /^\/crm\/v4\/associations\/(\w+)\/(\w+)\/batch\/read$/.exec(path);

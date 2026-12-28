@@ -179,10 +179,10 @@ test("a company with nobody to a first email and its reply, then LinkedIn, throu
   // Another reply waits on Home. Unipile then tells of Canon's own send, and of the answer written in Gmail itself. Under
   // ids of this run: the twin counts its own from 1 again after a reset, and Canon tells of one message once.
   const hook = (await canon.twins.state("unipile")).webhooks.find((w: { source: string }) => w.source === "email")!;
-  const mail = async (event: "mail_received" | "mail_sent", messageId: string, mailSubject: string, quoted = "", who = contactEmail) => {
+  const mail = async (event: "mail_received" | "mail_sent", messageId: string, mailSubject: string, quoted = "", who = contactEmail, inReplyTo = "") => {
     const [us, them] = [{ identifier: senderEmail }, { identifier: who }];
     const res = await fetch(hook.url ?? hook.request_url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
-      event, account_id: gmailCallback.accountId, email_id: messageId, message_id: `<${messageId}@mail.example>`, subject: mailSubject, date: new Date().toISOString(), cc_attendees: [], origin: "external", body: `Thursday works.${quoted}`,
+      event, account_id: gmailCallback.accountId, email_id: messageId, message_id: `<${messageId}@mail.example>`, subject: mailSubject, date: new Date().toISOString(), cc_attendees: [], origin: "external", body: `Thursday works.${quoted}`, ...(inReplyTo ? { in_reply_to: { message_id: inReplyTo } } : {}),
       ...(event === "mail_sent" ? { from_attendee: us, to_attendees: [them], role: "sent", folders: ["SENT"] } : { from_attendee: them, to_attendees: [us], role: "inbox", folders: ["INBOX"] }),
     }) });
     assert.equal(res.status, 200);
@@ -191,7 +191,8 @@ test("a company with nobody to a first email and its reply, then LinkedIn, throu
   await canon.eventually("the reply waiting on Home", async () => (await waiting()).length === 1, 30_000);
   await mail("mail_sent", `echo-${id}`, subject);
   for (const n of [1, 2]) await mail("mail_sent", `echo${n}-${id}`, `Re: ${subject}`);
-  await mail("mail_sent", `answer-${id}`, `Re: ${subject}`, "x".repeat(100_000));
+  // Canon hears of these in any order. That it answers their reply is what tells the rep's own from a send Canon has yet to hear of.
+  await mail("mail_sent", `answer-${id}`, `Re: ${subject}`, "x".repeat(100_000), contactEmail, `<reply-${id}@mail.example>`);
   await canon.eventually("the answer from Gmail takes the reply off Home", async () => (await waiting()).length === 0, 30_000);
   const lines = (await canon.client.query(api.observations.forContact, { contactId }))!.log.flatMap((o) => (o.body.type === "email" && o.body.event.kind !== "received" ? [o.body.key] : []));
   assert.ok(lines.length === 5 && lines.includes(`email:msg:answer-${id}@mail.example`), `Canon’s four sends and the answer, once each: ${lines}`);

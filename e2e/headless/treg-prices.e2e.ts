@@ -80,7 +80,8 @@ test("every treg endpoint has a price check or a reason to skip it", () => {
       for (const [, named, id] of source.matchAll(literals)) {
         const known = /^(treg\.|[\w-]+\.(people|companies|web|google|linkedin|facebook|x)\.)/.test(id);
         if (!adapter && !named && !known) continue;
-        if (id.startsWith("facts.companies.")) continue;
+        // Google's own hosts (calendar.google.com) have the shape of an endpoint ID.
+        if (id.startsWith("facts.companies.") || id.endsWith(".google.com")) continue;
         if (!ids.has(id) && !unchecked.has(id)) missing.add(`${id} in ${dir}/${file}`);
       }
     }
