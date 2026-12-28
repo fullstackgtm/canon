@@ -127,6 +127,7 @@ test("module rows and install previews render responses from before Canon import
     "@/components/shell/viewer-snapshot": { useViewerSnapshot: () => ({ me: queries.me, mine: {} }) },
     "@/lib/viewer-toast": { viewerToast: () => ({}) },
     "@/lib/module-operations": moduleOperations,
+    "./try-on-your-data": { TryOnYourData: empty },
     "@/lib/module-viewer-state": { moduleViewerState },
     "../../../../convex/_generated/api": { api: { modules: { installed: "installed", examples: "examples" }, moduleGrants: {}, moduleDrafts: {}, users: { me: "me" } } },
     "@/components/ui/sheet": { Sheet: children, SheetContent: children, SheetDescription: children, SheetTitle: children },

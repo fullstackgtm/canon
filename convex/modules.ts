@@ -842,6 +842,16 @@ export function requireCompanyAccess(snap: Pick<Snapshot, "companyAccess">, read
   }
 }
 
+/** The part of a plan the record service answers, filled into `reads` as the caller, a member without a session, or Canon. */
+export async function readPlanned(ctx: ActionCtx, snap: Snapshot, reads: Record<string, ReadValue>, system?: Id<"organizations">, who?: Person): Promise<void> {
+  await readRecordsOf(ctx, snap, reads, system, who);
+  requireCompanyAccess(snap, reads);
+  // A territory tree (docs/modules.md, "Territories"): counted in the record service as the caller sees companies.
+  await readTreesOf(ctx, snap, reads, system, who);
+  if (snap.companyNames?.length) await fillCompanyNames(ctx, snap.companyNames.map((k) => reads[k] as Array<Record<string, unknown>>), system, who);
+  await fillDealCompanies(ctx, snap, reads, who);
+}
+
 /**
  * A call's three steps (docs/modules.md, "Server code"): its read plan (callPlan), the module's code in the recipe
  * runtime, in an isolate of its own for this workspace and principal, then its writes (applyCall). A replaceSet's
@@ -867,12 +877,7 @@ async function runCall(ctx: ActionCtx, a: CallArgs, system?: Id<"organizations">
     reads[name] = { groups: run.groups.map((g) => ({ keys: g.keys, values: g.values })), total: run.total, rows: run.rows, behind: run.behind, truncated: run.truncated, ...(run.money ? { money: run.money } : {}) } satisfies ReportReadValue;
   }
   for (const [name, spec] of Object.entries(snap.aggregates ?? {})) reads[name] = await runAggregate(ctx, { module: a.module, call: a.call, read: name, spec }, system);
-  await readRecordsOf(ctx, snap, reads, system, who);
-  requireCompanyAccess(snap, reads);
-  // A territory tree (docs/modules.md, "Territories"): counted in the record service as the caller sees companies.
-  await readTreesOf(ctx, snap, reads, system, who);
-  if (snap.companyNames?.length) await fillCompanyNames(ctx, snap.companyNames.map((k) => reads[k] as Array<Record<string, unknown>>), system, who);
-  await fillDealCompanies(ctx, snap, reads, who);
+  await readPlanned(ctx, snap, reads, system, who);
   await readActionSources(ctx, a.module, snap, reads, () => planned(snap.epoch), actionReads && !system);
   // A hosted AI step: no code; the caller's model fills one doc, gated and written as the caller (lib/modules/ai.ts).
   if (snap.ai) {
@@ -2866,7 +2871,7 @@ async function canonExample(source: string) {
   return { ex, checked: await checkModule(ex.manifest), sha: ex.sha };
 }
 
-async function fetchModule(ctx: ActionCtx, source: string, sha: string | null, bases?: SourceBases) {
+export async function fetchModule(ctx: ActionCtx, source: string, sha: string | null, bases?: SourceBases) {
   const state: InstallState = await ctx.runQuery(internal.modules.installState, {});
   if (source.startsWith(CANON_PREFIX)) {
     // An example Canon ships: no GitHub. What it is now is what installs; a sha from a preview that differs refuses.

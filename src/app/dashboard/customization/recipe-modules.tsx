@@ -15,6 +15,7 @@ import type { Id } from "../../../../convex/_generated/dataModel";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
+import { TryOnYourData } from "./try-on-your-data";
 
 type Preview = FunctionReturnType<typeof api.modules.previewInstall>;
 type InstalledView = NonNullable<FunctionReturnType<typeof api.modules.installed>>;
@@ -629,6 +630,9 @@ export function InstallModuleSheet({ initial, development = false, draft, onClos
                 <p className="break-all font-mono text-[11px] text-muted-foreground">{preview.id} · by {preview.author} · {preview.source} · {preview.pinned.sha.slice(0, 12)}</p>
               </div>
               {preview.upgrade && <UpgradeSection upgrade={preview.upgrade} news={preview.news} needs={preview.needs} drop={drop} setDrop={setDrop} />}
+              {preview.server && preview.over?.installed && preview.canInstall && preview.installed?.sameSource && !preview.upgrade?.sameCommit && !preview.upgrade?.running && !development && (!draft || draft.publishes) && (
+                <TryOnYourData key={`${preview.manifestHash} ${preview.over.epoch}`} of={draft ? { draft: draft.id } : { source: preview.source, sha: preview.pinned.sha }} hash={preview.manifestHash} epoch={preview.over.epoch} />
+              )}
               <section><h4 className={cn(heading, "mb-1")}>Nav entries</h4>{navEntries(preview).map((n) => <p key={n.href}>{n.section} · {n.label}</p>)}</section>
               <section>
                 <h4 className={cn(heading, "mb-1")}>Its data</h4>

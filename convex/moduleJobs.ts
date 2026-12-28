@@ -46,7 +46,7 @@ import { isSuperseded, moduleErrorMessage, superseded } from "./lib/modules/revi
 import { isMissingBundle, runModuleCall } from "./lib/recipeRuntime";
 import { historyState } from "./dealHistory";
 import { readRecordsOf, readTreesOf } from "./lib/modules/recordReadAction";
-import { outputProblems, type CallOutput, type RecordChange } from "../modules/kernel/calls.ts";
+import { jobArgs, outputProblems, type CallOutput, type RecordChange } from "../modules/kernel/calls.ts";
 import { contactNames } from "./dealCommittee";
 import { ACTIVITY_OBJECTS } from "./lib/activities";
 import { currentFeedGrants } from "./lib/connectors/grants";
@@ -375,14 +375,6 @@ async function projectBatch(ctx: ActionCtx, orgId: Id<"organizations">, moduleId
   }
 }
 
-/** A batch's call arguments: its keys, the parts they share as values, the others as lists. */
-function argsOf(m: ModuleManifest, job: string, keys: readonly string[]) {
-  const decl = m.jobs![job];
-  const by = decl.batchBy ?? 0;
-  const split = keys.map((k) => k.split("|"));
-  return { keys: [...keys], ...Object.fromEntries(decl.key.map((p, i) => [p, i < by ? split[0][i] : [...new Set(split.map((s) => s[i]))]])) };
-}
-
 type RunState = { keys: number; writes: number; failed: number };
 
 /** One batch: its read plan, its call, then each key's writes; a batch that fails splits until the failing key is alone. */
@@ -418,7 +410,7 @@ async function runBatch(ctx: ActionCtx, orgId: Id<"organizations">, moduleId: st
   let out: CallOutput;
   let snap: Snapshot;
   try {
-    const args = argsOf(revision.manifest, job, batch.map((b) => b.key));
+    const args = jobArgs(revision.manifest.jobs![job], batch.map((b) => b.key));
     snap = await ctx.runQuery(internal.modules.callPlan, { module: moduleId, call, args, system: orgId, canon: true, epoch: revision.epoch });
     await readRecordsOf(ctx, snap, snap.reads, orgId);
     await readTreesOf(ctx, snap, snap.reads, orgId);

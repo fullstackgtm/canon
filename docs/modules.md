@@ -253,6 +253,32 @@ saving works everywhere, and trying and publishing need `CANON_MODULE_DRAFTS=on`
 Unset, a self-hosted Canon (`CANON_AUTH=local`) and a local development stack allow both; `CANON_MODULE_DRAFTS=off`
 refuses them there too. A module already published keeps running. The code is `convex/moduleDrafts.ts`.
 
+### Try it on your data
+
+The review screen of a draft or an update has a **Try on your data** button for an admin or manager. Canon runs the
+installed and the new version of each call on the same records, and says where the results differ ("3 of 20 statements
+differ"). Each one opens to the fields before and after. It saves and sends nothing, and only the person who pressed
+sees the answer. An agent can't start one.
+
+What is tried:
+
+- A call whose arguments, reads, roles and the access to what it reads are the same in both versions. One that reads
+  something else is listed as not tried. So is every call that reads or writes the module's own docs, when the update
+  migrates any.
+- A call Canon can find examples for. It follows each argument to the collection the read plan matches it with, and uses
+  records the person can read. A job's call takes the keys of the collection it writes. So take a key by name
+  (`"args": { "key": { "arg": "plan" } }` on a `one` view), and your call can be tried.
+- A job's call only where the person can read everything it reads.
+- Never a call that uses AI, acts through a Canon operation, spends credits or stores something. The reads a trial may make
+  are `TRIAL_READS` in `modules/kernel/trial.ts`.
+
+A difference is in what the call would leave: the docs it writes, against how they are now, then its other writes and its
+value. An example neither version runs on counts as not tried. A trial takes at most 20 examples of a call, 200 in all
+and a minute, and a workspace gets 30 a day, so no difference isn't proof that nothing changes. The new version's pages,
+forms and approvals aren't tried, and a trial can't say whether Canon would accept every write: it compares the
+conditions (`require`) two versions put on their writes, and judges none. A draft's needs the operator's switch above; an update's doesn't. The code is
+`convex/moduleTrials.ts`.
+
 ### Find the reference and the examples
 
 "The package" lists every key of `module.json`, and each section after it
@@ -3878,6 +3904,7 @@ says so. Everyone else sees nothing. The Customization page has the same button 
 
 Both open the install screen; the preview says what the update does and the button reads "Update to vX". While a
 backfill runs the module's row shows its progress, and `canon_module list` returns it as `upgrade`.
+**Try on your data** on the review screen shows what it changes before you press Update.
 
 A shipped module says what a version brings in its `browse.json`, one plain sentence per version, for the people who
 use it: `"news": { "0.8.0": "Follow-ups stop by themselves when a buyer answers." }`. The screens show the sentences

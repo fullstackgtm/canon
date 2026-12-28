@@ -295,6 +295,15 @@ export type ModuleScope = {
    * runs it for a job, watch or schedule, and gave it its arguments itself.
    */
   snapshot(call: string, args: Record<string, unknown>, canon?: boolean): Promise<Snapshot>;
+  /**
+   * What an admin or manager themselves reads of the plan of a call only Canon runs (convex/moduleTrials.ts): a trial
+   * runs such a call only when this equals Canon's own reads, so it never hands them a record they can't see.
+   */
+  trialReads(call: string, args: Record<string, unknown>): Promise<Snapshot>;
+  /** What a trial's results are compared against: each stored doc in the order asked, null when the caller sees none. */
+  trialDocs(docs: ReadonlyArray<{ collection: string; key: string }>): Promise<Array<Record<string, unknown> | null>>;
+  /** A stored set as the caller sees it, for the same comparison: null when it has too many docs. One a query: it pages. */
+  trialSet(collection: string, parentKey: string): Promise<Array<Record<string, unknown>> | null>;
   completionSnapshot(aiCall: string, key: string): Promise<Snapshot>;
   complete(aiCall: string, intents: AppliedIntent[]): ReturnType<ModuleScope["apply"]>;
   /** Write a replaceSet's new docs under a generation no reader sees until `apply` publishes it. */
@@ -2396,11 +2405,28 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
     return { values: page.page.flatMap((r) => (typeof r.data[field] === "string" ? [r.data[field] as string] : [])), next: page.isDone ? null : page.continueCursor };
   }
 
-  async function snapshot(name: string, args: Record<string, unknown>, canon = false, completionOf?: string): Promise<Snapshot> {
-    const call = checkCall(name, false, completionOf);
+  async function trialReads(name: string, args: Record<string, unknown>): Promise<Snapshot> {
+    const call = callOf(name);
+    if (!call.system || principal.kind !== "user" || !principal.session || agent || access.preview || callData || (role !== "admin" && role !== "manager")) return refuse("Only an admin or manager tries what Canon runs itself.");
+    return snapshot(name, args, true, undefined, call);
+  }
+
+  const trialDocs = (docs: ReadonlyArray<{ collection: string; key: string }>) => Promise.all(docs.map(async ({ collection, key }) => {
+    const row = Object.hasOwn(manifest.collections, collection) ? await getRow(collection, key) : null;
+    return row && (await readable(row)) ? row.data : null;
+  }));
+
+  async function trialSet(collection: string, parentKey: string): Promise<Array<Record<string, unknown>> | null> {
+    if (!Object.hasOwn(manifest.collections, collection) || !(await readableParent(collectionOf(collection), parentKey))) return [];
+    const read = await page(collection, { parent: parentKey, limit: LIST_PAGE_MAX });
+    return read.cursor === null ? read.docs.map((d) => d.data) : null;
+  }
+
+  async function snapshot(name: string, args: Record<string, unknown>, canon = false, completionOf?: string, trial?: CallDecl): Promise<Snapshot> {
+    const call = trial ?? checkCall(name, false, completionOf);
     if (!bundle && !call.ai) return refuse(`${manifest.title} has no server code installed.`);
     // Canon gives a job's, a watch's or a schedule's call its arguments itself; a person's are checked.
-    if (canon && !system) refuse(`${call.label} runs only as Canon.`);
+    if (canon && !system && !trial) refuse(`${call.label} runs only as Canon.`);
     if (!canon) await checkValue(call.args ?? NO_ARGS, args, `what ${call.label} takes`);
     const reads: Record<string, ReadValue> = {};
     const reports: Record<string, ReportSpec> = {};
@@ -3594,7 +3620,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
     orgId, moduleId, slug: moduleSlug(moduleId), manifest, epoch, revision, userId: system ? null : access.userId, preview: access.preview?.asName ?? null, role, roleKey: access.role, agent, system, migrating, admission, importDocs: captured(importDocs), copyCutover: captured(copyCutover),
     calls,
     sequenceVariables,
-    shareDocs, shareEvent, view, op: memberCaptured(op), transition: memberCaptured(transition), events, visited, blocked, sendPreview, opBlocked, peek, doc, page, authorizeCanonCall, canonInput, finishCanonCall: captured(finishCanonCall), snapshot, completionSnapshot, complete: captured(complete), provide, peopleQuery, systemSetValues, stage: captured(stage), apply: memberCaptured(apply), proposeCall, dropGeneration: captured(dropGeneration), bulkStep: captured(bulkStep), bulks, retryBulk, failingRows, timedDue, timedAt, pick, suggest, refLabels,
+    shareDocs, shareEvent, view, op: memberCaptured(op), transition: memberCaptured(transition), events, visited, blocked, sendPreview, opBlocked, peek, doc, page, authorizeCanonCall, canonInput, finishCanonCall: captured(finishCanonCall), snapshot: (name, args, canon) => snapshot(name, args, canon), trialReads, trialDocs, trialSet, completionSnapshot, complete: captured(complete), provide, peopleQuery, systemSetValues, stage: captured(stage), apply: memberCaptured(apply), proposeCall, dropGeneration: captured(dropGeneration), bulkStep: captured(bulkStep), bulks, retryBulk, failingRows, timedDue, timedAt, pick, suggest, refLabels,
     unadmitted: () => [...unadmitted.values(), ...(admit === "ask" ? calls.pending.flatMap((p) => ("recordId" in p ? [{ to: "meetings" as const, id: p.recordId }] : [])) : [])],
     dirty: dirtyKeyOf, pageRows, canonRows, enrich, exportRows, verify, reportPlan, activityPlan, reportDocs, activityDocs, memberRows, aggregateDocs, projectRows, projectPage, uploadUrl, fileUrl, fileInfo, joinedValues,
   };
