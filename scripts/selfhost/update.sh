@@ -502,8 +502,9 @@ main() {
     image_kb=$(($(docker image inspect --format '{{.Size}}' "$from_image") / 1024))
     [ "$image_kb" -ge 3145728 ] || image_kb=3145728
     need_room "$image_kb"
-    step "Pulling $to_image"
-    docker pull --quiet "$to_image" >/dev/null || fail "The image could not be pulled. Nothing was changed."
+    step "Pulling $to_image. It is up to about 800 MB, which takes up to 10 minutes on most connections."
+    # In a terminal, Docker draws its progress there.
+    if [ -t 1 ]; then docker pull "$to_image"; else docker pull --quiet "$to_image" >/dev/null; fi || fail "The image could not be pulled. Nothing was changed."
     [ "$(built_from "$to_image")" = "$to" ] || fail "The image was not built from release $to_name ($to). It was not started, and nothing was changed."
   fi
   need_room 0

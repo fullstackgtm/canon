@@ -76,7 +76,7 @@ memory=$(docker info --format '{{.MemTotal}}')
 # A machine sold as 2 GB reports a little less. Canon idles at about 1.4 to 1.5 GiB.
 [ "$memory" -ge 1800000000 ] || fail "Docker has $((memory / 1048576)) MiB of memory; Canon needs 2 GiB. On Docker Desktop, raise it in Settings > Resources."
 case "$port" in *[!0-9]*|'') fail "--port must be a number" ;; esac
-[ ! -e "$dir" ] || fail "$dir already exists. In it, sh scripts/selfhost/update.sh updates that install, and sh scripts/selfhost/address.sh gives it another address. To start again, pass another --dir."
+[ ! -e "$dir" ] || fail "$dir already exists. If the install there did not finish, run the installer again with another folder, such as --dir \"$dir-2\". If it did, use it: in it, docker compose start starts Canon if it is stopped, sh scripts/selfhost/update.sh updates it, and sh scripts/selfhost/address.sh gives it another address."
 [ -z "${COMPOSE_PROJECT_NAME+x}${COMPOSE_FILE+x}${COMPOSE_ENV_FILES+x}${COMPOSE_DISABLE_ENV_FILE+x}${CANON_IMAGE+x}" ] ||
   fail "Unset COMPOSE_PROJECT_NAME, COMPOSE_FILE, COMPOSE_ENV_FILES, COMPOSE_DISABLE_ENV_FILE and CANON_IMAGE so Compose uses this install's project and verified image."
 if [ -n "$domain" ]; then
@@ -112,6 +112,7 @@ fi
 case "$release" in release/*) ;; *) fail "--release must be a release/<date> tag" ;; esac
 
 step "Cloning $release into $dir"
+trap 'printf "\nStopped before Canon started. To go on, run the installer again with another folder, such as --dir \"%s\".\n" "$dir-2" >&2; exit 130' INT
 git clone --quiet --no-checkout "$repo" "$dir"
 cd "$dir"
 git fetch --quiet origin "refs/tags/$release:refs/tags/$release"
@@ -143,8 +144,13 @@ space on Docker's data filesystem. Keep the Canon volumes.
 EOF
 }
 
-step "Pulling the release image"
-if ! output=$(docker compose pull --quiet 2>&1); then
+pull_images() {
+  # In a terminal, Docker draws its progress there. Its errors are kept for the check below.
+  if [ -t 1 ]; then { output=$(docker pull "$image" 2>&1 >&3) || return 1; } 3>&1; fi
+  output=$(docker compose pull --quiet 2>&1)
+}
+step "Pulling the release image. It is about 800 MB, which takes 2 to 10 minutes on most connections."
+if ! pull_images; then
   printf '%s\n' "$output" | report_storage_limit ||
     echo "Docker could not pull the images. Check access to the image registry." >&2
   fail "Rerun the installer with a new --dir to verify the release before starting Canon."
@@ -168,7 +174,7 @@ report_startup_storage_limit() {
 }
 
 stop_failed_install() {
-  printf 'Install failed. Use the existing install in %s. Keep its .env and data volumes.\n' "$(pwd)" >&2
+  printf 'The install did not finish. Use the existing install in %s. Keep its .env and data volumes.\n' "$(pwd)" >&2
   if docker compose stop canoncrm ${domain:+caddy} >/dev/null 2>&1; then
     echo "This install's services are stopped." >&2
   else
@@ -190,11 +196,13 @@ startup_failed() {
   stop_failed_install
 }
 
+trap - INT
 if [ -n "$restore" ]; then
   (unset COMPOSE_PROJECT_NAME && exec sh scripts/selfhost/restore.sh ${key_file:+--key-file "$key_file"} "$restore") ||
     fail "Your backup is not in this install. To try again: cd \"$(pwd)\" && sh scripts/selfhost/restore.sh \"$restore\""
 else
 step "Starting Canon. The first start takes one to three minutes."
+trap 'trap "" INT; printf "\nStopping Canon. This can take 40 seconds.\n" >&2; stop_failed_install' INT
 started=$(date +%s)
 up_status=0
 output=$(docker compose up -d --no-build --pull never 2>&1) || up_status=$?
@@ -221,6 +229,7 @@ if ! code=$(docker compose exec -T canoncrm node scripts/selfhost/setup-code.mjs
   printf 'Canon is healthy at %s, but the setup code was unavailable. In %s, run privately\n    docker compose exec -T canoncrm node scripts/selfhost/setup-code.mjs\n' "$site" "$(pwd)" >&2
   exit 1
 fi
+trap - INT
 cat <<EOF
 
 Canon $release is running at $site (healthy after $(($(date +%s) - started)) s).

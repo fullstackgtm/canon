@@ -19,7 +19,8 @@ sh install.sh
 ```
 
 The installer checks the signature of the latest release and starts Canon in
-Docker. It prints the install address and a setup code.
+Docker. It prints the install address and a setup code. The download is about
+800 MB, so allow 5 to 15 minutes in all.
 **Keep the setup code private.** The first person to use it becomes the local
 workspace owner.
 
@@ -43,6 +44,11 @@ follow the steps on the page. You make a key in your own account, so you need
 to be an admin there, or ask one. Canon brings in your companies, people and
 deals, then shows who to call first. It only reads.
 [The steps, with the exact permissions](docs/selfhost-integrations.md#bring-in-the-crm-you-use-now).
+
+## Have your list in a spreadsheet?
+
+Bring it with you. Save it as a CSV file, and Canon can bring in its companies,
+people and deals.
 
 ## Track your first deal
 

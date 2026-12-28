@@ -11,7 +11,7 @@ first can't claim it. Everyone else joins by invitation.
 
 | Path | What you need | Cost | Time to first sign-in | Updates | Backups |
 |---|---|---|---|---|---|
-| [One command](#one-command-on-a-machine-you-have) (recommended) | A server or laptop with Docker | Your server | 72 s measured, plus downloading the 505 MB image | Signed releases, [updating.md](updating.md) | [Every night, by itself](updating.md#back-up-and-restore) |
+| [One command](#one-command-on-a-machine-you-have) (recommended) | A server or laptop with Docker | Your server | 72 s measured, plus downloading the 800 MB image | Signed releases, [updating.md](updating.md) | [Every night, by itself](updating.md#back-up-and-restore) |
 | [Render](#render) | A Render account | About $27.50 a month (2 GB instance and a 10 GB disk) | Not measured | Deploy the new release's image | Render's daily disk snapshots, or Canon's own to a bucket |
 | [Railway](#railway) | A Railway account | About $15 a month: memory is $10 per GB a month, on the $5 Hobby plan | Not measured | Redeploy with the new image | Railway's volume backups, or Canon's own to a bucket |
 | [Build from source](#build-from-source) | Docker and git, with more memory and disk for the build than Canon needs to run | Your server | Build time plus about 70 s | Signed releases, rebuilt | [Every night, by itself](updating.md#back-up-and-restore) |
@@ -50,7 +50,7 @@ It needs no sudo and changes nothing outside the new `canon` directory,
    prints the key's fingerprint, and pins the key for later updates. The
    publisher's key is `SHA256:GrV/UdiGn2aJ+SvAPLmiCz3+JDTIyfmAYY+tAPMcGkI`.
 4. Makes the backup folder, and writes `.env` with the release's image, `ghcr.io/fullstackgtm/canon:<date>`.
-5. Pulls the image, and stops if it wasn't built from the release's commit.
+5. Pulls the image, about 800 MB, and stops if it wasn't built from the release's commit.
 6. Starts Canon, waits until it is healthy, and prints the address and the
    setup code.
 
@@ -58,7 +58,9 @@ Open the address it prints, followed by `/sign-in`, enter the setup code, and
 create the owner. From then on Canon backs itself up every night to
 `canon-backups`. That folder is on the same machine:
 [keep the backups somewhere else too](updating.md#keep-them-somewhere-else-too). If your
-team uses HubSpot or Salesforce, [connect it next](selfhost-integrations.md#bring-in-the-crm-you-use-now).
+team uses HubSpot or Salesforce, [connect it next](selfhost-integrations.md#bring-in-the-crm-you-use-now). If your
+list is in a spreadsheet, save it as a CSV file: Canon can bring in its companies,
+people and deals.
 
 To move to a newer release, run `sh scripts/selfhost/update.sh` in the install
 directory. It backs up first and goes back if the new version doesn't start
