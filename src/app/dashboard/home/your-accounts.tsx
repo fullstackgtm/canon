@@ -15,6 +15,7 @@ import { PhoneLink } from "@/components/records/fields";
 import { changeSelection } from "@/components/records/list-operations";
 import { RecordLink, useRecordsSaved } from "@/components/records/record-context";
 import { recordHref } from "@/components/records/record-target";
+import { useVisibleRefresh } from "@/components/records/use-visible-refresh";
 import { useHandover } from "@/components/shell/use-handover";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
@@ -24,6 +25,9 @@ import { getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
 
 export type YourAccountsState = { list: AccountsToStart | null | undefined; failed: boolean; reload: () => Promise<void> };
+
+/** How often accounts on screen are read again: a call, or a teammate's message, recorded elsewhere tells this page nothing. */
+const READ_AGAIN_MS = 60_000;
 
 /** The viewer's own accounts nobody started yet (convex/accountHandovers.ts toStart). Read again when they are given more, and not at all unless `on`. */
 export function useYourAccounts(on: boolean): YourAccountsState {
@@ -43,6 +47,7 @@ export function useYourAccounts(on: boolean): YourAccountsState {
   const told = handover?.message;
   useEffect(() => { void read(told !== undefined); }, [read, told]);
   useRecordsSaved((saves) => { if (!saves.provisional) void reload(); });
+  useVisibleRefresh(on && list?.rows.length ? "accounts" : null, reload, READ_AGAIN_MS);
   return { list: on ? list : null, failed, reload };
 }
 

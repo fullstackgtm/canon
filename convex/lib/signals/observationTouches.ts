@@ -8,7 +8,7 @@ export type ObservationChannel = (typeof OBSERVATION_CHANNELS)[number];
 export type ObservationTouch = { channel: ObservationChannel; event: string; direction: "in" | "out" };
 
 /** The parts of an observation's body a touch reads: no subject, body or reply text crosses here. */
-export type TouchBody = { type: string; event?: string | { kind: string; direction?: string; class?: string }; provider?: string };
+export type TouchBody = { type: string; event?: string | { kind: string; direction?: string; class?: string; reply?: string; app?: string }; provider?: string };
 
 /** The touch an observation is, or null when it is none (a signal, a bounce, an auto-reply, a Gmail hot lead). */
 export function observationTouch(b: TouchBody): ObservationTouch | null {
@@ -22,7 +22,8 @@ export function observationTouch(b: TouchBody): ObservationTouch | null {
   }
   if (b.type === "text" && ev) return { channel: "text", event: ev.kind, direction: ev.kind === "sent" ? "out" : "in" };
   if (b.type === "email" && ev) {
-    if (ev.kind === "received") return ev.class === "bounce" || ev.class === "auto_reply" ? null : { channel: "email", event: "received", direction: "in" };
+    if (ev.reply === "bounce" || ev.reply === "auto_reply") return null;
+    if (ev.kind === "received") return { channel: "email", event: "received", direction: "in" };
     if (ev.kind === "sent") return { channel: "email", event: "sent", direction: "out" };
     if (ev.kind === "logged") return { channel: "email", event: "logged", direction: ev.direction === "inbound" ? "in" : "out" };
     if (ev.kind === "message") return { channel: "email", event: "message", direction: ev.direction === "in" ? "in" : "out" };
@@ -37,7 +38,7 @@ export function observationTouch(b: TouchBody): ObservationTouch | null {
 export function touchBodyOf(body: Record<string, unknown>): TouchBody {
   const ev = body.event;
   const event = typeof ev === "string" ? ev
-    : ev && typeof ev === "object" ? { kind: String((ev as { kind?: unknown }).kind ?? ""), ...pickText(ev as Record<string, unknown>, ["direction", "class"]) }
+    : ev && typeof ev === "object" ? { kind: String((ev as { kind?: unknown }).kind ?? ""), ...pickText(ev as Record<string, unknown>, ["direction", "class", "reply", "app"]) }
       : undefined;
   return { type: String(body.type ?? ""), ...(event === undefined ? {} : { event }), ...pickText(body, ["provider"]) };
 }

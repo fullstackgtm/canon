@@ -35,7 +35,7 @@ const PROJECT: OrgObjectExtension & { apiName: string } = {
 };
 
 let user = ADMIN;
-const FILES = ["mcpApprovals.ts", "ledgerFeed.ts", "objects.ts", "automations.ts", "records.ts", "deals.ts", "customObjects.ts", "permissions.ts", "canon.ts", "activityTargets.ts", "apiIdempotency.ts", "onboarding.ts", "leadConversion.ts", "callSuggestions.ts", "companyPeople.ts", "associations.ts", "recordMerges.ts", "dealTwins.ts", "moduleActivities.ts", "dealLineItems.ts", "marketActions.ts", "offerings.ts", "recordChanges.ts", "addRecords.ts", "addPerson.ts"];
+const FILES = ["mcpApprovals.ts", "ledgerFeed.ts", "objects.ts", "automations.ts", "records.ts", "deals.ts", "customObjects.ts", "permissions.ts", "canon.ts", "activityTargets.ts", "observations.ts", "apiIdempotency.ts", "onboarding.ts", "leadConversion.ts", "callSuggestions.ts", "companyPeople.ts", "associations.ts", "recordMerges.ts", "dealTwins.ts", "moduleActivities.ts", "dealLineItems.ts", "marketActions.ts", "offerings.ts", "recordChanges.ts", "addRecords.ts", "addPerson.ts"];
 const websitePriceQuote = "USD 49 per month";
 let websitePlanConnected = false;
 const M = loadConvex(FILES, {

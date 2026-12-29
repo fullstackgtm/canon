@@ -29,7 +29,9 @@ test("the next step follows what the workspace holds, so nobody half way is sent
   assert.equal(next({ ...IN, contacted: true }, true).step, "first_contact");
   // Also without an ICP: once it is saved, start would say today again.
   assert.equal(next({ ...IN, icps: 0, contacted: true }, true).step, "first_contact");
-  assert.equal(next({ ...IN, withEmail: 0, withPhone: 0, contacted: true }).step, "find_a_person");
+  // Someone written to on LinkedIn has no address or number, and what is left of a search doesn't come before today.
+  const wrote = { ...IN, withEmail: 0, withPhone: 0, staged: { jobId: "j1" }, contacted: true };
+  assert.deepEqual([next(wrote).step, next(wrote, true).step], ["today", "review_companies"]);
 });
 
 test("a step never offers what this install or role can't do", () => {
