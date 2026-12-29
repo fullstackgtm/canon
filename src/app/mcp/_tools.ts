@@ -19,7 +19,7 @@ export function getLeaderboardText(): string {
 }
 
 /** llms.txt-style product summary. Keep every claim factual and modest. */
-export function getDocsText({ selfHost = isSelfHost() }: { selfHost?: boolean } = {}): string {
+export function getDocsText({ selfHost = isSelfHost(), connect = "" }: { selfHost?: boolean; connect?: string } = {}): string {
   const accessSection = selfHost
     ? `- Paired connections use the access you approve in one workspace.
   Call canon_whoami to check access, approval mode and expiry. Details:
@@ -52,7 +52,7 @@ tools can propose field changes; a person, a rule or a standing grant
 approves them, and the record's history keeps what was accepted. CanonCRM never
 writes to a connected CRM without an explicitly approved plan.
 
-## First contact, and every day after
+${connect && `${connect}\n`}## First contact, and every day after
 
 canon_home start reads where the workspace stands and gives the one next step
 towards a first email or call: bringing in a file, a CRM or companies found for

@@ -74,6 +74,7 @@ test("the matcher is exact — no accidental broadening", () => {
     "/resources/bi-tool-ratings",
     "/dashboard",
     "/dashboard/cli-auth",
+    "/connect/extra",
     "/terms/extra",
     "/privacyx",
   ]) {
@@ -87,6 +88,7 @@ test("pre-existing public paths are unchanged", () => {
     "/.well-known/oauth-authorization-server",
     "/auth.md",
     "/llms.txt",
+    "/connect",
     "/terms",
     "/privacy",
     "/sign-in",

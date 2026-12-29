@@ -7,6 +7,7 @@ import {
 import { GET as getProtectedResource } from "../src/app/.well-known/oauth-protected-resource/route.ts";
 import { GET as getAuthorizationServer } from "../src/app/.well-known/oauth-authorization-server/route.ts";
 import { GET as getAuthMd } from "../src/app/auth.md/route.ts";
+import { starterPrompt } from "../src/lib/agentOnboarding.ts";
 import { GET as getLlmsTxt } from "../src/app/llms.txt/route.ts";
 
 // Exercise the production fallbacks regardless of the local shell env.
@@ -153,6 +154,7 @@ test("GET /llms.txt serves the product summary with auth pointers", async () => 
   assert.match(response.headers.get("content-type") ?? "", /text\/plain/);
   const body = await response.text();
   assert.match(body, /# CanonCRM/);
+  assert.ok(body.includes("claude mcp login canon") && body.includes(starterPrompt("https://canoncrm.com", false)), "an agent told to set up Canon finds how");
   assert.match(body, /auth\.md/);
   assert.match(body, /\.well-known\/oauth-authorization-server/);
 });
@@ -174,7 +176,7 @@ test("self-host discovery and documentation use SITE_URL before the public build
 });
 
 test("an own install's docs and prompts lead with signing in where it can, and with pairing where it can't", async () => {
-  const { agentClients, starterPrompt } = await import("../src/lib/agentOnboarding.ts");
+  const { agentClients } = await import("../src/lib/agentOnboarding.ts");
   const text = async (response: Response) => response.text();
   try {
     for (const mode of ["local", "convex"]) {

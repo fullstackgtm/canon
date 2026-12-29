@@ -23,7 +23,7 @@ export const NAV_SLOTS = {
   agents: { section: "Activity", label: "Agents", icon: "bot", href: "/dashboard/agents" },
   integrations: { section: "Admin", label: "Integrations", icon: "plug", href: "/dashboard/integrations" },
   "ai-fields": { section: "Admin", label: "AI fields", icon: "sparkles", href: "/dashboard/fields" },
-  "cli-pairing": { section: "Admin", label: "CLI Pairing", icon: "key", href: "/dashboard/cli-auth" },
+  "cli-pairing": { section: "Admin", label: "Connect your agent", icon: "key", href: "/dashboard/cli-auth" },
 } as const satisfies Record<string, { section: (typeof NAV_SECTIONS)[number]; label: string; icon: NavIcon; href: string; badge?: "dueTasks" }>;
 export type NavSlot = keyof typeof NAV_SLOTS;
 

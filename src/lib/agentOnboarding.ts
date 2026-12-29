@@ -24,7 +24,7 @@ function pairingSteps(origin: string): AgentClient["steps"] {
     { text: "Compare the code and reported device name with your terminal. Approve only a login you started. Choose Deny if either differs. Choose read only or read and write. Active admins can skip the usual approval step. Action rules still apply." },
     { text: "Check the member, role and workspace in whoami. The client setup hides the token. Only the person pairing the device should use --show-token in a private terminal to fill in private client JSON. Keep tokens out of commands, chat, logs and shared files." },
     { text: `Reconnect your client to ${mcpUrl(origin)} and ask it to call canon_whoami. Check that the same member, role and workspace appear before making changes.` },
-    { text: `Revoke a token at ${origin}/dashboard/cli-auth. Admins can also open Settings > Agents and API > Paired agents.` },
+    { text: `Revoke a token at ${origin}/dashboard/cli-auth. Admins can also open Settings > Agents and API > Connect your agent.` },
   ];
 }
 
@@ -39,20 +39,10 @@ export function agentClients(origin: string, own = LOCAL_AUTH || CONVEX_AUTH): A
   if (!own) return signInClients(origin);
   if (!canSignIn(origin)) return [{ id: "paired-clients", label: "Claude Code, Cursor or Codex", steps: pairingSteps(origin) }];
   if (onThisComputer(origin)) return [
-    ...signInClients(origin).filter((client) => client.id !== "claude-app"),
+    ...signInClients(origin).filter((client) => client.id !== "claude-app" && client.id !== "chatgpt"),
     { id: "cloud", label: "Claude app or ChatGPT", steps: [{ text: cloudCannotReach(origin) }, { text: "To use them, give Canon a public https address. The self-hosting guide says how." }] },
   ];
-  return [
-    ...signInClients(origin),
-    {
-      id: "chatgpt",
-      label: "ChatGPT",
-      steps: [
-        { text: "If your ChatGPT plan lets you add your own connector, add one with this URL and choose OAuth:", code: mcpUrl(origin) },
-        { text: "Sign in to Canon when it asks, and approve it." },
-      ],
-    },
-  ];
+  return signInClients(origin);
 }
 
 function signInClients(origin: string): AgentClient[] {
@@ -63,7 +53,7 @@ function signInClients(origin: string): AgentClient[] {
       label: "Claude Code",
       steps: [
         { text: "Add Canon for every folder and sign in, in your terminal:", code: `claude mcp add --scope user --transport http canon ${url}; claude mcp login canon` },
-        { text: "Then start claude and paste the prompt below." },
+        { text: "Then start claude and paste the first prompt." },
       ],
     },
     {
@@ -87,6 +77,14 @@ function signInClients(origin: string): AgentClient[] {
       steps: [
         { text: "Settings → Connectors → Add custom connector, with this URL:", code: url },
         { text: "Click Connect and sign in." },
+      ],
+    },
+    {
+      id: "chatgpt",
+      label: "ChatGPT",
+      steps: [
+        { text: "If your ChatGPT plan lets you add your own connector, add one with this URL and choose OAuth:", code: url },
+        { text: "Sign in to Canon when it asks, and approve it." },
       ],
     },
   ];
@@ -128,13 +126,31 @@ export function starterPrompt(origin: string, own = LOCAL_AUTH || CONVEX_AUTH): 
 
 const asText = (steps: AgentClient["steps"]) => steps.map(({ text, code }) => code ? `${text}\n\n\`\`\`\n${code}\n\`\`\`` : text).join("\n\n");
 
+/** How to connect each agent and the prompt that starts the work, for /llms.txt and /auth.md, hosted or own. */
+export function connectText(origin: string, own: boolean): string {
+  const approval = own
+    ? "sign in to this Canon when it asks. A page here shows which app is asking and what it may do. A member who can manage API tokens approves it, and it acts as that member."
+    : "sign in to Canon in your browser when it asks. It acts as you, with your role.";
+  return `## Connect your agent
+
+Add ${mcpUrl(origin)} to your agent and ${approval} There is no token to copy.
+
+${agentClients(origin, own).map(({ label, steps }) => `### ${label}\n\n${asText(steps)}`).join("\n\n")}
+
+${firstPrompt(origin, own)}
+`;
+}
+
+const firstPrompt = (origin: string, own: boolean) => `### The first prompt
+
+Paste this into the agent. If you are the agent and someone asked you to set up Canon, follow it yourself.
+
+\`\`\`
+${starterPrompt(origin, own)}
+\`\`\``;
+
 export function selfHostedAuthText(origin: string): string {
-  const signIn = canSignIn(origin) ? `## Connect your assistant
-
-Add ${mcpUrl(origin)} to the assistant and sign in to this Canon when it asks. A page here shows which app is asking and what it may do. A member who can manage API tokens approves it, and it acts as that member. There is no token to copy.
-
-${agentClients(origin, true).map(({ label, steps }) => `### ${label}\n\n${asText(steps)}`).join("\n\n")}
-
+  const signIn = canSignIn(origin) ? `${connectText(origin, true)}
 A connection lasts while it is used at least once every 90 days, up to a year. Change or end it at ${origin}/dashboard/cli-auth.
 
 MCP clients find the sign-in at ${origin}/.well-known/oauth-protected-resource/mcp (OAuth 2.1, authorization code with PKCE S256, dynamic client registration).
@@ -144,7 +160,7 @@ MCP clients find the sign-in at ${origin}/.well-known/oauth-protected-resource/m
 
 ${signIn ? "For a script, a server or a container, and for the record API.\n\n" : ""}${asText(pairingSteps(origin))}
 
-The client sends Authorization: Bearer <token> to ${mcpUrl(origin)}.
+${signIn ? "" : `${firstPrompt(origin, true)}\n\n`}The client sends Authorization: Bearer <token> to ${mcpUrl(origin)}.
 With the same token, GET ${origin}/api/v1/tools to list tools. GET /api/v1/tools/<name> for its schema and POST its arguments there. For 200 ran, read value to see what was applied, proposed or queued. For 202 pending, follow next and POST /api/v1/tools/canon_approvals to confirm.
 The CLI stores credentials with mode 0600 in /data/canon-cli/credentials.json on the persistent Compose volume or ~/.canon/credentials.json anywhere else. CANON_HOME overrides the directory.
 Tokens stay in the paired workspace. They expire after 90 days unless you choose renewal on use, which extends access for 90 days at a time up to one year. Check access and expiry with canon whoami. Logging out of the CLI only removes the local copy.

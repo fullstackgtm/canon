@@ -157,12 +157,12 @@ export const SETTINGS_AREAS: SettingsArea[] = [
   {
     key: "agents",
     name: "Agents and API",
-    summary: "Paired agents, approvals and webhooks",
+    summary: "Your agents, approvals and webhooks",
     description: "How agents and your own code reach the workspace: the agents and CLIs paired with it, which of their calls wait for a person, and the endpoints Canon posts record changes to.",
     tabs: [
       {
         key: "api",
-        name: "Paired agents",
+        name: "Connect your agent",
         description: "The assistants, agents and machines that reach the workspace: what each may do, and the way to end it. Connect a new one here, or pair one with canon login.",
         href: "/dashboard/cli-auth",
         adminOnly: true,

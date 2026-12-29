@@ -23,7 +23,7 @@ export function Footer() {
             <Link href="/#how-it-works">How it works</Link>
             <Link href="/#customize">Customization</Link>
             <Link href="/pricing">Pricing</Link>
-            <Link href="/llms.txt">For agents</Link>
+            <Link href="/connect">Connect your agent</Link>
           </div>
           <div className="footer-col">
             <p className="footer-heading">Account</p>
