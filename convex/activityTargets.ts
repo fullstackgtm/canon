@@ -8,7 +8,7 @@
  * migrated or dropped. A new activity still fills the lookups with its first company, person and deal, which My
  * tasks, the dialer and the record service's lists read, and adds an edge for every target.
  */
-import { ConvexError, v, type ObjectType } from "convex/values";
+import { ConvexError, v, type Infer, type ObjectType } from "convex/values";
 import { action, internalMutation, internalQuery, mutation, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { accessFor, entitySight, sightJudge } from "./permissions";
 import { MEETINGS_JUDGED, visibleIds } from "./lib/scopedRecordClient";
@@ -36,6 +36,8 @@ import { fieldLevel, hiddenFields, may, type Access } from "./lib/access";
 import { loadOrgObject } from "./lib/objects/orgDefs";
 import { isCustomObjectName } from "../modules/kernel/reportLanguage";
 import type { AutomationMark } from "./lib/automations";
+import { touchesFromLog } from "./lib/plays/model";
+import { observationTouch } from "./lib/signals/observationTouches";
 
 type RuleScope = { access: Access; automation: AutomationMark };
 
@@ -278,6 +280,20 @@ const activity = v.union(
     source: v.object({ moduleId: v.string(), collection: v.string(), key: v.string(), href: v.string() }) }),
 );
 
+const message = v.union(v.null(), v.object({ at: v.number(), channel: v.string(), direction: v.string(), what: v.string() }));
+type Timeline = {
+  activities: Activity[]; projectedThrough: ProjectedThrough; moduleActivityUnavailable?: boolean;
+  /** Of a person only: the latest email, LinkedIn message or text with them, null for none. Messages are not activities, and a reader who sees none would take them for a stranger. */
+  lastMessage?: Infer<typeof message>;
+};
+
+async function lastMessageWith(ctx: ActionCtx, orgId: Id<"organizations">, contactId: string): Promise<Infer<typeof message>> {
+  const log = await ctx.runQuery(internal.observations.forPeople, { orgId, contactIds: [contactId], since: null, until: null });
+  // A bounce or an auto-reply is no answer of theirs.
+  const last = touchesFromLog(contactId, log.filter(({ body }) => observationTouch(body)).map(({ at, body }) => ({ observedAt: at, body }))).sort((a, b) => b.at - a.at)[0];
+  return last ? { at: last.at, channel: last.channel, direction: last.direction, what: last.summary } : null;
+}
+
 /**
  * The activities on a company, person or deal, newest first: those with an edge to it, and those naming it in an
  * `accountId`, `contactId` or `dealId` lookup. A company's also include its people's and its deals' (at most
@@ -286,15 +302,15 @@ const activity = v.union(
  */
 export const forRecord = action({
   args: { object: v.string(), id: v.string(), entry: v.optional(v.string()) },
-  returns: v.object({ activities: v.array(activity), projectedThrough: v.record(v.string(), v.number()), moduleActivityUnavailable: v.optional(v.boolean()) }),
-  handler: async (ctx, args): Promise<{ activities: Activity[]; projectedThrough: ProjectedThrough; moduleActivityUnavailable?: boolean }> =>
+  returns: v.object({ activities: v.array(activity), lastMessage: v.optional(message), projectedThrough: v.record(v.string(), v.number()), moduleActivityUnavailable: v.optional(v.boolean()) }),
+  handler: async (ctx, args): Promise<Timeline> =>
     activitiesForRecord(ctx, await requireCaller(ctx, { read: true }), args.object, args.id, args.entry),
 });
 
 /** forRecord's read, for a caller already resolved (a deal's play reads its deal's calls and meetings). */
 export async function activitiesForRecord(
   ctx: ActionCtx, caller: Caller, object: string, id: string, entry?: string,
-): Promise<{ activities: Activity[]; projectedThrough: ProjectedThrough; moduleActivityUnavailable?: boolean }> {
+): Promise<Timeline> {
   // Every activity, person and deal read as the caller sees them (CP14).
   const client = callerClient(ctx, caller);
   const orgId = caller.orgId as Id<"organizations">;
@@ -391,6 +407,9 @@ export async function activitiesForRecord(
       projectedThrough: lowestThrough(pages.map((p) => p.projectedThrough).filter((p) => Object.keys(p).length > 0)),
     };
   };
+  const lastMessage = object === "contact" ? lastMessageWith(ctx, orgId, id) : undefined;
+  // It is waited for only once the caller is known to see the person.
+  lastMessage?.catch(() => undefined);
   let ledger: Awaited<ReturnType<typeof read>>;
   try {
     ledger = await asListError(read);
@@ -406,5 +425,5 @@ export async function activitiesForRecord(
   if (!ledger) return empty;
   const modules = ledger.modules ?? await moduleRows(ledger.on);
   const moduleActivityUnavailable = modules === "over limit";
-  return { ...(moduleActivityUnavailable ? { moduleActivityUnavailable: true } : {}), activities: cut<Activity>([...ledger.activities, ...(modules === "over limit" ? [] : modules).map((r) => r.activity)]), projectedThrough: ledger.projectedThrough };
+  return { ...(moduleActivityUnavailable ? { moduleActivityUnavailable: true } : {}), ...(lastMessage ? { lastMessage: await lastMessage } : {}), activities: cut<Activity>([...ledger.activities, ...(modules === "over limit" ? [] : modules).map((r) => r.activity)]), projectedThrough: ledger.projectedThrough };
 }

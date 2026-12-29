@@ -114,6 +114,15 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   const whoLeft = gone.join();
   useEffect(() => { if (whoLeft) void loadCalls(); }, [whoLeft, loadCalls]);
 
+  // A message told to Canon elsewhere, by the viewer or their agent, starts an account and moves a call back.
+  const written = useOptionalQuery(api.unanswered.waiting, {})?.map((w) => `${w.id}:${w.showAt}`).join();
+  const hadWritten = useRef(written);
+  const { reload: loadAccounts } = yours;
+  useEffect(() => {
+    if (hadWritten.current !== undefined && written !== undefined && written !== hadWritten.current) { void loadAccounts(); void loadCalls(); }
+    hadWritten.current = written;
+  }, [written, loadAccounts, loadCalls]);
+
   // A follow-up ticked off here goes at once, and its buyer's call with it, until each list is read again.
   const save = useTaskSave((saves) => { if (!saves) void loadTasks(); });
   const [finished, setFinished] = useState<{ tasks: unknown; calls: unknown; ids: readonly string[] }>({ tasks: null, calls: null, ids: [] });
@@ -191,7 +200,7 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
     otherCalls && list?.partial && `Ranked from ${list.ranked} of them.`,
     renewals.value?.more && "More customers come up soon: they take the place of the ones you finish.",
     has("lost") && `Buyers you lost come back once they were left alone for a while${lost.value?.more ? ". More take the place of the ones you answer" : ""}.`,
-    has("account") && `${labels("account")!.pluralLabel} to start are the best fit first. Mark one working to take it off.`,
+    has("account") && `${labels("account")!.pluralLabel} to start are the best fit first. Contact someone there, or mark it working, to take it off.`,
   ].filter(Boolean).join(" ");
   const nobodyAt = shown.flatMap((i) => (i.kind === "account" && !i.row.person ? [i.row.id] : []));
   const moreTasks = (tasks.value?.more ?? 0) + (tasks.value?.old ?? 0);

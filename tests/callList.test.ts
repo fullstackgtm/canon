@@ -127,7 +127,7 @@ async function load({ notedAt = 0, rules = [], doNotCall = [], alone = [], unsub
     if (name.endsWith("enquiries.read")) return [];
     if (name.endsWith("workspacePlan")) return M["dealQuarter.ts"].workspacePlan.handler({ db }, args);
     if (name.endsWith("modelFor")) return { policy: {}, disabledRules: [] };
-    if (name.endsWith("forPeople")) return contacted.map((contactId) => ({ contactId, at: Date.now() - DAY, body: { type: "linkedin", event: { kind: "sent" } } }));
+    if (name.endsWith("forPeople")) return contacted.filter((id) => (args as { contactIds: string[] }).contactIds.includes(id)).map((contactId) => ({ contactId, at: Date.now() - DAY, body: { type: "linkedin", event: { kind: "sent" } } }));
     return name.endsWith("noteTimes") ? Object.fromEntries((args as { streamIds: string[] }).streamIds.map((id) => [id, notedAt ? { nextStep: notedAt } : {}])) : null;
   };
   return { M, runQuery, db };
@@ -193,6 +193,19 @@ test("accounts to start are the member's own alone, with no number or address th
   assert.deepEqual([person.id, person.canEmail, person.canLinkedin], ["p20", false, true]);
   assert.deepEqual((await start({ rules: [...ownCompanies, { object: "contact", read: false }] })).rows.map((r: any) => [r.id, r.person]), [["birch", null]]);
   assert.equal(await start({ rules: [{ object: "account", fields: [{ apiName: "ownerId", level: "hidden" }] }] }), null);
+});
+
+test("an account is off the ones to start once anyone there was contacted, however that was recorded, and the next one is not", async () => {
+  const start = async (options: Parameters<typeof load>[0]) => {
+    const { M, runQuery } = await load({ people: 2, ...options });
+    const { rows, total, customers } = JSON.parse(JSON.stringify(await M["accountHandovers.ts"].toStart.handler({ runQuery }, {})));
+    return [rows.map((r: any) => r.id), total, customers];
+  };
+  const day = (ago: number) => new Date(Date.now() - ago * DAY).toISOString().slice(0, 10), call = (outcome: string, ago: number, on: Values = { contactId: "p28" }) => ({ calls: [{ ...on, callAt: Date.now() - ago * DAY, outcome }] });
+  const off: Array<Parameters<typeof load>[0]> = [{ contacted: ["p28"] }, call("connected", 40), call("connected", 40, { accountId: "birch" }), call("no_answer", 1), { profiles: { p28: { lastContactedOn: day(30) } } }];
+  for (const options of off) assert.deepEqual(await start(options), [[], 0, undefined], JSON.stringify(options));
+  // A call that reached nobody only rests for a while, and one from years ago started nothing.
+  for (const options of [call("no_answer", 3), call("connected", 400), { contacted: ["p10"] }]) assert.deepEqual(await start(options), [["birch"], 1, undefined], JSON.stringify(options));
 });
 
 test("a buyer the caller dealt with in another row is off the calls, and one a colleague dealt with is not", async () => {

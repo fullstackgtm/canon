@@ -26,7 +26,7 @@ export const IDS_PER_READ = 100;
 /** People whose message history one query reads. */
 const LOGS_PER_QUERY = 10;
 /** An older message says nothing about today. */
-const HISTORY_DAYS = 365;
+export const HISTORY_DAYS = 365;
 const DAY = 86_400_000;
 /** Pages one link's calls or meetings are read for, so a busy record can't hide when a quiet one was last contacted. */
 const PAGES = 10;

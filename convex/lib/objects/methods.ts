@@ -168,7 +168,7 @@ const logActivityOn = (may: "read" | "edit"): MethodDecl => ({ ...logActivity, a
 const activities: MethodDecl = {
   ...readOne,
   label: "Read the record's activities",
-  description: "The notes, tasks, calls and meetings about this record, newest first, each with the records it is about. A company's include its people's and its deals'.",
+  description: "The notes, tasks, calls and meetings about this record, newest first, each with the records it is about. A company's include its people's and its deals'. Emails, LinkedIn messages and texts are not among them: a person's answer has the latest as lastMessage, so read the person before you call them uncontacted.",
 };
 
 const companies: ValidatorJSON = { type: "ref", to: "companies" };
