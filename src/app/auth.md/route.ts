@@ -1,4 +1,4 @@
-import { selfHostedAuthText } from "../../lib/agentOnboarding.ts";
+import { connectText, selfHostedAuthText } from "../../lib/agentOnboarding.ts";
 /**
  * Human/agent-readable auth pointer for canoncrm.com (Cloudflare
  * Agent Readiness `auth.md` convention). Machine-readable counterparts:
@@ -23,6 +23,9 @@ export function GET() {
   const issuer = clerkIssuer();
 
   const body = `# Authentication: ${resource}
+
+${connectText(resource, false)}
+## Access
 
 Two tiers, on purpose: **reads are self-serve, anything touching an
 organization's CRM data always has a human in the loop.**
@@ -106,7 +109,7 @@ Send the paired token on either surface in the header only
 - **MCP**: \`${resource}/mcp\`. Call \`canon_whoami\`, then \`get_docs\`.
 - **REST**: \`${resource}/api/v1\`. OpenAPI: \`${resource}/api/v1/openapi.json\`.
 
-Store it as a secret. The approver can change access or revoke it in Settings > Agents and API > Paired agents.
+Store it as a secret. The approver can change access or revoke it in Settings > Agents and API > Connect your agent.
 
 List tools at GET \`${resource}/api/v1/tools\`. GET a tool by name for its schema.
 POST its arguments to the same URL. A 200 ran means the tool ran. Read value

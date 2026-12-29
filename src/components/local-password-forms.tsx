@@ -77,7 +77,7 @@ export function ChangePasswordDialog({ onClose }: { onClose: () => void }) {
     <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-md">
       <DialogHeader><DialogTitle>{saved ? "Password changed" : "Change password"}</DialogTitle><DialogDescription>{saved
         ? "Use the new one next time. Your other browsers are signed out."
-        : <>You stay signed in here. See what is connected under <Link className="underline" href="/dashboard/cli-auth" onClick={onClose}>CLI Pairing</Link>.</>}</DialogDescription></DialogHeader>
+        : <>You stay signed in here. See what is connected under <Link className="underline" href="/dashboard/cli-auth" onClick={onClose}>Connect your agent</Link>.</>}</DialogDescription></DialogHeader>
       {saved ? <Button onClick={onClose}>Done</Button> : <form className="grid gap-4" onSubmit={(event) => void submit(event)}>
         <label className="grid gap-1 text-sm">Current password<input className={field} name="currentPassword" type="password" required maxLength={256} autoComplete="current-password" /></label>
         <NewPasswordFields />

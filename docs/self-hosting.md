@@ -593,7 +593,7 @@ workspace before letting the agent change anything.
 
 Open `/dashboard/cli-auth` to change what a connected assistant or paired device
 may do, or to revoke it. Admins can also open **Settings > Agents and API >
-Paired agents**. Revoking stops it at once. Turning off a member revokes theirs
+Connect your agent**. Revoking stops it at once. Turning off a member revokes theirs
 too. Paired tokens expire after 90 days, unless you chose renewal on use.
 `canon logout` only removes the CLI's local copy. A paired token also works with
 the record API. An assistant that signed in reaches only `/mcp`.

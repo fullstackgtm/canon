@@ -33,7 +33,7 @@ import { httpImportTransport, ImportRefusedError, importWorkspace, printImportRe
 const DEFAULT_URL = "https://canoncrm.com";
 const CALLBACK_PORT = Number(process.env.CANON_CALLBACK_PORT ?? 8976);
 const VERSION = "0.1.0";
-const PAIRED_AGENTS = "Settings > Agents and API > Paired agents";
+const PAIRED_AGENTS = "Settings > Agents and API > Connect your agent";
 
 /** A write Canon refused exits `failed`, and one waiting for a person exits `held`: neither is ever a success. */
 export const EXIT = { ok: 0, failed: 1, usage: 2, held: 3, auth: 4, unreachable: 5 } as const;

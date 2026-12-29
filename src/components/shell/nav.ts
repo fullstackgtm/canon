@@ -75,7 +75,7 @@ export const MORE_TOOLS: readonly NavTool[] = [
   { id: "canon-fields", label: "Canon fields", href: "/dashboard/canon-fields", icon: Combine, section: "Admin", about: "One field from many sources: which CRM or provider wins for each Canon field." },
   { id: "account-hierarchy", label: "Account hierarchy", href: "/dashboard/account-hierarchy", icon: Network, section: "Admin", about: "Parent and child accounts as one tree, with moves to review." },
   { id: "ai-fields", label: "AI fields", href: "/dashboard/fields", icon: Sparkles, section: "Admin", about: "Research questions answered on every account or person, with cited answers." },
-  { id: "cli-pairing", label: "CLI Pairing", href: "/dashboard/cli-auth", icon: KeyRound, section: "Admin", about: "Pair the canon CLI and agents with this workspace, and revoke them. Settings opens it too." },
+  { id: "cli-pairing", label: "Connect your agent", href: "/dashboard/cli-auth", icon: KeyRound, section: "Admin", about: "Work in Canon from Claude Code, Codex, ChatGPT or Cursor, and end an agent's access. Settings opens it too." },
 ];
 
 /** The Work module and the core task list share the same visibility rules. */

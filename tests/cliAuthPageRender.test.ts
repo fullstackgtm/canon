@@ -38,6 +38,8 @@ test("CLI decisions require the requester for the entered code, including keyboa
     "@/lib/authMode": { LOCAL_AUTH: false, CONVEX_AUTH: false },
     "./access-choices": { AccessChoices: () => null, button: "", defaults: { access: "readWrite", approvals: "ask", renews: false } },
     "./connect": {},
+    "@/components/shell/connect-agent": { ConnectAgent: () => null },
+    "@/components/shell/copy-button": {},
     "../../../../convex/lib/capabilities": { can: () => false },
     "@/lib/toast": { toast: {} },
     "../settings/settings-ui": { SettingsTabs: () => null },

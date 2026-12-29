@@ -13,7 +13,9 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { isPairingCode } from "@/lib/cliPairing";
 import { CONVEX_AUTH, LOCAL_AUTH } from "@/lib/authMode";
 import { AccessChoices, button, defaults, type Choices } from "./access-choices";
-import { ConnectAssistant, ReviewConnection } from "./connect";
+import { ConnectAgent } from "@/components/shell/connect-agent";
+import { CopyButton } from "@/components/shell/copy-button";
+import { ReviewConnection } from "./connect";
 import type { Id } from "../../../../convex/_generated/dataModel";
 
 function formatTimestamp(value: number | null) {
@@ -85,7 +87,7 @@ function CliTokenList() {
 
   return (
     <div className="max-w-xl rounded-xl border border-border bg-card p-4 sm:p-6">
-      <h2 className="mb-1 text-sm font-medium">Paired agents</h2>
+      <h2 className="mb-1 text-sm font-medium">{own ? "Connected agents" : "Agents paired with a code"}</h2>
       <p className="mb-4 text-sm text-muted-foreground">
         Devices and apps supply their own names. Revoking one ends access for every client that uses it.
       </p>
@@ -263,13 +265,13 @@ function CliAuthForm() {
 
 const own = LOCAL_AUTH || CONVEX_AUTH;
 
-/** What the address asks for comes first. With nothing asked, an own install shows how to connect an assistant. */
+/** What the address asks for comes first. With nothing asked, how to connect an agent does. */
 function Requested() {
   const params = useSearchParams();
   const connect = params.getAll("connect");
   if (own && connect.length) return <ReviewConnection packed={connect.length === 1 ? connect[0]! : ""} />;
   return <>
-    {own && !params.has("code") && <ConnectAssistant />}
+    {!params.has("code") && <ConnectAgent Copy={CopyButton} />}
     <CliAuthForm />
     <CliTokenList />
     <ManualToken />
@@ -278,7 +280,7 @@ function Requested() {
 
 export default function CliAuthPage() {
   return (
-    <ViewFrame title={own ? "Paired agents" : "CLI Pairing"} controls={<SettingsTabs current="api" />}>
+    <ViewFrame title="Connect your agent" controls={<SettingsTabs current="api" />}>
       <div className="space-y-6">
         <Suspense fallback={null}>
           <Requested />

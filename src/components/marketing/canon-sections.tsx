@@ -1,6 +1,8 @@
+import type { ReactNode } from "react";
+import Link from "next/link";
 import { DomainStartForm } from "./domain-start-form";
 
-type Point = [lead: string, body: string];
+type Point = [lead: string, body: ReactNode];
 type Row = [label: string, value: string];
 
 const fillPoints: Point[] = [
@@ -56,7 +58,7 @@ const steps = [
 const customPoints: Point[] = [
   ["Ask for the page you want.", "Click the pencil on a company, person or deal and describe how you work. Canon rearranges the page or builds a new one, on your own ChatGPT plan. It stays your own version until an admin or manager shares it."],
   ["Turn on the modules you need.", "Reports, Forecast, Commissions, Deal rooms and Customer success are modules. An admin switches each one on or off."],
-  ["Shape the data too.", "Add your own objects, fields and pipelines, or have Claude Code or Codex set them up for you."],
+  ["Shape the data too.", <>Add your own objects, fields and pipelines, or <Link className="underline" href="/connect">have Claude Code or Codex set them up for you</Link>.</>],
   ["Bring your own modules.", "Install one from a public or private GitHub repository, or write one with Canon's open-source kit."],
 ];
 

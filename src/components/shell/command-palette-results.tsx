@@ -92,6 +92,7 @@ const paletteFilter = (value: string, search: string, keywords?: string[]) => (M
 /** What a page answers, shown beside its name, for someone who searches for that instead. */
 const PAGE_ANSWERS: Readonly<Record<string, { hint: string; keywords: string[] }>> = {
   "/dashboard/home": { hint: "What to do today", keywords: ["today", "to do", "who to call first", "call list", "phone numbers", "follow up today"] },
+  "/dashboard/cli-auth": { hint: "Claude Code, Codex, ChatGPT, Cursor", keywords: ["claude", "claude code", "codex", "chatgpt", "cursor", "assistant", "connect", "connect my agent", "connect my assistant", "set up canon", "mcp", "cli", "pairing", "api token"] },
 };
 
 /**
@@ -135,7 +136,11 @@ export function PaletteResults({ open, orgId, query, setQuery, tall, extra, exec
   const records = useMemo(() => (names.kind === "ready" ? groupSearchHits(namedOnly(names.value.hits, found), labels, stages) : []), [names, found, labels, stages]);
   const rows = useMemo(() => textRows(found, q), [found, q]);
   const activities = useMemo(() => activityState.kind === "ready" ? groupActivitySearchHits(activityState.hits) : [], [activityState]);
-  const pages = useMemo(() => namedPages(sections.flatMap((section) => section.items), q), [sections, q]);
+  // Pages by their own name, then those that answer exactly what was typed.
+  const pages = useMemo(() => {
+    const items = sections.flatMap((section) => section.items);
+    return [...new Set([...namedPages(items, q), ...items.filter((item) => PAGE_ANSWERS[item.href]?.keywords.includes(q.toLowerCase()))])];
+  }, [sections, q]);
   // What Enter opens until the person picks another: a record by name, a page by name, then what was written.
   const best = records[0] ? `${RECORD}${records[0].records[0].key}` : pages[0] ? `${PAGE}${pages[0].href}`
     : activities[0] ? `${ACTIVITY}${activities[0].records[0].key}` : rows[0] ? `${TEXT}${rows[0].key}` : "";
