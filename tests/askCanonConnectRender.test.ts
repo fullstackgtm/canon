@@ -82,6 +82,8 @@ test("Ask Canon waits for a click to connect and opens palette questions as edit
     return exports;
   }
 
+  // Only a held approval's card reads these, and none is held here.
+  for (const id of ["../../convex/lib/addRecords", "../../convex/lib/email/deal", "../../convex/lib/staging", "@/components/crm/add-records/phrases", "@/components/shell/viewer-session", "@/lib/plural"]) stubs[id] = {};
   stubs["@/components/approval-review"] = load("../src/components/approval-review.tsx");
   stubs["@/lib/background-activity"] = { formatRelativeTime: () => "" };
   stubs["../../convex/lib/ask/askLoop.ts"] = require("../convex/lib/ask/askLoop.ts");

@@ -381,3 +381,9 @@ test("a file goes to a person without a deal, from whoever attached it for them,
   await w.M["observations.ts"].eraseContact.handler(w.ctx(), { orgId: "o", contactId: "buyer" });
   assert.equal(w.stored.has("bytes-guide"), false);
 });
+
+test("an email on a deal takes its copies and files from the deal alone, each file once", () => {
+  const { copiesOf } = loadConvex(["lib/email/deal.ts"])["lib/email/deal.ts"] as unknown as typeof import("../convex/lib/email/deal.ts");
+  assert.deepEqual(structuredClone(copiesOf({ cc: ["a@x.example"], files: ["f"], deal: { files: ["g", "g"] } })), { cc: [], files: ["g"] });
+  assert.deepEqual(structuredClone(copiesOf({ cc: ["a@x.example"], files: ["f"] })), { cc: ["a@x.example"], files: ["f"] });
+});

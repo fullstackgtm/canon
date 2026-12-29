@@ -29,7 +29,7 @@ import { companyRootDomain } from "./lib/tam/siteExtract";
 import { workspaceDomainOf } from "./lib/workspaceDomain";
 import { batchKey, normDomain } from "./lib/peopleSources";
 import {
-  LANDED_MAX, NONE, accountDims, cellFromKey, cellKey, choiceFor, choiceKeeps, contactDims, contactKey, hasKeywords, keywordsPass, needsCount, selects, seniorityOf, totalsOf,
+  LANDED_MAX, NONE, accountDims, cellFromKey, cellKey, choiceFor, choiceKeeps, contactDims, contactKey, hasKeywords, keywordsPass, needsCount, selectionOf, selects, seniorityOf, totalsOf,
   type Cell, type Choice, type Dims, type Selection, type StagedKind,
 } from "./lib/staging";
 import { selectionValidator, stagedAccount, stagedContact, type Asked, type SearchedCompanies } from "./lib/stagingValidators";
@@ -119,9 +119,6 @@ function blindCells(cells: Cell[]): Cell[] {
 
 /** A selection as such a viewer may make it: "new only" or "only those" would split on what they are not told. */
 const blindSelection = <S extends { existing?: "new" | "existing" }>(s: S, knows: boolean): S => (knows ? s : { ...s, existing: undefined });
-
-/** A selection as the run takes it: a search at picked accounts only ever adds people who are new, so nobody is added twice. */
-const selectionOf = (run: Doc<"stagedRuns">, s: Selection): Selection => (run.companies ? { ...s, existing: "new" } : s);
 
 // ───────────────────────────── Collecting ─────────────────────────────
 
@@ -1052,6 +1049,32 @@ export const stagedAccounts = internalQuery({
   },
 });
 
+/** Searches whose companies are looked through for one someone adds another way, newest first. */
+const KNOWN_RUNS = 10;
+
+/**
+ * What the workspace's searches still held say about these companies, for one added past the review (records.ts upsertAs):
+ * by domain, the newest search that knows a value. Only searches the caller may look through count.
+ */
+export const knownCompanies = internalQuery({
+  args: { domains: v.array(v.string()) },
+  handler: async (ctx, a): Promise<Record<string, KnownCompany>> => {
+    const user = await getCurrentUser(ctx);
+    if (!user) return {};
+    const knows = knowsExisting(await accessFor(ctx, user));
+    const recent = await ctx.db.query("stagedRuns").withIndex("by_orgId_and_createdAt", (q) => q.eq("orgId", user.orgId)).order("desc").take(KNOWN_RUNS);
+    const runs = recent.filter((run) => run.state !== "discarding" && run.state !== "discarded" && run.expiresAt > Date.now() && (knows || !(run.newRows || run.companies)));
+    const known: Record<string, KnownCompany> = {};
+    for (const run of runs) for (const domain of a.domains) {
+      const row = await stagedCompany(ctx, run.jobId, domain);
+      if (!row) continue;
+      const { industry, employees, country, linkedinUrl } = accountInput(row);
+      known[domain] = { ...defined({ industry, employees, country, linkedinUrl }), ...known[domain] };
+    }
+    return known;
+  },
+});
+
 export const promotePage = internalQuery({
   args: { jobId: v.id("backgroundJobs"), kind: v.union(v.literal("account"), v.literal("contact")), cursor: v.union(v.string(), v.null()) },
   handler: async (ctx, a) => {
@@ -1067,6 +1090,7 @@ export const promotePage = internalQuery({
 });
 
 type Row = Doc<"stagedRecords">;
+export type KnownCompany = Pick<AccountInput, "industry" | "employees" | "country" | "linkedinUrl">;
 const accountInput = (r: Row): AccountInput => ({
   domain: r.domain!, name: r.name!,
   ...defined({ employees: r.employees, country: r.country, linkedinUrl: r.linkedinUrl, segmentIds: r.segmentIds, industry: r.industry === NONE ? undefined : r.industry }),

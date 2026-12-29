@@ -120,7 +120,7 @@ function Backtest() {
   );
 }
 
-const TIERS: PriorityTier[] = ["full", "light", "nurture", "off"];
+const TIERS: PriorityTier[] = ["full", "light", "nurture", "unranked", "off"];
 
 function Tiers() {
   return (

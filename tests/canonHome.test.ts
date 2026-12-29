@@ -17,6 +17,8 @@ test("the next step follows what the workspace holds, so nobody half way is sent
     // A number alone is enough for a call, and a role that can't save an ICP is not asked to.
     ["first_contact", { ...IN, withEmail: 0 }], ["first_contact", { ...IN, icps: 0, mayEditIcps: false }],
     ["wait_for_crm", { crms: ["hubspot"], crmSyncing: true }], ["wait_for_companies", { finding: true }], ["review_companies", { staged: { jobId: "j1" } }],
+    // Someone they already picked comes before the rest of the search.
+    ["find_a_person", { ...IN, withEmail: 0, withPhone: 0, staged: { jobId: "j1" } }],
     // Someone who can be reached already is not kept waiting.
     ["first_contact", { ...IN, crmSyncing: true, finding: true }],
     // A count that failed is not an empty workspace.
@@ -42,6 +44,10 @@ test("a step never offers what this install or role can't do", () => {
   assert.match(text({ ...IN, mailbox: { offered: true, address: "dana@ledgerlane.example" } }), /canon_email send from dana@ledgerlane\.example.*approval link/);
   assert.match(text({ ...IN, mailbox: null }), /could not read their mailboxes/);
   // Without `only`, a review adds everything the search found.
+  // Nobody here can be reached: what the search holds comes before asking for another one.
+  const held = next({ ...IN, withEmail: 0, withPhone: 0, staged: { jobId: "j1" }, marketData: true }).do;
+  assert.match(held, /choose_fill \{.*approve_fill \{/);
+  assert.doesNotMatch(held, /findBuyers/);
   assert.match(next({ staged: { jobId: "j1" } }).do, /choose_fill \{[^}]*only:"picked".*approve_fill \{[^}]*only:"picked"/);
   // Whoever is chosen, and whenever: an email from their own mail program is checked nowhere else.
   for (const state of [IN, { ...IN, icps: 0 }]) assert.match(text(state), /may_contact.*To email.*No mailbox can be linked/);
@@ -53,7 +59,9 @@ test("a step never offers what this install or role can't do", () => {
   assert.doesNotMatch(text({ ...IN, withEmail: 0, withPhone: 0, mayAdd: false, mayEditPeople: false }), /update_rows|canon_upsert_contacts/);
   assert.match(text({ crms: ["hubspot"], connectCrm: "role" }), /An admin can sync it/);
   assert.doesNotMatch(text({}), /preview_market|canon_icp suggest /);
-  assert.match(text({ marketData: true, canSuggest: true, domain: "ledgerlane.example" }), /canon_icp suggest reads ledgerlane\.example.*preview_market/);
+  assert.match(text({ marketData: true, canSuggest: true, domain: "ledgerlane.example" }), /canon_icp suggest reads ledgerlane\.example.*start_market/);
+  // A sample first is a second approval for one search.
+  assert.doesNotMatch(text({ marketData: true }), /preview_market/);
   // Where search can be turned on they hear how, and still what works without it. An address is looked up only where something can.
   assert.match(text({ mayTurnOnSearch: true }), /settings\/providers.*never ask for it.*search the web/);
   assert.doesNotMatch(text({ ...IN, withEmail: 0, withPhone: 0, marketData: true }), /findEmail/);

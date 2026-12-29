@@ -75,6 +75,7 @@ const STUBS: Record<string, unknown> = {
   // A find-people run is never started here: it would call providers. A test inserts the run this names.
   "companyPeople:start": "companyPeopleRuns:none",
   "users:me": null,
+  "staging:knownCompanies": {},
   "prospectResearch:context": { canResearch: false, gates: [], names: {}, labels: {} },
   "duplicates:list": [{ ids: ["acc_a", "acc_b"] }],
   "duplicates:dismiss": null,

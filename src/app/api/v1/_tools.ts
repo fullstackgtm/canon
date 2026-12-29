@@ -76,7 +76,7 @@ function parseCall(name: string, raw: unknown) {
     const issue = e.issues[0]!;
     throw validation([...issue.path, ...(issue.code === "unrecognized_keys" ? issue.keys : [])].join(".") || "arguments", issue.message);
   }
-  if (name === "canon_approvals" && args.action !== "list" && !(args.args as { id?: string }).id) throw validation("args.id", "args.id is required.");
+  if (name === "canon_approvals" && args.action !== "list" && !(args.args as { id?: string } | undefined)?.id) throw validation("args.id", "args.id is required.");
   if (name === "canon_delete_record" && args.object === "lineItem" && args.expectedVersion === undefined) throw validation("expectedVersion", "expectedVersion is required for a line item");
   if (name === "canon_call") {
     const method = callableMethodOf(String(args.object), String(args.method));

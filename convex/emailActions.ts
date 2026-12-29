@@ -23,7 +23,7 @@ import { offerV, type OfferArgs } from "./lib/calendar/offerRows";
 import { offerProblem } from "./lib/calendar/offers";
 import { saysOnlyAccepted, type Invitation } from "./lib/calendar/invitations";
 import { bodyHtml, composeProblem } from "./lib/email/compose";
-import { readCc } from "./lib/email/deal";
+import { copiesOf, readCc } from "./lib/email/deal";
 import { EMAIL_NOTIFY_PATH, EMAIL_STATE_TTL_MS, signEmailState, verifyEmailState } from "./lib/email/state";
 import { isOwnMailbox, MailboxError, OTHER_MAILBOX } from "./lib/email/ownMailbox";
 import { withDeadline } from "./lib/deadline";
@@ -145,9 +145,9 @@ const cc = v.optional(v.array(v.string())), files = v.optional(v.array(v.id("ema
 
 /** Who is in copy, and what the server holds of the deal an email is written on, or a refusal. `to` is never also in copy. */
 function onDealOf(args: { deal?: Infer<typeof deal>; cc?: string[]; files?: Id<"emailFiles">[]; body: string }, to: string) {
-  const { cc, problem } = readCc((args.deal ? args.deal.cc : args.cc) ?? [], to);
+  const sent = copiesOf<Id<"emailFiles">>(args), { files } = sent;
+  const { cc, problem } = readCc(sent.cc, to);
   if (problem !== undefined) throw new ConvexError(problem);
-  const files = [...new Set((args.deal ? args.deal.files : args.files) ?? [])];
   return { cc, ...(args.deal || files.length ? { onDeal: { ...(args.deal ? { dealId: args.deal.id } : {}), cc, files, body: args.body } } : {}) };
 }
 

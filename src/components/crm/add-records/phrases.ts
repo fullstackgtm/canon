@@ -1,5 +1,6 @@
 /** The words of a search sentence: "Directors and above", "over 500", "Retail, Banking and 3 more". */
 import { SIZE_BANDS } from "../../../../modules/kernel/dimensions";
+import { canonIndustry, industryLabel } from "../../../../modules/kernel/industries";
 import { COUNTRIES, LEVELS, type Persona } from "../../../../convex/lib/addRecords";
 import { splitTitles } from "../../../../convex/lib/quickenrich";
 import { count } from "@/lib/plural";
@@ -33,6 +34,8 @@ export function sizesPhrase(bands: readonly string[]): string {
   return `${count(first.min)}–${count(last.max)}`;
 }
 
+/** Industries by name, however an agent spelled them ("medical-practices"). */
+export const industryNames = (values: readonly string[]) => values.map((v) => industryLabel(canonIndustry(v) ?? v));
 export const countryNames = (codes: readonly string[]) => codes.map((code) => COUNTRIES.find((c) => c.value === code.toLowerCase())?.label ?? code);
 
 /**
@@ -49,5 +52,6 @@ export function buyersPhrase(persona: Persona): string {
   const { named, topics, titlesOnly } = buyersOf(persona);
   if (titlesOnly) return oneOf(named, "");
   const areas = [...persona.departments, ...topics];
-  return `${levelsPhrase(persona.levels)}${areas.length ? ` in ${oneOf(areas, "")}` : ""}`;
+  // Titles that name a level are searched beside the levels in those areas, not within them.
+  return `${levelsPhrase(persona.levels)}${areas.length ? ` in ${oneOf(areas, "")}` : ""}${named.length ? `, and ${oneOf(named, "")}` : ""}`;
 }

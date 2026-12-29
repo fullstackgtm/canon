@@ -59,6 +59,24 @@ export type Selection = Partial<Record<FacetDim, string[]>> & {
   only?: "picked";
 };
 
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const optional = (value: unknown, ok: (v: unknown) => boolean) => value === undefined || ok(value);
+const isStrings = (value: unknown) => Array.isArray(value) && value.every((v) => typeof v === "string");
+const only = (value: unknown, checks: Record<string, (v: unknown) => boolean>) =>
+  isObject(value) && Object.entries(value).every(([key, v]) => Object.hasOwn(checks, key) && optional(v, checks[key]));
+const isTerms = (value: unknown) => only(value, { include: isStrings, exclude: isStrings });
+/** A selection an agent sent, before anything has checked it; null for one that approving would refuse (stagingValidators.ts). */
+export function readSelection(value: unknown): Selection | null {
+  return only(value, {
+    region: isStrings, industry: isStrings, sizeBand: isStrings, seniority: isStrings, department: isStrings,
+    existing: (v) => v === "new" || v === "existing", keywords: (v) => only(v, { title: isTerms, company: isTerms }),
+    accountsWithContacts: (v) => typeof v === "boolean", only: (v) => v === "picked",
+  }) ? value as Selection : null;
+}
+
+/** What a run adds for a selection: a search at picked companies only ever adds new people. */
+export const selectionOf = (run: { companies?: unknown }, s: Selection): Selection => (run.companies ? { ...s, existing: "new" } : s);
+
 /** A person's tick on one record: left out of what the groups keep, or picked where only picked records are added. */
 export type Choice = "out" | "in";
 /** Whether a record's own tick keeps it. */

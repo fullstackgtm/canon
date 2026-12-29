@@ -50,7 +50,7 @@ test("Integrations -> Dialer links to /dashboard/m/dialer/dialer", () => {
 });
 
 const env: Record<string, string> = { CANON_AUTH: "local", TOKEN_ENCRYPTION_KEY: "fixture", CANON_SERVICE_JWT_ISSUER: "fixture", CANON_SERVICE_JWKS: "fixture" };
-const handlers = loadConvex(["onboarding.ts", "records.ts", "apiIdempotency.ts", "csvImports.ts", "researchAgents.ts"], {}, {
+const handlers = loadConvex(["onboarding.ts", "records.ts", "apiIdempotency.ts", "csvImports.ts", "researchAgents.ts", "staging.ts"], {}, {
   process: { env },
 });
 const onboarding = handlers["onboarding.ts"];

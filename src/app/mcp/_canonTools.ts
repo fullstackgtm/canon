@@ -376,12 +376,12 @@ export const canonRecordTools: CanonTool[] = [
   {
     name: "canon_get_record", title: "Get record",
     description: "Current role-visible values, including custom fields, and version. ids reads up to 25 records in one call -> { records: [{ id, record }] }, record null when missing or not visible. id is an alias of streamId. streamId accepts a Canon entity/stream id or company/person register record id; accountRecordId accepts a company register id and preserves contacts, adding the ledger view as record. Worked records return values keyed by field id, including custom.<slug>; unworked records return register details. A person includes employment when checked. Use canon_records decide_job_change for a suggested move. Use register ids for company/person edits and lookups, stream ids for other edits.",
-    inputSchema: { ids: z.array(z.string()).min(1).max(25).optional().describe("Several records of any objects except a module's, instead of id"), id: z.string().optional(), streamId: z.string().optional(), accountRecordId: z.string().optional(), object: z.string().regex(MODULE_OBJECT).optional().describe("Only for a module's record, with its id: module.<slug>.<collection>") },
+    inputSchema: { ids: z.array(z.string()).min(1).max(25).optional().describe("Several records of any objects except a module's, instead of id"), id: z.string().optional(), streamId: z.string().optional(), accountRecordId: z.string().optional(), object: describedObject.optional().describe("Needed only for a module's record, with its id: module.<slug>.<collection>. Other ids say what they are") },
     risk: "read",
     run: async (convex, args) => {
       const id = args.streamId ?? args.id;
       if (Array.isArray(args.ids)) {
-        if (id !== undefined || args.accountRecordId !== undefined || args.object !== undefined) throw new ToolArgumentError("ids", "Pass ids alone, without id, streamId, accountRecordId or object");
+        if (id !== undefined || args.accountRecordId !== undefined || isModuleObject(args.object)) throw new ToolArgumentError("ids", "Pass ids alone, without id, streamId, accountRecordId or a module's object");
         return convex.action(api.objects.readMany, { ids: args.ids as string[] });
       }
       if (isModuleObject(args.object)) {
@@ -401,7 +401,7 @@ export const canonRecordTools: CanonTool[] = [
   {
     name: "canon_upsert_accounts", title: "Upsert accounts",
     description:
-      "Add up to 100 companies to the CRM, keyed by domain. A company already present keeps its values and only gains the fields it lacks; change existing values with canon_update_record. Returns register record ids for canon_get_record, canon_update_record and lookup fields. Pass the same idempotencyKey to retry a batch safely.",
+      "Add up to 100 companies to the CRM, keyed by domain. A company already present keeps its values and only gains the fields it lacks; change existing values with canon_update_record. For a company a canon_tam search found, blanks are filled from what the search knew. Returns register record ids for canon_get_record, canon_update_record and lookup fields. Pass the same idempotencyKey to retry a batch safely.",
     inputSchema: {
       accounts: z.array(z.object({
         domain: z.string().min(1), name: z.string().min(1), industry: z.string().optional(),

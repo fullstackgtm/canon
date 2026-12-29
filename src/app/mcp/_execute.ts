@@ -22,7 +22,7 @@ type Options = {
 };
 
 const approvalId = (args: Record<string, unknown>) => {
-  const { id } = args.args as { id?: string };
+  const { id } = (args.args ?? {}) as { id?: string };
   if (!id) throw new Error("args.id is required.");
   return id as Id<"pendingActions">;
 };
@@ -31,7 +31,7 @@ const approvals: CanonTool = {
   actionRisks: { get: "read", list: "read", confirm: "write" },
   riskFor: args => args.action === "confirm" ? "write" : "read",
   description: "get [read] or list [read] your pending actions; confirm [write] executes the stored call once, after human approval in browser mode; sent again, it runs nothing and answers alreadyRan with the saved result. Confirm takes only the id, never replacement arguments.",
-  inputSchema: { action: z.enum(["get", "list", "confirm"]), args: z.object({ id: z.string().optional() }).strict() },
+  inputSchema: { action: z.enum(["get", "list", "confirm"]), args: z.object({ id: z.string().optional() }).strict().optional().describe("{ id } for get and confirm; list takes none") },
   // `confirm` runs in execute: its outcome is the stored call's.
   refused: ran,
   run: async (convex, input) => (input.action === "list" ? convex.query(api.mcpApprovals.list, {}) : convex.query(api.mcpApprovals.get, { id: approvalId(input) })),

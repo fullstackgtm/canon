@@ -21,7 +21,8 @@ const pointsLabel = (points: number) => (points > 0 ? `+${points}` : String(poin
 /** The fit score bar. With an explanation, hovering it lists the terms behind the score. */
 export function FitBar({ fit, explanation }: { fit: number; explanation?: FitExplanation | null }) {
   const pct = Math.round(fit * 100);
-  const bar = (
+  const unranked = explanation?.unranked === true;
+  const bar = unranked ? <span className="whitespace-nowrap text-xs text-muted-foreground">Not ranked yet</span> : (
     <div className="flex items-center gap-2" title={explanation ? undefined : `ICP fit ${pct}%`}>
       <span className="w-9 text-right text-xs tabular-nums">{pct}</span>
       <span className="h-1.5 w-16 overflow-hidden bg-muted">
@@ -37,11 +38,11 @@ export function FitBar({ fit, explanation }: { fit: number; explanation?: FitExp
     <Tooltip>
       <TooltipTrigger asChild>{bar}</TooltipTrigger>
       <TooltipContent side="left" className="max-w-xs">
-        <p className="mb-1 font-medium">ICP fit {pct}</p>
+        <p className="mb-1 font-medium">{unranked ? "Not ranked yet" : `ICP fit ${pct}`}</p>
         <ul className="space-y-0.5">
           {explanation.reasons.map((reason, i) => (
             <li key={i} className={cn("flex gap-2", !reason.matched && "opacity-70")}>
-              <span className="w-7 shrink-0 text-right tabular-nums">{pointsLabel(reason.points)}</span>
+              {!unranked && <span className="w-7 shrink-0 text-right tabular-nums">{pointsLabel(reason.points)}</span>}
               <span>{reason.text}</span>
             </li>
           ))}
@@ -121,7 +122,7 @@ export function WhyThisFit({
             })}
           </ul>
           <p className="mt-3 text-xs text-muted-foreground">
-            Fit {Math.round(explanation.total)} out of 100
+            {explanation.unranked ? "Not ranked yet" : `Fit ${Math.round(explanation.total)} out of 100`}
             {explanation.capped === "high" ? ", capped at 100" : explanation.capped === "low" ? ", floored at 0" : ""}.
           </p>
         </>

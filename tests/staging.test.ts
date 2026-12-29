@@ -5,7 +5,7 @@ import * as gs from "@hegeldev/hegel/generators";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 import { emptySpec } from "../convex/lib/icps.ts";
 import { createFakeRecordClient, createMemoryRecordStore } from "../convex/lib/recordClient.ts";
-import { accountDims, cellFromKey, cellKey, contactDims, departmentOf, facetOf, keywordsPass, NONE, seniorityOf, totalsOf, type Cell } from "../convex/lib/staging.ts";
+import { accountDims, cellFromKey, cellKey, contactDims, departmentOf, facetOf, keywordsPass, NONE, readSelection, selectionOf, seniorityOf, totalsOf, type Cell } from "../convex/lib/staging.ts";
 
 test("titles map to a level and a department", () => {
   assert.deepEqual(["VP Sales", "Vice President of Sales", "Director of RevOps", "Founder & CEO", "Account Executive",
@@ -70,7 +70,7 @@ function review() {
   };
   const ctx = { db, scheduler: { runAfter: later, runAt: later }, runQuery: call, runMutation: call };
   const stagePage = (accounts: unknown[], contacts: unknown[]) => (M["staging.ts"] as unknown as { stagePage: (...args: unknown[]) => Promise<unknown> }).stagePage(ctx, ORG, JOB, "quickenrich", accounts, contacts, undefined, { byName: true });
-  return { db, store, stagePage, queue, ready: () => (M["staging.ts"] as unknown as { readyRun: (...args: unknown[]) => Promise<unknown> }).readyRun(ctx, JOB), call: (name: string, args: Record<string, unknown> = {}) => call(`internal.staging.${name}`, { jobId: JOB, ...args }), drain: async () => { while (queue.length) { const next = queue.shift()!; await call(next.ref, next.args); } } };
+  return { db, store, user, stagePage, queue, ready: () => (M["staging.ts"] as unknown as { readyRun: (...args: unknown[]) => Promise<unknown> }).readyRun(ctx, JOB), call: (name: string, args: Record<string, unknown> = {}) => call(`internal.staging.${name}`, { jobId: JOB, ...args }), drain: async () => { while (queue.length) { const next = queue.shift()!; await call(next.ref, next.args); } } };
 }
 
 test("a review adds exactly who was kept one by one, lists just them, and passes on the rest", async () => {
@@ -94,6 +94,14 @@ test("a review adds exactly who was kept one by one, lists just them, and passes
   const idOf = async (kind: string, name: string) => (await list(kind)).find((r) => (kind === "account" ? r.domain : r.fullName) === name)!.id;
   const keptPeople = async () => (await list("contact")).filter((r) => r.kept).map((r) => r.fullName).sort();
   assert.equal((await list("contact")).length, 5);
+  // A company of the search added another way keeps what the search knew, unless the search is one the caller may not see.
+  assert.deepEqual({ ...(await w.call("knownCompanies", { domains: ["one.test", "other.test"] }))["one.test"] }, { employees: 20 });
+  await w.db.patch("stagedRuns:one", { companies: [] });
+  w.user.role = "rep";
+  await w.db.insert("rolePermissions", { orgId: ORG, role: "rep", rules: [{ object: "account", visibility: "own" }] });
+  assert.equal((await w.call("knownCompanies", { domains: ["one.test"] }))["one.test"], undefined);
+  w.user.role = "admin";
+  await w.db.patch("stagedRuns:one", { companies: undefined });
   // Leaving out a company takes its people; keeping one of them brings back the company and only that person.
   await w.call("choose", { ids: [await idOf("account", "two.test"), await idOf("account", "three.test"), await idOf("contact", "Bo")], keep: false, selection });
   assert.deepEqual(await keptPeople(), ["Ann"]);
@@ -344,4 +352,12 @@ test("adding one ticked person reads one page of each kind, however many the sea
     await w.call(next.ref.split(".")[2]!, next.args as Record<string, unknown>);
   }
   assert.deepEqual([pages, (await w.call("run")).approval.added], [2, 2]);
+});
+
+test("an approval card counts only a selection the run would take", () => {
+  for (const bad of [null, [], "all", { region: "EMEA" }, { only: "all" }, { constructor: [] }, { keywords: { title: { include: "cfo" } } }]) assert.equal(readSelection(bad), null, JSON.stringify(bad));
+  const asked = { region: ["EMEA"], keywords: { title: { include: ["cfo"] } }, only: "picked" };
+  assert.deepEqual(readSelection(asked), asked);
+  // A search at picked companies adds nobody who is in Canon already, whatever the agent asked for.
+  assert.equal(selectionOf({ companies: [] }, { existing: "existing" }).existing, "new");
 });
