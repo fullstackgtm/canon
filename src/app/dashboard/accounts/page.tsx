@@ -145,8 +145,9 @@ function AccountsView() {
   const mailbox = setup?.includes("link_mailbox");
   // Priority needs gates: fit is the gate, so a workspace scored on older weights has no tiers.
   const strong = useOptionalQuery(api.shell.strongSignals);
+  const explain = (row: AccountRow) => !scoredWith ? null : scoredWith.gates ? explainGates(row, scoredWith.gates, row.fit, icpName) : explainFit(row, scoredWith.weights, row.fit);
   const tierOf = (row: AccountRow): PriorityTier | null =>
-    scoredWith?.gates && strong ? priorityTier((row.fit ?? 0) > 0, heat[signalDomain(row.domain)]?.classes ?? [], strong.classes) : null;
+    scoredWith?.gates && strong ? priorityTier(explain(row)?.unranked ? null : (row.fit ?? 0) > 0, heat[signalDomain(row.domain)]?.classes ?? [], strong.classes) : null;
 
   // In a "view as" preview, `me` is the member previewed: their accounts are the ones the list reads.
   const marksCustomers = showsCustomers(mine.objects.account?.fields);
@@ -735,7 +736,7 @@ function AccountsView() {
                       {row.revenue === undefined ? <span className="text-muted-foreground">—</span> : formatUsd(row.revenue)}
                       {row.revenueSource === "estimate" && <span className="ml-1 text-xs font-medium text-muted-foreground">est.</span>}
                     </td>}
-                    <td className="px-3 py-2"><FitBar fit={row.fit} explanation={scoredWith ? (scoredWith.gates ? explainGates(row, scoredWith.gates, row.fit, icpName) : explainFit(row, scoredWith.weights, row.fit)) : null} /></td>
+                    <td className="px-3 py-2"><FitBar fit={row.fit} explanation={explain(row)} /></td>
                     {scoredWith?.gates && <td className="px-3 py-2"><PriorityBadge tier={tierOf(row)} /></td>}
                     {shown("heat") && <td className="px-3 py-2"><HeatBadge heat={heat[signalDomain(row.domain)]} /></td>}
                     {shown("growth") && <td className="px-3 py-2"><GrowthBadge growth={heat[signalDomain(row.domain)]?.growth} /></td>}
@@ -786,6 +787,7 @@ const TIER_TONE: Record<PriorityTier, string> = {
   full: "border-emerald-600/40 text-emerald-700 dark:text-emerald-400",
   light: "border-amber-500/50 text-amber-700 dark:text-amber-400",
   nurture: "border-border text-foreground",
+  unranked: "border-transparent text-muted-foreground",
   off: "border-transparent text-muted-foreground",
 };
 

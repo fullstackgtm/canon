@@ -159,21 +159,23 @@ export function suggestedStrong(result: Pick<BacktestResult, "classes">): Signal
 
 export const isSignalClass = (value: string): value is SignalClass => SIGNAL_CLASSES.some((c) => c.id === value);
 
-export type PriorityTier = "full" | "light" | "nurture" | "off";
+export type PriorityTier = "full" | "light" | "nurture" | "unranked" | "off";
 
 /** What each tier gets, as the target account list plays it. */
 export const TIER_PLAY: Record<PriorityTier, { label: string; play: string }> = {
   full: { label: "Strong trigger", play: "Personalized outreach, a gift and an executive dinner" },
   light: { label: "Weaker trigger", play: "Light-touch outreach and targeted nurture" },
   nurture: { label: "Fit only", play: "Ads and nurture" },
+  unranked: { label: "Not ranked yet", play: "Canon still lacks something an ICP checks, such as its size or a buyer there" },
   off: { label: "Outside every ICP", play: "Off the list" },
 };
 
 /**
  * Layer one, fit, is the gate: outside every ICP is off the list whatever its signals. Layers two and three,
- * signals, only raise priority: a strong class makes it full, any other recent signal light.
+ * signals, only raise priority: a strong class makes it full, any other recent signal light. `null`: not known yet.
  */
-export function priorityTier(fits: boolean, recentClasses: readonly SignalClass[], strong: readonly SignalClass[]): PriorityTier {
+export function priorityTier(fits: boolean | null, recentClasses: readonly SignalClass[], strong: readonly SignalClass[]): PriorityTier {
+  if (fits === null) return "unranked";
   if (!fits) return "off";
   if (recentClasses.some((c) => strong.includes(c))) return "full";
   return recentClasses.length ? "light" : "nurture";

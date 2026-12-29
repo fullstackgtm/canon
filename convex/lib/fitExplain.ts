@@ -17,6 +17,8 @@ export type FitReason = {
   /** Points out of 100 this term added (0 for a term the account missed). */
   points: number;
   matched: boolean;
+  /** Not a miss: something the ICP checks is not known yet, or no buyer is on record. */
+  open?: true;
 };
 export type FitExplanation = {
   /** Points out of 100 after capping. */
@@ -24,6 +26,8 @@ export type FitExplanation = {
   /** Set when the terms summed past 0..100 and the score was clamped. */
   capped: "high" | "low" | null;
   reasons: FitReason[];
+  /** No fit yet rather than a bad one: nothing known rules it out of at least one ICP. */
+  unranked?: true;
 };
 
 type Firmographics = { industry?: string; country?: string; employees?: number };
@@ -99,8 +103,8 @@ export function parseCitation(evidence: string | null | undefined): { quote: str
 /**
  * Why an account has its fit under saved ICP gates (record service 1.14.0). In
  * an ICP: the terms of the ICP it ranks best in, scaled as the service scales
- * them (100 = a perfect match). Outside every ICP: for each one, the first
- * criterion it fails. Null when the gates on hand don't reproduce `fit`.
+ * them (100 = a perfect match). In none: for each one, what rules it out,
+ * else what is still missing. Null when the gates on hand don't reproduce `fit`.
  */
 export function explainGates(
   account: Firmographics & { icpIds?: string[] },
@@ -114,23 +118,29 @@ export function explainGates(
     if (fit > 0.006) return null;
     const reasons = gates.map((g): FitReason => {
       const name = nameOf(g.id);
-      const out = (dimension: FitDimension, why: string): FitReason => ({ dimension, text: `Not in ${name}: ${why}`, points: 0, matched: false });
-      if (Object.keys(g.industries).length && industryWeight(g.industries, account.industry) === undefined) {
-        return out("industry", account.industry ? `industry ${account.industry} is outside it` : "industry is not known");
-      }
-      if (Object.keys(g.countries).length && countryWeight(g.countries, account.country) === undefined) {
-        return out("country", account.country ? `country ${account.country} is outside it` : "country is not known");
-      }
-      const employees = account.employees;
-      if (g.employees.length && (employees === undefined || !g.employees.some((b) => employees >= b.min && employees <= b.max))) {
-        return out("employees", employees === undefined ? "employees is not known" : `${employees} employees is outside its sizes`);
-      }
-      if (g.excludeIndustries.some((x) => sameIndustry(x, account.industry))) return out("industry", `it excludes ${account.industry}`);
-      if (g.excludeCountries.some((x) => sameCountry(x, account.country))) return out("country", `it excludes ${account.country}`);
-      if (g.buyer && !g.custom.length) return out("base", "no one there matches its buyer");
-      return out("base", g.buyer ? "no one there matches its buyer, or an AI field it requires isn't answered" : "an AI field it requires isn't answered, or answers otherwise");
+      const { industry, country, employees } = account;
+      const sizes = g.employees;
+      // What rules it out comes before what is not known: a value that fails can't be filled in to fit.
+      const out: Array<[FitDimension, string | false]> = [
+        ["industry", Boolean(industry) && Object.keys(g.industries).length > 0 && industryWeight(g.industries, industry) === undefined && `industry ${industry} is outside it`],
+        ["country", Boolean(country) && Object.keys(g.countries).length > 0 && countryWeight(g.countries, country) === undefined && `country ${country} is outside it`],
+        ["employees", employees !== undefined && sizes.length > 0 && !sizes.some((b) => employees >= b.min && employees <= b.max) && `${employees} employees is outside its sizes`],
+        ["industry", g.excludeIndustries.some((x) => sameIndustry(x, industry)) && `it excludes ${industry}`],
+        ["country", g.excludeCountries.some((x) => sameCountry(x, country)) && `it excludes ${country}`],
+      ];
+      const gaps: Array<[FitDimension, string | false]> = [
+        ["industry", !industry && Object.keys(g.industries).length > 0 && "its industry is not known"],
+        ["country", !country && Object.keys(g.countries).length > 0 && "its country is not known"],
+        ["employees", employees === undefined && sizes.length > 0 && "its size is not known"],
+        ["base", Boolean(g.buyer) && !g.custom.length && "no one there matches its buyer"],
+      ];
+      const ruled = out.find(([, why]) => why);
+      const missing = gaps.find(([, why]) => why);
+      const [dimension, why] = ruled ?? missing ?? ["base" as const, g.buyer ? "no one there matches its buyer, or an AI field it requires isn't answered" : "an AI field it requires isn't answered, or answers otherwise"];
+      const open = !ruled && missing !== undefined;
+      return { dimension, text: `${open ? `Not ranked in ${name} yet` : `Not in ${name}`}: ${why}`, points: 0, matched: false, ...(open ? { open: true as const } : {}) };
     });
-    return { total: 0, capped: null, reasons };
+    return { total: 0, capped: null, reasons, ...(reasons.some((r) => r.open) ? { unranked: true as const } : {}) };
   }
   const scored = inside.map((g) => {
     const scale = 100 / g.max;

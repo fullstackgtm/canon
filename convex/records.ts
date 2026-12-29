@@ -15,7 +15,8 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser } from "./lib";
 import { accessFor, type readerOf } from "./permissions";
-import { canSeeRecord, mayUpsertPeople, permissionOf, refuseLockedWrite, requireRowAccess, type Access } from "./lib/access";
+import { canSeeRecord, mayUpsertPeople, permissionOf, refuseLockedWrite, requireRowAccess, mayWriteField, type Access } from "./lib/access";
+import type { KnownCompany } from "./staging";
 
 export { requireRowAccess };
 import { scopedRecordClient } from "./lib/scopedRecordClient";
@@ -683,6 +684,15 @@ export const upsert = action({
   handler: async (ctx, args): Promise<UpsertResponse> => upsertAs(ctx, await requireCaller(ctx), args),
 });
 
+/** Companies with the blanks a search of the workspace can fill (staging.ts knownCompanies), as adding them from its review would. */
+async function withKnownFacts<T extends { domain: string }>(ctx: ActionCtx, access: Access, companies: T[]): Promise<T[]> {
+  const known: Record<string, KnownCompany> = await ctx.runQuery(internal.staging.knownCompanies, { domains: [...new Set(companies.map((c) => normalizeDomain(c.domain)))] });
+  return companies.map((company) => {
+    const facts = Object.entries(known[normalizeDomain(company.domain)] ?? {}).filter(([field]) => mayWriteField(access, "account", field));
+    return { ...Object.fromEntries(facts), ...company };
+  });
+}
+
 /** `upsert` for a caller an action has admitted already (addPerson.ts). */
 export async function upsertAs(ctx: ActionCtx, caller: ActionCaller, args: ObjectType<typeof upsertArgs>): Promise<UpsertResponse> {
   requireRowAccess(caller.access, args.object, "create", null);
@@ -719,6 +729,8 @@ export async function upsertAs(ctx: ActionCtx, caller: ActionCaller, args: Objec
     // Nobody owns a new company, and a role that wouldn't see it can't put a person there.
     if (!canSeeRecord(caller.access, "account", true, null)) throw new ConvexError("Company must name a record you can see");
   }
+  const accounts = args.accounts && await withKnownFacts(ctx, caller.access, args.accounts);
+  if (newCompany) [newCompany] = await withKnownFacts(ctx, caller.access, [newCompany]);
   const key = args.idempotencyKey;
   const attempt = crypto.randomUUID();
   const pending = await ctx.runMutation(internal.apiIdempotency.claim, { key, attempt, member: { orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users"> }, request: { op: "records.upsert", object: args.object, records, ...(args.company ? { company: args.company } : {}) } });
@@ -737,7 +749,7 @@ export async function upsertAs(ctx: ActionCtx, caller: ActionCaller, args: Objec
     }
     result = args.object === "contact"
       ? await client.upsertContacts(caller.orgId, { ...body, records: contacts! })
-      : await client.upsertAccounts(caller.orgId, { ...body, records: args.accounts!, ...createOnly });
+      : await client.upsertAccounts(caller.orgId, { ...body, records: accounts!, ...createOnly });
   } catch (error) {
     // An ambiguous transport failure may already have committed. Keep its binding until expiry.
     if (error instanceof UpsertRejected) {

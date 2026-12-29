@@ -137,7 +137,7 @@ export function AgentApprovals({ actions }: { actions: string[] }) {
     </section>
     <section className="space-y-3" aria-label="Approved">
       <h2 className="font-medium">Approved · {approved.length}</h2>
-      <p className="text-sm text-muted-foreground">The requesting agent still needs to run these actions. You can revoke approval until execution starts.</p>
+      <p className="text-sm text-muted-foreground">Go back to your agent and say it is approved: it runs these next. You can revoke an approval until then.</p>
       {approved.map(card)}
     </section>
     <ApprovalEmails />

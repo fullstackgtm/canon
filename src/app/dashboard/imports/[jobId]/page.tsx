@@ -17,13 +17,12 @@ import { TagInput } from "@/components/crm/icp-fields";
 import { JobPhaseBars } from "@/components/job-phase-bars";
 import { toast } from "@/lib/toast";
 import { cn, getErrorMessage } from "@/lib/utils";
-import { buyersPhrase, countryNames, oneOf, sizesPhrase } from "@/components/crm/add-records/phrases";
+import { buyersPhrase, countryNames, industryNames, oneOf, sizesPhrase } from "@/components/crm/add-records/phrases";
 import { plural } from "@/lib/plural";
 import { BuyersAtAccounts } from "@/components/crm/buyers-at-accounts";
 import { ReviewCompanies } from "@/components/imports/review-companies";
 import { ReviewList } from "@/components/imports/review-list";
 import { emptySpec } from "../../../../../convex/lib/icps";
-import { industryLabel } from "../../../../../modules/kernel/industries";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useCurrentVisit } from "@/lib/use-current-visit";
@@ -58,7 +57,7 @@ type Run = NonNullable<FunctionReturnType<typeof api.staging.run>>;
 /** What the search asked for, in a line. */
 function askedLine({ market, persona }: NonNullable<Run["asked"]>): string {
   return [
-    market.industries.length ? oneOf(market.industries.map(industryLabel), "") : "Any industry",
+    market.industries.length ? oneOf(industryNames(market.industries), "") : "Any industry",
     market.employeeBands.length ? `${sizesPhrase(market.employeeBands)} employees` : "",
     market.countries.length ? oneOf(countryNames(market.countries), "") : "",
     buyersPhrase(persona),

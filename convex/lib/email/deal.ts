@@ -18,6 +18,13 @@ export const UNUSED_FILES_MAX = 10;
 
 const plainAddress = (address: string) => address.trim().toLowerCase();
 
+type Copies<F> = { cc?: readonly string[]; files?: readonly F[] };
+/** Whose copies and files go with an email: one written on a deal takes them from the deal alone. The send and the approval card both ask here. */
+export const copiesOf = <F>(args: Copies<F> & { deal?: Copies<F> }): { cc: readonly string[]; files: F[] } => {
+  const { cc = [], files = [] } = args.deal ?? args;
+  return { cc, files: [...new Set(files)] };
+};
+
 /** The people in copy as they are sent and checked: each once, and never who the email is to. Or why they can't be. */
 export function readCc(cc: readonly string[], to: string | null): { cc: string[]; problem?: undefined } | { cc?: undefined; problem: string } {
   const out = [...new Set(cc.map(plainAddress).filter(Boolean))].filter((address) => address !== (to && plainAddress(to)));
