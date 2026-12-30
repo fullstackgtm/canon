@@ -8,7 +8,7 @@
 #                                          # (a copy from a bucket asks for its key; --key-file <file> reads it instead)
 #
 # Options: --dir <path> (default ./canon), --port <n> (default 3000), --domain <host>,
-# --backups <dir> (default canon-backups next to --dir; Canon backs itself up there every night),
+# --backups <dir> (default canon-backups next to --dir),
 # --release <tag> (default the newest release/<date>), --image <ref>, --repo <git URL>.
 #
 # What it does, in order. It needs no sudo, and changes nothing outside --dir, --backups and Docker:
@@ -16,11 +16,14 @@
 #  2. Clones the newest signed release tag of the public repository into --dir.
 #  3. Checks the tag's signature against the release key pinned here, and pins the key
 #     in .canon/release-signers, where later updates check against it (docs/updating.md).
-#  4. Makes the backup folder. Writes the Compose project name, image, port and SITE_URL to .env. With --domain,
+#  4. Makes the backup folder, if the release backs itself up. Writes the Compose project name, image, port and SITE_URL to .env. With --domain,
 #     docker-compose.override.yml adds Caddy to obtain and renew the TLS certificate.
 #  5. Pulls the image, checks it was built from the release's commit, and starts it.
 #  6. Waits until it is healthy, then prints the address and the setup code for the first owner.
-#  With --restore, scripts/selfhost/restore.sh does the starting: it checks the backup first, then puts it in.
+#  With --restore, the release's scripts/selfhost/restore.sh, if it has one, does the starting: it checks the backup first, then puts it in.
+#
+# This script comes from main, and the release it installs can be older. So it says what Canon does only after looking
+# in the release for the file that does it. tests/newestRelease.test.ts runs it against the newest signed release.
 set -eu
 
 repo=https://github.com/fullstackgtm/canon.git
@@ -58,6 +61,10 @@ EOF
 [ -z "$print_https" ] || { https_setup "$print_https"; exit; }
 fail() { echo "Stopped: $*" >&2; exit 1; }
 step() { echo "==> $*"; }
+update_command() { # for the install in folder $1
+  if [ -f "$1/scripts/selfhost/update.sh" ]; then echo "sh scripts/selfhost/update.sh"
+  else echo "curl -fsSL https://raw.githubusercontent.com/fullstackgtm/canon/main/scripts/selfhost/update.sh -o update.sh && sh update.sh"; fi
+}
 
 step "Checking this machine"
 for tool in docker git ssh-keygen; do command -v "$tool" >/dev/null 2>&1 || fail "$tool is not installed. docs/self-hosting.md lists what to install."; done
@@ -76,7 +83,7 @@ memory=$(docker info --format '{{.MemTotal}}')
 # A machine sold as 2 GB reports a little less. Canon idles at about 1.4 to 1.5 GiB.
 [ "$memory" -ge 1800000000 ] || fail "Docker has $((memory / 1048576)) MiB of memory; Canon needs 2 GiB. On Docker Desktop, raise it in Settings > Resources."
 case "$port" in *[!0-9]*|'') fail "--port must be a number" ;; esac
-[ ! -e "$dir" ] || fail "$dir already exists. If the install there did not finish, run the installer again with another folder, such as --dir \"$dir-2\". If it did, use it: in it, docker compose start starts Canon if it is stopped, sh scripts/selfhost/update.sh updates it, and sh scripts/selfhost/address.sh gives it another address."
+[ ! -e "$dir" ] || fail "$dir already exists. If the install there did not finish, run the installer again with another folder, such as --dir \"$dir-2\". If it did, use it. In it, docker compose start starts Canon if it is stopped$([ ! -f "$dir/scripts/selfhost/address.sh" ] || echo ", sh scripts/selfhost/address.sh gives it another address"), and this updates it: $(update_command "$dir")"
 [ -z "${COMPOSE_PROJECT_NAME+x}${COMPOSE_FILE+x}${COMPOSE_ENV_FILES+x}${COMPOSE_DISABLE_ENV_FILE+x}${CANON_IMAGE+x}" ] ||
   fail "Unset COMPOSE_PROJECT_NAME, COMPOSE_FILE, COMPOSE_ENV_FILES, COMPOSE_DISABLE_ENV_FILE and CANON_IMAGE so Compose uses this install's project and verified image."
 if [ -n "$domain" ]; then
@@ -123,7 +130,10 @@ git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$(pwd)/.canon/release-signe
   fail "$release is not signed by Canon's pinned release key. Do not use this copy; delete $dir."
 git checkout --quiet -B main "refs/tags/$release"
 commit=$(git rev-parse HEAD)
-[ -z "$restore" ] || [ -f scripts/selfhost/restore.sh ] || fail "$release is from before --restore. Leave --release out to get the newest."
+[ -z "$restore" ] || [ -f scripts/selfhost/restore.sh ] ||
+  fail "$release has no --restore yet. Delete $(pwd) and run the installer without it. Then, with Node.js 22.6 or newer: cd \"$(pwd)\" && node scripts/selfhost/backup.mjs --restore \"$restore\" --replace"
+nightly=''
+[ ! -f scripts/selfhost/dailyBackups.mjs ] || nightly=yes
 image=${image:-$registry:${release#release/}}
 
 step "Writing $dir/.env"
@@ -131,8 +141,9 @@ umask 077
 printf 'COMPOSE_PROJECT_NAME=%s\nCANON_IMAGE=%s\nFRONTEND_PORT=%s\nSITE_URL=%s\n' "$COMPOSE_PROJECT_NAME" "$image" "$port" "$site" > .env
 [ -z "$domain" ] || https_setup "$domain" > docker-compose.override.yml
 [ -z "$backups" ] || printf 'CANON_BACKUP_DIR=%s\n' "$backups" >> .env
+backup_command="node scripts/selfhost/backup.mjs${backups:+ --out \"$backups\"}"
 backups=${backups:-$(dirname "$(pwd -P)")/canon-backups}
-mkdir -p "$backups" || fail "$backups can't be used for backups. Rerun the installer with a new --dir and another --backups folder."
+[ -z "$nightly" ] || mkdir -p "$backups" || fail "$backups can't be used for backups. Rerun the installer with a new --dir and another --backups folder."
 
 report_storage_limit() {
   LC_ALL=C grep -Eiq 'ENOSPC|no space left on device|disk quota exceeded|SQLITE_FULL|database or disk is full' || return 1
@@ -159,11 +170,13 @@ built=$(docker image inspect --format '{{index .Config.Labels "org.opencontainer
   fail "Docker could not inspect the image. Check Docker and rerun the installer with a new --dir."
 [ "$built" = "$commit" ] || fail "The image revision does not match $release ($commit). Do not start this image."
 
-# Docker Desktop shares only some folders, and a Docker on another machine sees that machine's.
-printf 'Canon\n' > "$backups/.canon-check"
-seen=$(docker run --rm --network none --entrypoint cat -v "$backups:/backups" "$image" /backups/.canon-check 2>&1) || :
-rm -f "${backups:?}/.canon-check"
-[ "$seen" = Canon ] || fail "Docker can't use $backups for backups: $seen. Rerun the installer with a new --dir and another --backups folder."
+if [ -n "$nightly" ]; then
+  # Docker Desktop shares only some folders, and a Docker on another machine sees that machine's.
+  printf 'Canon\n' > "$backups/.canon-check"
+  seen=$(docker run --rm --network none --entrypoint cat -v "$backups:/backups" "$image" /backups/.canon-check 2>&1) || :
+  rm -f "${backups:?}/.canon-check"
+  [ "$seen" = Canon ] || fail "Docker can't use $backups for backups: $seen. Rerun the installer with a new --dir and another --backups folder."
+fi
 
 report_startup_storage_limit() {
   {
@@ -245,21 +258,28 @@ fi
 Only this computer can open that address. If it is a server you reach by SSH, keep this open on your own computer:
     ssh -N -L $port:127.0.0.1:$port <this server>
 EOF
-# A release from before address.sh doesn't have it.
 [ -n "$domain" ] || [ ! -f scripts/selfhost/address.sh ] || cat <<EOF
 
 To let a teammate or your phone in, point a domain you own at this server, then:
     cd "$(pwd)" && sh scripts/selfhost/address.sh crm.example.com
 On a laptop, read "Open Canon to a teammate or your phone" in docs/self-hosting.md first.
 EOF
-cat <<EOF
+if [ -n "$nightly" ]; then cat <<EOF
 
 Canon backs itself up every night, to $backups. The files hold your logins and keys: keep them private.
 If this machine's disk breaks, they are gone with it. "Back up and restore" in docs/updating.md says how to keep them
 on another disk or in a bucket too, and how to bring one back.
 EOF
+else cat <<EOF
+
+This release does not back itself up. To make a backup, with Node.js 22.6 or newer on this machine:
+    cd "$(pwd)" && $backup_command
+It stops Canon while it writes one file to $backups, then starts it again.
+The file holds your logins and keys: keep it private, and keep a copy on another disk.
+EOF
+fi
 cat <<EOF
 
 Move to a newer release later. It backs up first, and goes back if the new version doesn't start:
-    cd "$(pwd)" && sh scripts/selfhost/update.sh
+    cd "$(pwd)" && $(update_command .)
 EOF

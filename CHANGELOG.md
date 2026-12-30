@@ -24,6 +24,8 @@ and verify releases.
   one was made. If one fails or is late, Home says so and what to do. An install gets this
   with its next update. To keep the backups on another disk or, encrypted, in a
   bucket too, see [Back up and restore](docs/updating.md#back-up-and-restore).
+  In December the installer wrongly said this of `release/2026-12-16`, which makes
+  no backups by itself. Make one there with `node scripts/selfhost/backup.mjs`.
 - Bring a backup back on a new machine with one command,
   `sh install.sh --restore <file>`, or in an install you have with
   `sh scripts/selfhost/restore.sh <file>`. Neither needs Node.js.
