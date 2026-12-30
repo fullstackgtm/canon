@@ -27,7 +27,7 @@ import { BuyersAtAccounts } from "@/components/crm/buyers-at-accounts";
 import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
 import { AddRecordsDialog, useFillTick, warmAddRecords } from "@/components/crm/add-records-dialog";
 import { useListPageBlocks } from "@/components/records/list-page-blocks";
-import { AllFieldsLink } from "@/components/records/list-links";
+import { ListLinks } from "@/components/records/list-links";
 import { ArchiveSelected, ArchivedLink, useCanArchive } from "@/components/records/archive-records";
 import { useAssignOwner } from "@/components/records/assign-owner";
 import {
@@ -520,7 +520,7 @@ function AccountsView() {
     ]} filterReset={{ onClick: () => { setState(DEFAULTS); setSelected(new Set()); }, disabled: !hasFilters && state.pv === DEFAULT_PV && state.sort === DEFAULTS.sort && state.dir === DEFAULTS.dir }} controls={(clearFilters) => (
       listBlocks.toolbar({
         search: { label: "Search accounts", value: state.q, onChange: (q) => setState({ q }) },
-        actions: <><AllFieldsLink object="account" /><ArchivedLink object="account" /></>,
+        actions: <><ListLinks object="account" /><ArchivedLink object="account" /></>,
         clearFilters,
         filters: [
           { key: "segment", label: "Segment", value: state.segment, onChange: (segment) => setState({ segment }), options: [

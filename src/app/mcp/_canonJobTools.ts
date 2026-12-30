@@ -15,11 +15,13 @@ import { api } from "../../../convex/_generated/api.js";
 import { MAX_PLAN_COMPANIES } from "../../../convex/lib/addRecords.ts";
 import { offerLines, offerProblem, type Offer } from "../../../convex/lib/calendar/offers.ts";
 import { withoutUnverifiedSums, type GroupsResponse } from "../../../convex/lib/objects/views.ts";
+import { savedViewHref } from "../../components/records/record-target.ts";
+import { siteUrl } from "../../lib/siteUrl.ts";
 import type { CanonTool, ToolRisk } from "./_canonTools.ts";
 import { allRejected, bulk, mayRefuse, orNothing, plan, ran, savedRows, type Refusal } from "./_outcome.ts";
 
 type Ref = FunctionReference<"query" | "mutation" | "action", "public">;
-type ConvexStep = { kind: "query" | "mutation" | "action"; ref: Ref; args: string; fixed?: Record<string, unknown>; result?: (value: unknown) => unknown; refused?: Refusal<never>; risk: ToolRisk };
+type ConvexStep = { kind: "query" | "mutation" | "action"; ref: Ref; args: string; fixed?: Record<string, unknown>; result?: (value: unknown, args: Record<string, unknown>) => unknown; refused?: Refusal<never>; risk: ToolRisk };
 /** `local`: answered by this server, from what it ships or from several reads. */
 type LocalStep = { kind: "local"; args: string; risk: "read"; run: (args: Record<string, unknown>, convex: ToolClient) => unknown };
 export type ToolClient = Pick<ConvexHttpClient, "query" | "mutation" | "action">;
@@ -59,10 +61,10 @@ async function call(convex: ToolClient, step: Step, args: Record<string, unknown
     return out;
   }
   if (step.kind === "local") return step.run(args, convex);
-  if (step.kind === "query") return convex.query(step.ref as never, args as never);
-  if (step.kind === "mutation") return convex.mutation(step.ref as never, args as never);
-  const value = await convex.action(step.ref as never, args as never);
-  return step.result ? step.result(value) : value;
+  const value = step.kind === "query" ? await convex.query(step.ref as never, args as never)
+    : step.kind === "mutation" ? await convex.mutation(step.ref as never, args as never)
+      : await convex.action(step.ref as never, args as never);
+  return step.result ? step.result(value, args) : value;
 }
 
 /** One tool over a set of named actions; the description lists each action's args. */
@@ -95,6 +97,8 @@ export function groupTool(name: string, summary: string, actions: Record<string,
 const ICP_SPEC = "{ market: { industries: string[] (Leadsforge values, lowercase), employeeBands: string[] (\"1-10\"…\"10001+\"), countries: string[] (ISO, lowercase; where the company is) }, persona: { levels, departments, titles: string[], countries?: string[] (ISO, lowercase; where the buyer is) }, exclude: { industries, countries, titles: string[] }, custom?: [{ slug (an account AI field), values?: string[] (option keys, \"true\"/\"false\", or exact text), min?, max? }] }";
 const ICP_OFFERING = "offering: { id, name, isDefault (follows the oldest unarchived offering), archived } or null if none is visible";
 const ICP_QUERY = "a query line (docs/icp-tree.md): space-separated key:value,value clauses. Company keys: industry (one of LinkedIn's industry names, words joined by -, e.g. software-development; an unknown one is refused with the closest names), size (\"1-10\"…\"10001+\"), country (ISO, lowercase), field.<account AI field slug>:<answers> or field.<slug>:min..max; -industry and -country exclude. A segment (not an ICP) also takes region (north-america, latin-america, europe, middle-east-africa, asia-pacific; not with country), city, owner (a member id, or none) and revenue (bands: 1m-10m, 50m+); -region and -owner exclude. Person keys, inside has(…) or on a persona: level (cxo, vp, head, director, manager, owner, founder, partner), dept (e.g. sales, revenue-operations), title (a word in the job title; quote phrases: title:\"chief revenue officer\"), -title (never), location. An ICP takes company keys and one has(…), its buyer (none: C-suite to Director). A segment narrows its parent's accounts: company keys, has(…) (someone like this works there) and -has(…) (no one like this does). A persona takes person keys only: the people to reach at its parent's accounts. Example ICP: industry:software-development size:201-500,501-1000 country:us has(level:vp,head dept:revenue-operations -title:intern)";
+/** The link that opens one saved list, for the person an agent made it for. */
+const viewUrl = (object: unknown, viewId: unknown) => `${siteUrl()}${savedViewHref(String(object), String(viewId))}`;
 const VIEW_SPEC = "{ filter: [{ field, op, value? }] (canon_list_records' grammar), sort?: { field, dir }, columns: [field apiName], layout: \"table\" | \"board\", group?: { field, bucket? } (a table: a picklist, owner, lookup, yes/no field, or a date by bucket \"day\" | \"week\" | \"month\" | \"quarter\" | \"year\"; a board: a picklist, no bucket) }";
 const TAM_FILTER = "filter?: { segmentId?, status?, ownerId?, minFit?, q?, icpId?, industry?: string[], country?: string[], employeeMin?, employeeMax?, sizeBand?: string[], region?: string[], traits?: { <segmentKey>: string[] } }";
 
@@ -301,10 +305,16 @@ export const canonJobTools: CanonTool[] = [
   ),
   groupTool(
     "canon_views",
-    "Saved views at /dashboard/records/<object> include filters, sorting, columns and an optionally grouped table or board. Private to their creator until shared with the workspace. `groups` reads an object's records grouped by one field with a count per group. Deal sums in cents require one visible currency for all priced deals. A null sum means the total is unavailable. Group by currency to see separate totals. A group's records are canon_list_records with the group's key added as a filter (eq the key, empty for null, or gte/lt the bucket's first day for a date).",
+    "Saved views are the lists a person keeps of an object's records: filters, sorting, columns and an optionally grouped table or board. Private to their creator until shared with the workspace. After you save one, give the person its url: it opens exactly that list. They also find it by name under Saved lists on Accounts, People and Opportunities. `groups` reads an object's records grouped by one field with a count per group. Deal sums in cents require one visible currency for all priced deals. A null sum means the total is unavailable. Group by currency to see separate totals. A group's records are canon_list_records with the group's key added as a filter (eq the key, empty for null, or gte/lt the bucket's first day for a date).",
     {
-      list: q(api.savedViews.list, "{ object }"),
-      create: m(api.savedViews.create, `{ object, name, shared: boolean, spec: ${VIEW_SPEC} } -> viewId`),
+      list: {
+        ...q(api.savedViews.list, "{ object } -> [{ _id, name, shared, mine, spec, url }]"),
+        result: (value, { object }) => (value as FunctionReturnType<typeof api.savedViews.list>).map((view) => ({ ...view, url: viewUrl(object, view._id) })),
+      },
+      create: {
+        ...m(api.savedViews.create, `{ object, name, shared: boolean, spec: ${VIEW_SPEC} } -> { viewId, url }`),
+        result: (viewId, { object }) => ({ viewId, url: viewUrl(object, viewId) }),
+      },
       update: m(api.savedViews.update, `{ viewId, name?, shared?, spec? } (its creator or an admin)`),
       remove: dangerous(m(api.savedViews.remove, "{ viewId } (its creator or an admin)")),
       groups: {

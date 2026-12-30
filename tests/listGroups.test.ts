@@ -226,9 +226,11 @@ test("an agent creates a board view with canon_views and reads grouped rows over
   const convex = { query: answer, mutation: answer, action: answer };
   const tool = canonTools.find((t) => t.name === "canon_views")!;
   const spec = { filter: [], columns: ["status"], layout: "board", group: { field: "status" } };
-  const viewId = await tool.run(convex as never, { action: "create", args: { object: "lead", name: "Leads by status", shared: false, spec } });
-  const views = plain(await tool.run(convex as never, { action: "list", args: { object: "lead" } })) as Array<{ _id: string; spec: unknown }>;
-  assert.deepEqual(views.map((v) => [v._id, v.spec]), [[viewId, spec]]);
+  const { viewId, url } = await tool.run(convex as never, { action: "create", args: { object: "lead", name: "Leads by status", shared: false, spec } }) as { viewId: string; url: string };
+  const opened = new URL(url);
+  assert.deepEqual([opened.pathname, opened.searchParams.get("view")], ["/dashboard/records/lead", viewId]);
+  const views = plain(await tool.run(convex as never, { action: "list", args: { object: "lead" } })) as Array<{ _id: string; spec: unknown; url: string }>;
+  assert.deepEqual(views.map((v) => [v._id, v.spec, v.url]), [[viewId, spec, url]]);
   const out = await groupRecords(convex as unknown as V1Client, "lead", new URLSearchParams([["field", "status"], ["filter", "ownerId:eq:users:avery"]]));
   assert.deepEqual(plain(out.body), { data: [{ key: "new", count: 1, sum: null }, { key: "working", count: 1, sum: null }], rows: 2, sum: null, summed: null, truncated: false });
 });
