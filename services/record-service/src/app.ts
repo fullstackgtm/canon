@@ -531,8 +531,10 @@ export function createApp(cfg: Config) {
       metrics.latencyMs.observe(ms, { route });
     }
   });
-  server.keepAliveTimeout = 65_000;
-  // Must exceed keepAliveTimeout, or a reused socket can be cut mid-request.
+  // Longer than Convex's backend keeps an idle connection (90 to 180 s), so it hangs up first. When we do, a request
+  // it sends at that moment gets no answer, and the person sees an error.
+  server.keepAliveTimeout = 200_000;
+  // How long a request may take to send its headers. Idle connections don't count towards it.
   server.headersTimeout = 66_000;
 
   const expireResearch = () => research.expire().catch((err) => console.error(JSON.stringify({ msg: "research expiry failed", err: String(err) })));
