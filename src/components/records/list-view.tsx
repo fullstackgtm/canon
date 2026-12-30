@@ -686,7 +686,7 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
             <button type="submit" disabled={contextWaiting || !naming.name.trim()} className={btn}>Save</button>
             <button type="button" onClick={() => setNaming(null)} className="text-xs text-muted-foreground hover:text-foreground">Cancel</button>
           </form>
-        ) : (
+        ) : desc.readable && (
           <button type="button" disabled={contextWaiting} onClick={() => setNaming({ name: "", shared: false })} className={btn}>Save as new view</button>
         )}
         {activeView?.mine && (

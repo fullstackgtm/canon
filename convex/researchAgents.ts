@@ -38,7 +38,7 @@ import { markAccountResearch } from "./onboarding";
 import { filterValidator, type ContactScope, type RunScope } from "./lib/scopeValidators";
 import { proposedFactValidator, scheduleReapply, submitProposalBatch } from "./canonGate";
 import { registerCustomField } from "./canon";
-import { listedDef, peopleFilterDefs } from "./savedViews";
+import { listedDef, peopleFilterDefs, visibleView } from "./savedViews";
 import { ID } from "./lib/canon/identity";
 import { dayColumnsOf, expandDayFilters } from "./lib/objects/views";
 import { actingAgent, ensureFieldAgent, fieldAgentView, ownerFactsOf, standing } from "./agents";
@@ -100,8 +100,8 @@ export async function resolveContactScope(ctx: QueryCtx, user: Doc<"users">, sco
     if (!ids.length) throw new ConvexError("Select at least one contact.");
     return { ids };
   }
-  const view = await ctx.db.get(scope.viewId);
-  if (!view || view.orgId !== user.orgId || view.object !== "contact" || !(view.shared || view.createdBy === user._id)) throw new ConvexError("View not found");
+  const view = await visibleView(ctx, user, scope.viewId);
+  if (view?.object !== "contact") throw new ConvexError("View not found");
   return { filter: expandDayFilters(view.spec.filter, dayColumnsOf(await listedDef(ctx, user.orgId, "contact"), await peopleFilterDefs(ctx, user.orgId, view.spec.filter))) };
 }
 

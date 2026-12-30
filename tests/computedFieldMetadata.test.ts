@@ -11,7 +11,7 @@ const customFields = [
 const spec = { filter: [{ field: "annualRevenue", op: "gt", value: 1 }, { field: "custom.fee", op: "gt", value: 1 }], sort: { field: "custom.total", dir: "desc" }, columns: ["name"], layout: "table" };
 function fixture(rules: ObjectRule[]) {
   const access = accessOf({ userId: "u", role: "rep", rules });
-  const modules = loadConvex(["objects.ts", "savedViews.ts", "audiences.ts", "lib/modules/recordSources.ts"], {
+  const modules = loadConvex(["objects.ts", "savedViews.ts", "audiences.ts", "researchAgents.ts", "lib/modules/recordSources.ts"], {
     "lib.ts": (real) => ({ ...real, getCurrentUser: async () => user, requireUser: async () => user }),
     "permissions.ts": (real) => ({ ...real, accessFor: async () => access }),
   });
@@ -41,6 +41,27 @@ test("unrestricted metadata and saved views keep computed fields and all clauses
   const [view] = await modules["savedViews.ts"].list.handler(ctx, { object: "account" });
   assert.equal(JSON.stringify(view.spec), JSON.stringify(spec));
   assert.equal(view.omittedClauses ?? 0, 0);
+});
+
+test("a role that can't read an object gets none of its saved lists, and can't save, change or run one", async () => {
+  const mine = { _id: "mine", orgId: "ws", object: "contact", name: "Mine", shared: false, createdBy: "u", spec: { filter: [], columns: ["fullName"], layout: "table" }, updatedAt: 1 };
+  for (const read of [false, true]) {
+    const { modules, ctx } = fixture([{ object: "contact", read }]);
+    const { list, create, update, remove } = modules["savedViews.ts"];
+    await ctx.db.insert("savedViews", mine);
+    const names = async (object: string) => (await list.handler(ctx, { object })).map((view: { name: string }) => view.name);
+    assert.deepEqual([...await names("contact")], read ? ["Mine"] : []);
+    assert.deepEqual([...await names("account")], ["Shared"], "another object's lists stay");
+    const { resolveContactScope } = modules["researchAgents.ts"] as unknown as { resolveContactScope: (...args: unknown[]) => Promise<unknown> };
+    const uses = [
+      () => create.handler(ctx, { object: "contact", name: "New", shared: false, spec: mine.spec }),
+      () => update.handler(ctx, { viewId: "mine", name: "Renamed" }),
+      () => resolveContactScope(ctx, user, { kind: "view", viewId: "mine" }),
+      () => remove.handler(ctx, { viewId: "mine" }),
+    ];
+    for (const use of uses) await (read ? use() : assert.rejects(use));
+    assert.deepEqual(ctx.db.rows("savedViews").map((view) => view.name).sort(), read ? ["New", "Shared"] : ["Mine", "Shared"]);
+  }
 });
 
 
