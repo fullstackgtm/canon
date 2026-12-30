@@ -13,6 +13,7 @@ import { integrationEnabled } from "./lib/integrationsAvailable";
 import { can } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type QueryCtx } from "./_generated/server";
+import { rehearseArg, trialCtx } from "./lib/rehearsal";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireUser } from "./lib";
@@ -283,7 +284,7 @@ export const enrollContext = internalQuery({
 
 /** Which of these contacts are in any active LinkedIn cadence, and which were ever in this one. */
 export const existingFor = internalQuery({
-  args: { orgId: v.id("organizations"), cadenceId: v.id("linkedinCadences"), contactIds: v.array(v.string()) },
+  args: { orgId: v.id("organizations"), cadenceId: v.optional(v.id("linkedinCadences")), contactIds: v.array(v.string()) },
   handler: async (ctx, args) => {
     const active: string[] = [];
     const inCadence: string[] = [];
@@ -375,8 +376,9 @@ export const previewEnroll = action({
 
 /** Enroll the audience. The caller names how many it expects (from the preview); a changed audience stops and asks for a new preview. */
 export const enroll = action({
-  args: { cadenceId: v.id("linkedinCadences"), audienceId: v.id("audiences"), expectToEnroll: v.number() },
-  handler: async (ctx, args): Promise<{ enrolled: number; skipped: number }> => {
+  args: { cadenceId: v.id("linkedinCadences"), audienceId: v.id("audiences"), expectToEnroll: v.number(), ...rehearseArg },
+  handler: async (real, { rehearse, ...args }): Promise<{ enrolled: number; skipped: number }> => {
+    const ctx = trialCtx(real, rehearse);
     await requireWritableAgent(ctx);
     const p = await plan(ctx, args.cadenceId, args.audienceId);
     if (p.caller.access?.preview) throw new ConvexError("Exit the read-only preview before enrolling.");

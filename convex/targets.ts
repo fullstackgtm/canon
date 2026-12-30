@@ -8,6 +8,7 @@
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery, query, type ActionCtx, type QueryCtx } from "./_generated/server";
+import { rehearseArg, trialCtx } from "./lib/rehearsal";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireCap, requireUser } from "./lib";
@@ -131,8 +132,10 @@ export const set = action({
      * year with no plan. A plan saved since refuses the save, in the same transaction that would write it.
      */
     expect: v.optional(v.union(v.number(), v.null())),
+    ...rehearseArg,
   },
-  handler: async (ctx, { expect, ...choices }): Promise<{ total: number; teams: Record<string, number>; reps: Record<string, number> }> => {
+  handler: async (real, { rehearse, expect, ...choices }): Promise<{ total: number; teams: Record<string, number>; reps: Record<string, number> }> => {
+    const ctx = trialCtx(real, rehearse);
     const caller = await requireCaller(ctx);
     if (!can(caller, "targets.set")) throw new ConvexError(refusal("targets.set"));
     if (!Number.isInteger(choices.year) || choices.year < 2000 || choices.year > 2100) throw new ConvexError("Give a year between 2000 and 2100");

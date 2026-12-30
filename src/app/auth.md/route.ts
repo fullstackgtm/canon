@@ -114,7 +114,8 @@ Store it as a secret. The approver can change access or revoke it in Settings > 
 List tools at GET \`${resource}/api/v1/tools\`. GET a tool by name for its schema.
 POST its arguments to the same URL. A 200 ran means the tool ran. Read value
 to see whether it applied changes, proposed them or queued work.
-For 202 pending, the call has yet to run. Follow next and confirm
+For 202 pending, the call has yet to run. If a person must approve it, Canon
+runs it when they do. Follow next, and confirm
 with the same token at POST \`${resource}/api/v1/tools/canon_approvals\`.
 A 422 tool_refused can include partial results.
 

@@ -16,6 +16,7 @@ function fake(deny: string[] = []) {
     if (name === "objects:describe") return { methods: ["merge", "undoMerge"].map(name => ({ name, allowed: true })) };
     if (name === "recordMerges:prepareUndo") return { object: "account", survivorId: "a" };
     if (name === "mcpApprovals:hold") return null;
+    if (name === "mcpApprovals:restMode") return "automatic";
     return { ok: true };
   };
   return { calls, client: { query: answer, mutation: answer, action: answer } as unknown as V1Client };
@@ -38,12 +39,29 @@ test("REST writes call the same functions, and a role refusal is a 403", async (
   await setDealRole(f.client, "s1", { contactId: "c1", role: "signer", reason: "sent the order form" });
   const logged = await logActivity(f.client, { object: "call", values: {}, targets: [{ object: "contact", id: "c1" }] });
   assert.deepEqual(f.calls.filter(c => c.name === "mcpApprovals:hold").map(c => (c.args as { action: string }).action), ["account_merge", "account_undo_merge"]);
-  assert.deepEqual(f.calls.filter(c => !["mcpApprovals:hold", "objects:describe", "recordMerges:prepareUndo"].includes(c.name)).map(c => c.name), [
+  assert.deepEqual(f.calls.filter(c => !["mcpApprovals:restMode", "mcpApprovals:hold", "objects:describe", "recordMerges:prepareUndo"].includes(c.name)).map(c => c.name), [
     "recordMerges:merge", "recordMerges:undo", "duplicates:dismiss", "associations:setParent", "dealCommittee:setRole", "activityTargets:logScoped",
   ]);
   assert.equal(logged.status, 201);
   const denied = fake(["recordMerges:merge"]);
   await assert.rejects(mergeRecords(denied.client, "account", { survivorId: "a", loserIds: ["b"] }), (e) => toV1Error(e).code === "forbidden");
+});
+
+test("a REST change that would be refused answers why, and nobody is asked", async () => {
+  const f = fake(), names: string[] = [];
+  const answer = async (ref: unknown, args: unknown): Promise<unknown> => {
+    const name = getFunctionName(ref as never);
+    names.push(name);
+    if (name === "mcpApprovals:restMode") return "browser";
+    if (name === "objects:callScoped") return { status: "conflict", id: "a", version: 2 };
+    return (f.client.query as unknown as typeof answer)(ref, args);
+  };
+  const client = { query: answer, mutation: answer, action: answer } as unknown as V1Client;
+  await assert.rejects(mergeRecords(client, "account", { survivorId: "a", loserIds: ["b"], picks: {} }), (e) => {
+    const error = toV1Error(e);
+    return error.code === "tool_refused" && /Nobody was asked[\s\S]*version 2/.test(error.message);
+  });
+  assert.ok(!names.includes("mcpApprovals:hold"));
 });
 
 test("canon_recipes, Customization's old tool name, still runs the same actions as canon_customization", async () => {

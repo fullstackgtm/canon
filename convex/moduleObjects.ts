@@ -6,6 +6,7 @@
 import { v, type Infer } from "convex/values";
 import { action, internalMutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
+import { rehearsalCtx, rehearseArg } from "./lib/rehearsal";
 import { moduleScope } from "./lib/modules/scope";
 import { admitRecords, admitV, scopeOrRefuse, written } from "./modules";
 import { callModuleMethod, describeModuleObject, listModuleRecords, readModuleRecord, requireModuleObject, type ModuleMethodResult } from "./lib/objects/moduleObjects";
@@ -38,9 +39,11 @@ const callFields = v.object(callArgs);
 
 /** Run a method, admitting the company and person refs an op names as modules.writeOp does. */
 export const call = action({
-  args: callArgs,
-  handler: (ctx, a: Infer<typeof callFields>): Promise<ModuleMethodResult> =>
-    a.method.startsWith("op:") ? admitRecords(ctx, (admit) => ctx.runMutation(internal.moduleObjects.apply, { ...a, admit })) : ctx.runMutation(internal.moduleObjects.apply, a),
+  args: { ...callArgs, ...rehearseArg },
+  handler: (real, { rehearse, ...a }: Infer<typeof callFields> & { rehearse?: boolean }): Promise<ModuleMethodResult> => {
+    const ctx = rehearse ? rehearsalCtx(real) : real;
+    return a.method.startsWith("op:") ? admitRecords(ctx, (admit) => ctx.runMutation(internal.moduleObjects.apply, { ...a, admit })) : ctx.runMutation(internal.moduleObjects.apply, a);
+  },
 });
 
 export const apply = internalMutation({

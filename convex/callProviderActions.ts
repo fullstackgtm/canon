@@ -7,6 +7,7 @@ import { requireCaller } from "./records";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { action, internalAction } from "./_generated/server";
+import { rehearseArg, trialCtx } from "./lib/rehearsal";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { decryptFromStorage } from "./lib/tokenHelpers";
@@ -41,13 +42,17 @@ type NormalizedProviderCall = {
 };
 
 export const syncProvider = action({
-  args: { provider: callProviderValidator },
-  handler: async (ctx, args): Promise<{ calls: number; insights: number }> => {
+  args: { provider: callProviderValidator, ...rehearseArg },
+  handler: async (real, { rehearse, ...args }): Promise<{ calls: number; insights: number }> => {
+    const ctx = trialCtx(real, rehearse);
     const user = await requireCaller(ctx);
     if (!can(user, "integrations.manage")) throw new ConvexError(refusal("integrations.manage"));
     await ctx.runQuery(internal.permissions.requireUnrestrictedCaller, { what: "call sync" });
 
     if (args.provider === "granola" && await agentClientOf(ctx)) throw new ConvexError("Only a person can request an extra Granola sync.");
+    if (rehearse && !(await ctx.runQuery(internal.callProviders.getIntegration, { orgId: user.orgId as Id<"organizations">, provider: args.provider }))?.isActive) {
+      throw new ConvexError(`No active ${providerLabel(args.provider)} integration`);
+    }
     return syncProviderForOrg(ctx, user.orgId as Id<"organizations">, args.provider, "manual");
   },
 });

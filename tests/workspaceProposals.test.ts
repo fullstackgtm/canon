@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
+import { CLAIMED } from "../convex/lib/mcpApproval.ts";
 
 const ORG = "organizations:org";
 const OTHER = "organizations:other";
@@ -242,4 +243,13 @@ test("a member approves a change set of their own held calls through mcpApproval
   await as(w, AVERY);
   assert.equal((await proposals.approve.handler(w.actionCtx, { id })).status, "approved");
   assert.equal((await row(w, held)).status, "approved", "approved, not run: its connection claims and runs it once");
+  // The change set says what came of the call, not that it was approved.
+  const shown = async () => { const set = await proposals.get.handler(w.ctx, { id }); return [set.status, set.items[0].status, (await proposals.list.handler(w.ctx, {})).find((s: { _id: string }) => s._id === id).status]; };
+  assert.deepEqual(await shown(), ["partially_applied", "pending", "partially_applied"]);
+  await w.db.patch(held, { status: "executed", result: CLAIMED });
+  assert.deepEqual(await shown(), ["partially_applied", "pending", "partially_applied"], "no result yet is not applied");
+  await w.db.patch(held, { result: "Execution failed: Record not found" });
+  assert.deepEqual(await shown(), ["partially_applied", "failed", "partially_applied"]);
+  await w.db.patch(held, { result: '{"status":"archived"}' });
+  assert.deepEqual(await shown(), ["approved", "applied", "approved"]);
 });

@@ -13,6 +13,7 @@ import { requireWritableAgent } from "./agentIdentityData";
 import { salesforceUrl } from "./lib/salesforceUrl.ts";
 import { ConvexError, v } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
+import { rehearseArg, trialCtx } from "./lib/rehearsal";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { hubspot as hubspotGet } from "./enrichFreeFill";
@@ -654,8 +655,9 @@ const WRITE_PAGE = 500;
  * apply makes. Nothing is written to a CRM. The page shows the saved run again after a reload or a visit elsewhere.
  */
 export const preview = action({
-  args: { id: v.id("fieldConsolidations") },
-  handler: async (ctx, args): Promise<Id<"fieldConsolidationRuns">> => {
+  args: { id: v.id("fieldConsolidations"), ...rehearseArg },
+  handler: async (real, { rehearse, ...args }): Promise<Id<"fieldConsolidationRuns">> => {
+    const ctx = trialCtx(real, rehearse);
     await requireWritableAgent(ctx);
     const s = await setup(ctx, args.id);
     if (!s.destinations.length) throw new ConvexError("Add a destination first: a column the field writes or shadows.");

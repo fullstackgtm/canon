@@ -16,6 +16,7 @@ import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { agentClientOf, getCurrentUser, requireUser, storedAgentName } from "./lib";
 import { can } from "./lib/capabilities";
+import { CLAIMED, heldFailure } from "./lib/mcpApproval";
 import { objectForTarget } from "./lib/pageLayers";
 import { methodOf } from "./lib/objects/methods";
 import { parseModuleMethod, parseModuleObject } from "../modules/kernel/objects.ts";
@@ -210,12 +211,34 @@ export const list = query({
     }
     const sorted = [...rows.values()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, LISTED);
     return await Promise.all(sorted.map(async (row) => ({
-      _id: row._id, title: row.title, summary: row.summary, status: row.status, createdBy: row.createdBy, creatorName: await nameOf(ctx, row.createdBy),
+      _id: row._id, title: row.title, summary: row.summary,
+      status: row.status !== "approved" ? row.status : shownStatus(row.status, await Promise.all(row.items.map(async (item) =>
+        item.kind === "mcp_approval" ? { ...item, ...callOutcome(item, await ctx.db.get(item.approvalId), user) } : item))), createdBy: row.createdBy, creatorName: await nameOf(ctx, row.createdBy),
       isOwn: row.createdBy === user._id, itemCount: row.items.length, selectedCount: row.items.filter((i) => i.selected).length,
       kinds: [...new Set(row.items.map((i) => i.kind))], createdAt: row.createdAt, updatedAt: row.updatedAt,
     })));
   },
 });
+
+/**
+ * What became of a held call this change set approved: approving it is not yet running it, and it can fail when it runs
+ * (src/app/api/approvals/run). Why it failed is for the member whose call it is.
+ */
+function callOutcome(item: ProposalItem, row: Doc<"pendingActions"> | null, viewer: Doc<"users">): Pick<ProposalItem, "status" | "detail"> {
+  if (item.kind !== "mcp_approval" || item.status !== "applied" || !row) return { status: item.status, detail: item.detail };
+  const own = row.userId === viewer._id;
+  if (row.status === "executed") {
+    if (row.result === CLAIMED) return { status: "pending", detail: "It started, and Canon has no result yet. If that stays so, ask the agent what came of it before anyone sends it again." };
+    const failure = heldFailure(row.result);
+    return failure === null ? { status: "applied", detail: undefined } : { status: "failed", detail: own ? `It did not work. ${failure}`.slice(0, DETAIL_MAX) : "It did not work." };
+  }
+  if (row.status === "denied") return { status: "failed", detail: "The approval was taken back. Nothing ran." };
+  if (row.status === "expired" || row.expiresAt <= Date.now()) return { status: "failed", detail: "It expired before it ran." };
+  return { status: "pending", detail: "Approved, not run yet. Run it under Settings, Approvals." };
+}
+/** A settled change set whose approved calls did not all run is only partly applied. */
+const shownStatus = (status: Proposal["status"], items: readonly Pick<ProposalItem, "selected" | "status">[]) =>
+  status === "approved" && items.some((i) => i.selected && i.status !== "applied") ? "partially_applied" as const : status;
 
 /** Each item as it stands now, read from the change it wraps. */
 async function hydrate(ctx: QueryCtx, viewer: Doc<"users">, agent: string | null, item: ProposalItem) {
@@ -238,7 +261,7 @@ async function hydrate(ctx: QueryCtx, viewer: Doc<"users">, agent: string | null
   const expired = row.expiresAt <= Date.now() && (row.status === "pending" || row.status === "approved");
   const args = JSON.stringify(row.args ?? {}, null, 2);
   return {
-    ...item,
+    ...item, ...callOutcome(item, row, viewer),
     live: {
       exists: true as const, status: expired ? "expired" : row.status, tool: row.tool, action: row.action ?? null, ownerName: await nameOf(ctx, row.userId),
       agentName: await storedAgentName(ctx, row.orgId, row.userId, row.clientId),
@@ -260,7 +283,7 @@ export const get = query({
     const decider = isDecider(user) && !agent;
     const items = await Promise.all(row.items.map((item) => hydrate(ctx, user, agent, item)));
     return {
-      ...row, creatorName: await nameOf(ctx, row.createdBy), decidedByName: row.decidedBy ? await nameOf(ctx, row.decidedBy) : null,
+      ...row, status: shownStatus(row.status, items.filter(item => item !== null)), creatorName: await nameOf(ctx, row.createdBy), decidedByName: row.decidedBy ? await nameOf(ctx, row.decidedBy) : null,
       items: items.filter(item => item !== null),
       viewer: {
         isCreator: creator, mayDecide: decider && OPEN.has(row.status),
@@ -336,7 +359,7 @@ async function applyItem(ctx: ActionCtx, item: ProposalItem, may: { mayPromote: 
     return { status: "applied", detail: "Rule approved; it acts as you from now on." };
   }
   await ctx.runMutation(api.mcpApprovals.decide, { id: item.approvalId, approve: true });
-  return { status: "applied", detail: "Approved. It runs once, when the connection that asked for it claims it." };
+  return { status: "applied", detail: "Approved." };
 }
 
 /**

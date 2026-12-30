@@ -14,6 +14,7 @@ import { requestCompanyFill } from "./lib/companyFillWake";
 import { ConvexError, v } from "convex/values";
 import { requireWritableAgent } from "./agentIdentityData";
 import { action, internalAction, internalMutation, internalQuery, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { rehearseArg, trialCtx } from "./lib/rehearsal";
 import { bulkWaker } from "./lib/heldWakes";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -63,8 +64,9 @@ async function readerOf(ctx: QueryCtx): Promise<{ orgId: Id<"organizations">; wh
 // ───────────────────────────── Public API ─────────────────────────────
 
 export const start = action({
-  args: { objects: v.optional(v.array(v.string())) },
-  handler: async (ctx, args): Promise<{ jobId: Id<"sfImportJobs"> }> => {
+  args: { objects: v.optional(v.array(v.string())), ...rehearseArg },
+  handler: async (real, { rehearse, ...args }): Promise<{ jobId: Id<"sfImportJobs"> }> => {
+    const ctx = trialCtx(real, rehearse);
     await requireWritableAgent(ctx);
     const caller = await ctx.runQuery(internal.salesforceImport.importCaller, {});
     if (!caller) throw new ConvexError("Not authenticated");

@@ -6,6 +6,7 @@ import { signEmailState, verifyEmailState } from "../convex/lib/email/state.ts";
 import { signState } from "../convex/lib/linkedin/state.ts";
 import { createUnipileClient, inThread, mailAccountOf } from "../convex/lib/linkedin/unipile.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
+import { rehearsalOf, rehearsed } from "../convex/lib/rehearsal.ts";
 
 test("Google, Microsoft and IMAP accounts are mail accounts, each with the address it sends from", () => {
   assert.deepEqual(
@@ -279,7 +280,7 @@ test("times offered stay the ones the buyer has until newer ones are known to ha
 });
 
 /** Ada's mailbox with Sam's reply waiting in it: what each email or draft she writes was posted as, by the id it continues. */
-async function answering(o: { mails?: unknown[] | Error; refuse?: string; subject?: string; accountId?: string; action?: "sendToContact" | "draftToContact"; from?: string | null; /** A colleague of theirs answered later, under the same subject. */ colleague?: boolean; /** The reply the message box shows. */ reply?: string | { messageId: string; from: string } | null; /** They wrote again since, to the second mailbox. */ again?: boolean; /** An own mailbox, not one linked through Unipile. */ own?: boolean } = {}) {
+async function answering(o: { mails?: unknown[] | Error; refuse?: string; subject?: string; accountId?: string; action?: "sendToContact" | "draftToContact"; from?: string | null; /** A colleague of theirs answered later, under the same subject. */ colleague?: boolean; /** The reply the message box shows. */ reply?: string | { messageId: string; from: string } | null; /** They wrote again since, to the second mailbox. */ again?: boolean; /** An own mailbox, not one linked through Unipile. */ own?: boolean; /** Tried before a person is asked to approve it. */ rehearse?: boolean } = {}) {
   const posts: Array<string | null> = [], asked: string[] = [];
   const post = async (_account: string, { replyTo = null }: { replyTo?: string | null }) => {
     posts.push(replyTo);
@@ -303,10 +304,22 @@ async function answering(o: { mails?: unknown[] | Error; refuse?: string; subjec
   });
   const ctx = { db, auth: { getUserIdentity: async () => null }, scheduler: { runAfter: async () => undefined } };
   const run = (ref: unknown, args: unknown) => M["emailAccounts.ts"][String(ref).split(".").pop()!].handler(ctx, args);
+  if (o.rehearse) {
+    const changes: string[] = [];
+    // The real rollback is Convex's: here the change itself is left out.
+    const runMutation = async (_ref: unknown, { fn }: { fn: string }) => { changes.push(fn); throw rehearsed({}); };
+    const error = await M["emailActions.ts"].sendToContact.handler({ runQuery: run, runMutation, storage: {} }, { accountId: "mail", contactId: "sam", subject: o.subject ?? "Re: Pilot", body: "Here it is.", rehearse: true }).then(() => null, (e: unknown) => e);
+    return [rehearsalOf(error) ? "would run" : (error as { data?: unknown }).data, posts, changes.length] as const;
+  }
   const { threaded } = await M["emailActions.ts"][o.action ?? "sendToContact"].handler({ runQuery: run, runMutation: run, storage: {} }, { accountId: o.accountId ?? "mail", contactId: "sam", subject: o.subject ?? "Re: Pilot", body: "Here it is.", ...("reply" in o ? { reply: o.reply } : {}) });
   return [threaded, posts, asked.length];
 }
 const mailOf = (id: string, from: string) => ({ id: `u-${id}`, provider_id: id, message_id: "<r1@buyer.example>", date: "2026-12-01T10:00:00Z", role: "inbox", folders: ["INBOX"], subject: "Re: Pilot", from_attendee: { identifier: from }, to_attendees: [{ identifier: "ada@acme.example" }], body_plain: "Send me something." });
+
+test("an email tried before a person is asked says why it can't go, and never goes", async () => {
+  assert.deepEqual(await answering({ rehearse: true }), ["would run", [], 1]);
+  assert.deepEqual(await answering({ rehearse: true, subject: " " }), ["Write a subject.", [], 0]);
+});
 
 test("an answer goes on in the thread of the buyer's email as the mailbox has it now, and once as a new email when it can't", async () => {
   // Anyone who was on an email can send another under its Message-ID: only the one its writer sent is continued.

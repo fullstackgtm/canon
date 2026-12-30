@@ -100,7 +100,8 @@ record routes also use 202 for a `started` job or a `proposed` change, so
 check the top-level `status` on those routes.
 
 For `pending`, keep `pendingActionId` and follow `next`. In `browser` mode, ask the
-person to approve in **Settings → Approvals** first. HTTP uses browser approval
+person to approve in **Settings → Approvals**. Canon runs the call as soon as
+they do, and your confirm then returns its answer. HTTP uses browser approval
 when the policy asks for form elicitation. In `agent` mode you can confirm
 directly. Send only the ID, using the same paired token that made the call.
 

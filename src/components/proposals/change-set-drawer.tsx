@@ -14,6 +14,7 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
 import type { ViewerClient } from "@/lib/viewer-session";
+import { runApproval, runText } from "@/lib/run-approval";
 import { viewerToast } from "@/lib/viewer-toast";
 import { cn } from "@/lib/utils";
 
@@ -121,6 +122,13 @@ function ChangeSetBody({ id, onClose }: { id: Id<"workspaceProposals">; onClose:
                 onClick={() => decide(async (client) => {
                   const result = await client.action(api.workspaceProposals.approve, { id });
                   if (result.status === "submitted") throw new Error("Nothing applied: each item says why.");
+                  const failed: string[] = [];
+                  for (const item of set.items) {
+                    if (item.kind !== "mcp_approval" || result.items.find((i) => i.id === item.id)?.status !== "applied" || item.status !== "pending") continue;
+                    const run = await client.step((signal) => runApproval(item.approvalId, signal));
+                    if (run.status !== "ran") failed.push(runText(run, item.summary, "the agent that sent it"));
+                  }
+                  if (failed.length) throw new Error(failed.join(" "));
                 }, chosen === 1 ? "Applied 1 change" : `Applied ${chosen} changes`)}>
                 {busy && <Loader2 className="size-3.5 animate-spin" />} Approve &amp; apply {chosen} {chosen === 1 ? "item" : "items"}
               </button>

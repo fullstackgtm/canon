@@ -20,6 +20,7 @@ import { memberInOrg, userBelongsToOrg } from "./lib";
 import { ConvexError, v, type Infer } from "convex/values";
 import type { FunctionReturnType } from "convex/server";
 import { action, internalMutation, internalQuery, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { rehearseArg, trialCtx } from "./lib/rehearsal";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { callerClient, requireCaller } from "./records";
@@ -399,8 +400,8 @@ export const setDraft = action({
 });
 
 export const removeStep = action({
-  args: { streamId: v.string(), stepId: v.id("dealPlaySteps") },
-  handler: (ctx, { streamId, stepId }): Promise<null> => changePlay(ctx, streamId, { op: "removeStep", stepId }),
+  args: { streamId: v.string(), stepId: v.id("dealPlaySteps"), ...rehearseArg },
+  handler: (ctx, { rehearse, streamId, stepId }): Promise<null> => changePlay(trialCtx(ctx, rehearse), streamId, { op: "removeStep", stepId }),
 });
 
 // ───────────────────────────── The control plane ─────────────────────────────
@@ -1126,8 +1127,9 @@ export const playCadence = internalQuery({
  * worker sends within the sender's limits, window and warm-up, and the first LinkedIn touch completes the step.
  */
 export const queueLinkedin = action({
-  args: { streamId: v.string(), stepId: v.id("dealPlaySteps"), senderAccountId: v.id("linkedinAccounts") },
-  handler: async (ctx, args): Promise<{ cadenceId: Id<"linkedinCadences"> }> => {
+  args: { streamId: v.string(), stepId: v.id("dealPlaySteps"), senderAccountId: v.id("linkedinAccounts"), ...rehearseArg },
+  handler: async (real, { rehearse, ...args }): Promise<{ cadenceId: Id<"linkedinCadences"> }> => {
+    const ctx = trialCtx(real, rehearse);
     const caller = await requireCaller(ctx);
     if (!may(caller.access, "deal", "edit")) throw new ConvexError("Your role cannot edit deal records");
     const orgId = caller.orgId as Id<"organizations">;
@@ -1143,6 +1145,10 @@ export const queueLinkedin = action({
     if (!person.linkedinUrl || !publicIdentifier) throw new ConvexError(`${person.name} has no LinkedIn profile URL in Canon`);
     // The play's cadence on this sender, made on first use.
     let cadenceId = await ctx.runQuery(internal.dealPlays.playCadence, { orgId, streamId: args.streamId, senderAccountId: args.senderAccountId });
+    const queued = `${person.name} is already in a LinkedIn cadence, or was already queued from this play`;
+    // Asked before a cadence is made for them, so a refusal leaves none behind.
+    const existing: { active: string[]; inCadence: string[] } = await ctx.runQuery(internal.linkedinCadences.existingFor, { orgId, contactIds: [person.contactId], ...(cadenceId ? { cadenceId } : {}) });
+    if (existing.active.length || existing.inCadence.length) throw new ConvexError(queued);
     if (!cadenceId) {
       cadenceId = await ctx.runMutation(api.linkedinCadences.create, {
         name: `Play · ${plane.deal.name}`.slice(0, NAME_MAX), senderAccountId: args.senderAccountId,
@@ -1156,7 +1162,7 @@ export const queueLinkedin = action({
       cadenceId, userId: caller.userId as Id<"users">, at: Date.now(), playStep: { streamId: args.streamId, stepId: step.id },
       candidates: [{ contactId: person.contactId, contactName: person.name, linkedinUrl: person.linkedinUrl, publicIdentifier, vars: { fullName: person.name, [PLAY_MESSAGE_VAR]: step.draft.body } }],
     });
-    if (!out.inserted) throw new ConvexError(`${person.name} is already in a LinkedIn cadence, or was already queued from this play`);
+    if (!out.inserted) throw new ConvexError(queued);
     return { cadenceId };
   },
 });

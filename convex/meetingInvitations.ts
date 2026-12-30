@@ -6,6 +6,7 @@
  */
 import { ConvexError, v, type ObjectType } from "convex/values";
 import { action, internalMutation, internalQuery, type ActionCtx, type QueryCtx } from "./_generated/server";
+import { rehearseArg, trialCtx } from "./lib/rehearsal";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { rowsById } from "./associations";
@@ -143,8 +144,9 @@ export const look = action({
 
 /** Send one email `look` gave, exactly as it was shown and from the mailbox it named: when either changed since, nothing goes. */
 export const send = action({
-  args: { ...lookArgs, accountId: v.id("emailAccounts"), to: v.string(), subject: v.string(), body: v.string() },
-  handler: async (ctx, { to, subject, body, ...args }): Promise<{ ok: true }> => {
+  args: { ...lookArgs, accountId: v.id("emailAccounts"), to: v.string(), subject: v.string(), body: v.string(), ...rehearseArg },
+  handler: async (real, { rehearse, to, subject, body, ...args }): Promise<{ ok: true }> => {
+    const ctx = trialCtx(real, rehearse);
     const caller = await requireCaller(ctx);
     const { steps, dealId, version } = await lookFor(ctx, caller, args);
     const found = steps.find((s) => s.step.to === to);

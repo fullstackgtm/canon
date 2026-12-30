@@ -112,6 +112,7 @@ import { versionedPage } from "./lib/modules/pageVersions";
 import { pageParts } from "../modules/kernel/pageVersion.ts";
 import { interfaceChoice, interfaceProviders, resolveInterface } from "./lib/modules/interfaceChoices";
 import { sha256 } from "./lib/modules/shares";
+import { rehearsalCtx, rehearseArg } from "./lib/rehearsal";
 
 const ERRORS_SHOWN = 8;
 /** A module's server bundle: one ESM file, as the module kit's build (modules/kernel/tools/build.ts) writes it. */
@@ -639,8 +640,11 @@ export const op = mutation({
 
 /** Admit new record refs through the record service; the original op mutation stays callable by older clients. */
 export const writeOp = action({
-  args: opArgs,
-  handler: (ctx, a): Promise<OpResult> => admitRecords(ctx, (admit) => ctx.runMutation(internal.modules.applyOp, { ...a, admit })),
+  args: { ...opArgs, ...rehearseArg },
+  handler: (real, { rehearse, ...a }): Promise<OpResult> => {
+    const ctx = rehearse ? rehearsalCtx(real) : real;
+    return admitRecords(ctx, (admit) => ctx.runMutation(internal.modules.applyOp, { ...a, admit }));
+  },
 });
 type OpResult = Awaited<ReturnType<ModuleScope["op"]>>;
 

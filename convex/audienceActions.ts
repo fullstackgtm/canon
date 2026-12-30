@@ -14,6 +14,7 @@ import { integrationFetch } from "./lib/integrationHttp";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
+import { rehearseArg, rehearsed, trialCtx } from "./lib/rehearsal";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { callerClient, clientFor } from "./records";
@@ -289,8 +290,9 @@ export const exportViewCsv = action({
 
 /** Add the audience's new contacts to a sequencer campaign. Repeating it adds only contacts not yet sent there. */
 export const push = action({
-  args: { audienceId: v.id("audiences"), campaignId: v.string(), expectToSend: v.number(), provider: v.optional(sequencerId) },
-  handler: async (ctx, args): Promise<PushResult & { target: string }> => {
+  args: { audienceId: v.id("audiences"), campaignId: v.string(), expectToSend: v.number(), provider: v.optional(sequencerId), ...rehearseArg },
+  handler: async (real, { rehearse, ...args }): Promise<PushResult & { target: string }> => {
+    const ctx = trialCtx(real, rehearse);
     await requireWritableAgent(ctx);
     const caller = await requireIntegrations(ctx);
     const provider = args.provider ?? "instantly";
@@ -300,6 +302,8 @@ export const push = action({
     const now = await previewPush(provider, contacts, args.campaignId, ports);
     if (now.toSend !== args.expectToSend) throw new ConvexError(`The audience changed: ${now.toSend} contacts would be sent, not ${args.expectToSend}. Preview again.`);
     const client = await sequencerFor(ctx, caller.orgId, provider);
+    // The next step reaches the sequencer.
+    if (rehearse) throw rehearsed();
     const result = await viaSequencer(() => pushTo({ provider, contacts, campaignId: args.campaignId, client, ports }));
     return { ...result, target: targetOf(provider, args.campaignId) };
   },

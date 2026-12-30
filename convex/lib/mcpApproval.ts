@@ -121,3 +121,18 @@ export function approvalArgsJson(value: unknown): string {
   return JSON.stringify(value, (_key, item) => item && typeof item === "object" && !Array.isArray(item)
     ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
 }
+
+/** What a call that started has as its result until mcpApprovals.finish saves one: it may still run, or its answer was lost. */
+export const CLAIMED = "Execution claimed; result not yet available. Do not retry the original operation without checking its state.";
+
+/** Why an executed call did not do what was approved, from what mcpApprovals.finish saved; null when it did, or no result is in (CLAIMED). */
+export function heldFailure(result: string | undefined): string | null {
+  const failed = /^(?:Execution failed|Not run): ([\s\S]*)$/.exec(result ?? "");
+  if (failed) return failed[1]!;
+  if (!result?.startsWith('{"refused":"')) return null;
+  try {
+    return String((JSON.parse(result) as { refused: unknown }).refused);
+  } catch {
+    return "It was refused.";
+  }
+}

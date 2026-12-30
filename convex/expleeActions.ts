@@ -8,6 +8,7 @@ import { requireWritableAgent } from "./agentIdentityData";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
+import { rehearseArg, rehearsed } from "./lib/rehearsal";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { clientFor } from "./records";
@@ -51,10 +52,12 @@ export const connect = action({
 
 type SyncSummary = Pick<HotLeadSync, "imported" | "already"> & { skipped: number };
 
+const NOT_CONNECTED = "Explee is not connected. Add your API key in Integrations.";
+
 /** A poll's summary, or why there was none. A failure is also recorded on the integration for the card. */
 async function runSync(ctx: ActionCtx, orgId: Id<"organizations">): Promise<SyncSummary | { error: string }> {
   const state = await ctx.runQuery(internal.explee.syncState, { orgId });
-  if (!state) return { error: "Explee is not connected. Add your API key in Integrations." };
+  if (!state) return { error: NOT_CONNECTED };
   try {
     const client = createExpleeClient({ apiKey: await decryptFromStorage(state.apiKey), fetchImpl: twinFetch });
     const records = clientFor(ctx);
@@ -102,12 +105,14 @@ export const tick = internalAction({
 
 /** "Check now" on the integration card. */
 export const syncNow = action({
-  args: {},
-  handler: async (ctx): Promise<SyncSummary> => {
+  args: rehearseArg,
+  handler: async (ctx, { rehearse }): Promise<SyncSummary> => {
     await requireWritableAgent(ctx);
     const caller = await requireMember(ctx);
     if (!can(caller, "integrations.manage")) throw new ConvexError(refusal("integrations.manage"));
     await ctx.runQuery(internal.permissions.requireUnrestrictedCaller, { what: "the Explee hot-lead sync" });
+    // The next step reads Explee.
+    if (rehearse) throw await ctx.runQuery(internal.explee.syncState, { orgId: caller.orgId }) ? rehearsed() : new ConvexError(NOT_CONNECTED);
     const r = await runSync(ctx, caller.orgId);
     if ("error" in r) throw new ConvexError(r.error);
     return r;

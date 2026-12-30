@@ -12,6 +12,7 @@ import * as runs from "../convex/lib/plays/runs.ts";
 import * as playState from "../convex/lib/plays/state.ts";
 import * as intake from "../convex/lib/conversations/intake.ts";
 import * as recipes from "../convex/lib/recipes.ts";
+import * as rehearsal from "../convex/lib/rehearsal.ts";
 import * as recipeRuntime from "../convex/lib/recipeRuntime.ts";
 import * as integrations from "../convex/lib/integrationsAvailable.ts";
 import * as registry from "../recipes/index.ts";
@@ -33,7 +34,7 @@ const stubs: Record<string, unknown> = {
   "convex/values": values,
   "./_generated/server": { action: register, internalMutation: register, internalQuery: register },
   "./_generated/api": { api: {}, internal: { dealPlays: { load: "load", apply: "apply" }, dealCommittee: { dealPeople: "dealPeople" } } },
-  "./agentIdentityData": {},
+  "./agentIdentityData": {}, "./lib/rehearsal": rehearsal,
   "./records": { requireCaller: async () => caller, callerClient: () => ({}) },
   "./lib": { memberInOrg: async (_ctx: unknown, id: string, orgId: string) => id === user._id && orgId === user.orgId ? user : null },
   "./lib/access": { seesDealCompany: () => true, may: () => true, isRestricted: () => false },

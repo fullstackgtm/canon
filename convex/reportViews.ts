@@ -1,6 +1,7 @@
 import { requireWritableAgent } from "./agentIdentityData";
 import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
+import { rehearseArg, trialCtx } from "./lib/rehearsal";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { getCurrentUser, requireUser } from "./lib";
@@ -15,7 +16,7 @@ const snapshot = { title: v.string(), headers: v.array(v.string()), rows: v.arra
 async function policy(ctx: QueryCtx, orgId: Id<"organizations">) {
   return (await ctx.db.query("reportViewPolicies").withIndex("by_orgId", q => q.eq("orgId", orgId)).unique())?.publicSharing ?? "admins";
 }
-async function context(ctx: QueryCtx, reportId: Id<"reports">, viewId?: Id<"reportViews">) {
+async function context(ctx: QueryCtx, reportId: Id<"reports">, asked: "workspace" | "public", viewId?: Id<"reportViews">) {
   const user = await requireUser(ctx);
   const access = await accessFor(ctx, user);
   if (access.preview) throw new ConvexError(`You are viewing as ${access.preview.asName}: changes are off until you exit the preview`);
@@ -23,12 +24,14 @@ async function context(ctx: QueryCtx, reportId: Id<"reports">, viewId?: Id<"repo
   if (!report || report.orgId !== user.orgId || (!report.shared && report.createdBy !== user._id) || report.module?.moduleId !== "@canon/reports") throw new ConvexError("Report not found");
   const view = viewId ? await ctx.db.get(viewId) : null;
   if (viewId && (!view || view.orgId !== user.orgId || view.reportId !== reportId || view.revokedAt !== undefined || (view.createdBy !== user._id && user.role !== "admin"))) throw new ConvexError("View not found");
-  return { user, report, view };
+  const vis = view?.visibility ?? asked;
+  if (vis === "public" && user.role !== "admin" && await policy(ctx, user.orgId) !== "members") throw new ConvexError("Only admins may share publicly");
+  return { user, report, view, vis };
 }
 export const buildContext = internalQuery({
-  args: { reportId: v.id("reports"), viewId: v.optional(v.id("reportViews")) },
+  args: { reportId: v.id("reports"), visibility, viewId: v.optional(v.id("reportViews")) },
   handler: async (ctx, a) => {
-    const { report, view } = await context(ctx, a.reportId, a.viewId);
+    const { report, view } = await context(ctx, a.reportId, a.visibility, a.viewId);
     const org = await ctx.db.get(report.orgId);
     return { report, version: view?.version ?? 0, currency: currencyCode(org?.defaultCurrency) };
   },
@@ -36,9 +39,7 @@ export const buildContext = internalQuery({
 export const publish = internalMutation({
   args: { reportId: v.id("reports"), viewId: v.optional(v.id("reportViews")), visibility, tokenHash: v.string(), expectedVersion: v.number(), expectedReport: v.string(), snapshot: v.object(snapshot) },
   handler: async (ctx, a) => {
-    const { user, report, view } = await context(ctx, a.reportId, a.viewId);
-    const vis = view?.visibility ?? a.visibility;
-    if (vis === "public" && user.role !== "admin" && await policy(ctx, user.orgId) !== "members") throw new ConvexError("Only admins may share publicly");
+    const { user, report, view, vis } = await context(ctx, a.reportId, a.visibility, a.viewId);
     if (JSON.stringify(report) !== a.expectedReport || (view?.version ?? 0) !== a.expectedVersion) throw new ConvexError("The report or view changed. Try again.");
     if (JSON.stringify(a.snapshot).length > 250_000) throw new ConvexError("This snapshot is too large. Add report filters first.");
     if (!view && (await ctx.db.query("reportViews").withIndex("by_orgId_reportId", q => q.eq("orgId", user.orgId).eq("reportId", report._id)).take(100)).length >= 100) throw new ConvexError("This report already has 100 views. Refresh an existing view instead.");
@@ -50,10 +51,11 @@ export const publish = internalMutation({
   },
 });
 export const create = action({
-  args: { reportId: v.id("reports"), visibility, viewId: v.optional(v.id("reportViews")) },
-  handler: async (ctx, a): Promise<{ viewId: Id<"reportViews">; path: string | null }> => {
+  args: { reportId: v.id("reports"), visibility, viewId: v.optional(v.id("reportViews")), ...rehearseArg },
+  handler: async (real, { rehearse, ...a }): Promise<{ viewId: Id<"reportViews">; path: string | null }> => {
+    const ctx = trialCtx(real, rehearse);
     await requireWritableAgent(ctx);
-    const c = await ctx.runQuery(internal.reportViews.buildContext, { reportId: a.reportId, viewId: a.viewId });
+    const c = await ctx.runQuery(internal.reportViews.buildContext, a);
     const run = await ctx.runAction(api.modules.report, { module: "@canon/reports", reportId: a.reportId });
     if (run.behind) throw new ConvexError("The report is still syncing. Try again shortly.");
     const fields = run.fields;
