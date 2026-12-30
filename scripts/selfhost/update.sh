@@ -378,7 +378,13 @@ find_release() { # sets $to, $to_name and $newest, or exits when there is nothin
 "
   done
   [ "$ignored" -eq 0 ] || warn "Ignored $ignored release tag(s) that are not signed with the pinned key."
-  if [ -z "$list" ]; then say "Canon is up to date: $(release_at "$from")."; exit 0; fi
+  if [ -z "$list" ]; then
+    say "Canon is up to date: $(release_at "$from")."
+    # In December 2026 install.sh told people that a release from before daily backups makes them.
+    [ -f scripts/selfhost/dailyBackups.mjs ] || say "" "This release does not back itself up, whatever the installer said. To make a backup, with Node.js 22.6 or newer:" \
+      "    node scripts/selfhost/backup.mjs --out \"$backups\""
+    exit 0
+  fi
   # The newest release that can read this data. A later one can need this one's migrations first.
   plan=$(helper "$from_image" node --input-type=module -e '
     const { parseContract, planData } = await import("/app/scripts/selfhost/releases.mjs");

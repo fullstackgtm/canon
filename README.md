@@ -27,23 +27,37 @@ workspace owner.
 1. Open the printed address with `/sign-in` at the end.
 2. Enter the code, your workspace name, your name, your email, and a password
    of at least 12 characters. Select **Create owner account**.
-3. [Back up your installation](docs/updating.md#back-up-and-restore).
+3. Read the installer's last lines. They say whether your release backs itself
+   up, and how to make a backup.
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/fullstackgtm/canon)
 
 A new install opens only on the computer it runs on. To let a teammate or your
-phone in, [give it a domain](docs/self-hosting.md#open-canon-to-a-teammate-or-your-phone).
+phone in, install it on a server with `sh install.sh --domain crm.example.com`,
+using a domain that points to that server.
 
 The [self-hosting guide](docs/self-hosting.md) covers Railway and building from
 source. Canon sends no telemetry.
 
+**This page and the guides on GitHub describe the newest code. Your release can
+be older.** Once Canon is installed, use the copies in your install directory
+(`canon` by default). They match your release.
+
+**Were you told that Canon backs itself up every night?** In December 2026 the
+installer said so for `release/2026-12-16`, which doesn't. If your install
+directory has no `scripts/selfhost/dailyBackups.mjs`, make a backup there now,
+with Node.js 22.6 or newer:
+
+```sh
+node scripts/selfhost/backup.mjs
+```
+
 ## Already use HubSpot or Salesforce?
 
 Connect it first. In **Integrations**, open **HubSpot** or **Salesforce** and
-follow the steps on the page. You make a key in your own account, so you need
+follow the page. It asks for a key or an app from your own account, so you need
 to be an admin there, or ask one. Canon brings in your companies, people and
-deals, then shows who to call first. It only reads.
-[The steps, with the exact permissions](docs/selfhost-integrations.md#bring-in-the-crm-you-use-now).
+deals. It only reads.
 
 ## Have your list in a spreadsheet?
 
@@ -108,41 +122,31 @@ To install by hand, follow [docs/self-hosting.md](docs/self-hosting.md).
 
 ## Set up your CRM with your agent
 
-After creating the owner, connect your assistant and sign in to your own Canon
-when it asks. For Claude Code on the same computer:
+After creating the owner:
 
-```sh
-claude mcp add --scope user --transport http canon http://localhost:3000/mcp
-claude mcp login canon
-```
+1. Open `docs/self-hosting.md` in your install directory and follow **Use the
+   canon CLI and MCP clients**. It has the steps for Claude Code, Codex and
+   Cursor that work with your release. Approve only a connection you just started.
+2. Paste the prompt from `docs/self-hosting.md` in your install directory, under
+   **Set up your CRM with your agent**.
 
-Approve only a connection you just started. Then start `claude` and paste the
-starter prompt that `/dashboard/cli-auth` shows. It takes you to a first email or
-call with a buyer.
-
-[The guide](docs/self-hosting.md#use-the-canon-cli-and-mcp-clients) has the steps
-for Codex, Cursor, the Claude app and ChatGPT, and for agents without a browser.
-To set up fields, stages and views, try the
-[CRM setup prompt](docs/self-hosting.md#set-up-your-crm-with-your-agent).
+Without an install directory, as on Render or Railway, find the commit ID as in
+[Track your first deal](#track-your-first-deal) and open
+`https://github.com/fullstackgtm/canon/blob/SHA/docs/self-hosting.md`.
 
 ## Updates
 
-Settings tells an admin when a newer signed release is out and what it brings.
-To move to it, run this in your install directory:
-
-```sh
-sh scripts/selfhost/update.sh
-```
-
-It needs only what the installer needed. It checks the release's signature,
-backs up your data, starts the new version, and puts the old version and data
-back if that fails. If your install doesn't have the file yet, download it the
-way you did the installer:
+To move to a newer signed release, or see whether there is one, run this in your
+install directory:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/fullstackgtm/canon/main/scripts/selfhost/update.sh -o update.sh
 sh update.sh
 ```
+
+It needs only what the installer needed. It checks the release's signature,
+backs up your data, starts the new version, and puts the old version and data
+back if that fails.
 
 [docs/updating.md](docs/updating.md) has the details, for you or your agent. It
 also covers Canon built from source and merging a release into your own changes.

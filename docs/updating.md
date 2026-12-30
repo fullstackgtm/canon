@@ -3,6 +3,10 @@
 This is for you or your agent, when updating a Canon installation to a newer
 release. Installing is in [self-hosting.md](self-hosting.md).
 
+> **On GitHub this page describes the newest code. Your release can be older.** Once
+> Canon is installed, read `docs/updating.md` in your install directory: it matches
+> your release.
+
 ## Update with one command
 
 For an install made with `install.sh`, without changes of your own. In the
@@ -168,7 +172,9 @@ Restore the backup too if the release changed stored data.
 ## Back up and restore
 
 Canon backs itself up once a day, from the first night after you install it or
-update to this release. You don't have to set anything up.
+update to this release. You don't have to set anything up. An install without
+`scripts/selfhost/dailyBackups.mjs` runs an older release, which makes no backups by
+itself: run `node scripts/selfhost/backup.mjs` there, with Node.js 22.6 or newer.
 
 - **When.** At about 3:00 in your workspace's time zone, or at the hour in
   `CANON_BACKUP_HOUR` in `.env`. If the machine was asleep or off then, Canon

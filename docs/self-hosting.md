@@ -7,14 +7,18 @@ local. The first owner creates their account with a setup code that only the
 person running the install can read, so whoever reaches a new install's address
 first can't claim it. Everyone else joins by invitation.
 
+> **On GitHub this page describes the newest code. Your release can be older.** Once
+> Canon is installed, read `docs/self-hosting.md` in your install directory: it matches
+> your release.
+
 ## Choose a path
 
 | Path | What you need | Cost | Time to first sign-in | Updates | Backups |
 |---|---|---|---|---|---|
-| [One command](#one-command-on-a-machine-you-have) (recommended) | A server or laptop with Docker | Your server | 72 s measured, plus downloading the 800 MB image | Signed releases, [updating.md](updating.md) | [Every night, by itself](updating.md#back-up-and-restore) |
+| [One command](#one-command-on-a-machine-you-have) (recommended) | A server or laptop with Docker | Your server | 72 s measured, plus downloading the 800 MB image | Signed releases, [updating.md](updating.md) | [In a folder next to the install](updating.md#back-up-and-restore) |
 | [Render](#render) | A Render account | About $27.50 a month (2 GB instance and a 10 GB disk) | Not measured | Deploy the new release's image | Render's daily disk snapshots, or Canon's own to a bucket |
 | [Railway](#railway) | A Railway account | About $15 a month: memory is $10 per GB a month, on the $5 Hobby plan | Not measured | Redeploy with the new image | Railway's volume backups, or Canon's own to a bucket |
-| [Build from source](#build-from-source) | Docker and git, with more memory and disk for the build than Canon needs to run | Your server | Build time plus about 70 s | Signed releases, rebuilt | [Every night, by itself](updating.md#back-up-and-restore) |
+| [Build from source](#build-from-source) | Docker and git, with more memory and disk for the build than Canon needs to run | Your server | Build time plus about 70 s | Signed releases, rebuilt | [In a folder next to the install](updating.md#back-up-and-restore) |
 
 The 72 s was measured on an arm64 Mac with the image already pulled. A server
 with one or two CPUs can take two to three minutes. Render and
@@ -49,21 +53,20 @@ It needs no sudo and changes nothing outside the new `canon` directory,
 3. Checks the release tag's signature against the release key in that release,
    prints the key's fingerprint, and pins the key for later updates. The
    publisher's key is `SHA256:GrV/UdiGn2aJ+SvAPLmiCz3+JDTIyfmAYY+tAPMcGkI`.
-4. Makes the backup folder, and writes `.env` with the release's image, `ghcr.io/fullstackgtm/canon:<date>`.
+4. Makes the backup folder, if the release backs itself up, and writes `.env` with the release's image, `ghcr.io/fullstackgtm/canon:<date>`.
 5. Pulls the image, about 800 MB, and stops if it wasn't built from the release's commit.
 6. Starts Canon, waits until it is healthy, and prints the address and the
    setup code.
 
 Open the address it prints, followed by `/sign-in`, enter the setup code, and
-create the owner. From then on Canon backs itself up every night to
-`canon-backups`. That folder is on the same machine:
+create the owner. The installer's last lines say whether your release backs itself
+up every night, and how to make a backup. The folder for them, `canon-backups`, is on the same machine:
 [keep the backups somewhere else too](updating.md#keep-them-somewhere-else-too). If your
 team uses HubSpot or Salesforce, [connect it next](selfhost-integrations.md#bring-in-the-crm-you-use-now). If your
 list is in a spreadsheet, save it as a CSV file: Canon can bring in its companies,
 people and deals.
 
-To move to a newer release, run `sh scripts/selfhost/update.sh` in the install
-directory. It backs up first and goes back if the new version doesn't start
+To move to a newer release, run the update command the installer prints. It backs up first and goes back if the new version doesn't start
 ([updating.md](updating.md#update-with-one-command)).
 
 Options: `--dir <path>`, `--port <n>` (default 3000), `--release <tag>`,
@@ -111,8 +114,9 @@ certificate. Only then does it restart Canon at the new address. If something is
 missing, it says what, and Canon keeps its old address. Then open the address on
 your phone: only another device can show that it opens from outside. Caddy renews the
 certificate by itself. `sh install.sh --domain crm.example.com` sets up the same
-thing on a new install. If your install has no `scripts/selfhost/address.sh`,
-[update it](updating.md#update-with-one-command) first.
+thing on a new install. If your install has no `scripts/selfhost/address.sh`
+and [no update](updating.md#update-with-one-command) brings it, follow the steps for HTTPS in its own
+`docs/self-hosting.md`.
 
 [Website forms](#website-forms) open with the domain, so a form you publish works
 for anyone who has its link.
@@ -612,10 +616,9 @@ If you override the container's `PORT`, set `CANON_INTERNAL_URL` to match.
 
 The Compose `data` volume mounts at `/data`. It contains both databases, file
 storage, and generated credentials. Keep the whole volume together. Never share
-it between running containers. Canon archives the whole volume every night, with a checksum for every
-file, and `sh scripts/selfhost/restore.sh` puts an archive back.
-[Back up and restore](updating.md#back-up-and-restore) covers both, including
-which secrets the archive holds and how to keep copies elsewhere.
+it between running containers. A backup holds the whole volume, with a checksum
+for every file. [Back up and restore](updating.md#back-up-and-restore) covers how
+to make one and put it back, which secrets it holds and how to keep copies elsewhere.
 To keep one workspace's records in a file you can check, rather than the whole
 volume, use [Export a workspace](workspace-export.md).
 
