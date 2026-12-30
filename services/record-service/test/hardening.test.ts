@@ -77,7 +77,7 @@ describe("ledger source", () => {
 });
 
 describe("HTTP layer", () => {
-  it("answers a malformed path escape with 400 and keeps headersTimeout above keepAliveTimeout", async () => {
+  it("answers a malformed path escape with 400 and keeps an idle connection longer than Convex does", async () => {
     const ctx = await startApp();
     try {
       await ctx.client.ws("o2").post("provision");
@@ -85,7 +85,7 @@ describe("HTTP layer", () => {
       assert.equal(bad.status, 400);
       const badModule = await ctx.client.call("POST", "/v1/workspaces/o2/modules/%E0%A4%A/aggregate", {}, "o2");
       assert.equal(badModule.status, 400);
-      assert.ok(ctx.app.server.headersTimeout > ctx.app.server.keepAliveTimeout);
+      assert.ok(ctx.app.server.keepAliveTimeout > 180_000);
     } finally {
       await ctx.app.shutdown();
     }
