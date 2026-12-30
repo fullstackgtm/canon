@@ -29,6 +29,9 @@ export const recordListOf = (object: string, plural: string): { href: string; la
   return { href: list?.href ?? `/dashboard/records/${encodeURIComponent(object)}`, label: list?.label ?? plural };
 };
 
+/** The list of an object's records, opened at one saved view. */
+export const savedViewHref = (object: string, viewId: string) => `/dashboard/records/${encodeURIComponent(object)}?view=${encodeURIComponent(viewId)}`;
+
 export function inspectionTarget(params: Pick<URLSearchParams, "get">, pathname = ""): RecordTarget | null {
   const object = params.get("peekObject"), id = params.get("peekId");
   if (object && id) return { object, id };

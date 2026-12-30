@@ -65,7 +65,7 @@ const stubs: Record<string, unknown> = {
   "@/components/crm/add-records-dialog": { useFillTick: () => 0 },
   "@/lib/open-add-person": { openAddPerson: empty },
   "@/components/records/csv-import-button": { CsvImport: empty },
-  "@/components/records/list-links": { AllFieldsLink: empty },
+  "@/components/records/list-links": { ListLinks: empty },
   "@/components/crm/call-suggestions": { CallSuggestions: empty },
   "@/components/records/fields": { PhoneLink: empty },
   "@/components/records/record-context": { RecordLink: empty, RecordQuickView: empty, useRecordsSaved: empty },

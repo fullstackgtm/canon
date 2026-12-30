@@ -80,7 +80,7 @@ function renderAccounts(query = "") {
     ),
     "@/components/tam/market-tab": { MarketTab: () => createElement("div", { "data-tam-explorer": true }) },
     "@/lib/compact-usd": {},
-    "@/components/records/list-links": { AllFieldsLink: () => null },
+    "@/components/records/list-links": { ListLinks: () => null },
     "@/components/records/universe-chart": {
       UniverseChart: ({ view, extra }: { view: string; extra?: { id: string; node: ReactNode } }) => createElement("div", { "data-universe": view, "data-extra": extra?.id }, extra?.node),
     },

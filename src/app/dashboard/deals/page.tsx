@@ -17,7 +17,7 @@ import type { ViewFilter } from "../../../../modules/kernel/reportValidators";
 import { DealTwinsNotice } from "@/components/crm/deal-twins";
 import { EmptyState, LoadingRows, ReadFailure, ViewFrame } from "@/components/dashboard";
 import { CsvImport } from "@/components/records/csv-import-button";
-import { AllFieldsLink } from "@/components/records/list-links";
+import { ListLinks } from "@/components/records/list-links";
 import { useListPageBlocks } from "@/components/records/list-page-blocks";
 import { CallSuggestions } from "@/components/crm/call-suggestions";
 import { DealGapScan } from "@/components/crm/deal-gaps";
@@ -497,7 +497,7 @@ function Deals({ desc, pipelines, plural }: { desc: ObjectDescription; pipelines
               <KanbanSquare aria-hidden className="h-3.5 w-3.5" />Board
             </Link>
           </span>
-          <AllFieldsLink object="deal" />
+          <ListLinks object="deal" />
           {canArchive && (
             <Link href="/dashboard/records/deal?bin=1" className="view-action">
               <Archive className="h-3.5 w-3.5" /> Archived
