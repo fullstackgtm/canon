@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import * as access from "../convex/lib/access.ts";
 import { loadConvex } from "./convexHandlers.ts";
 
 const require = createRequire(import.meta.url);
@@ -19,7 +20,7 @@ const stubs: Record<string, unknown> = {
   "./lib/metadataFields": loadConvex(["lib/metadataFields.ts"])["lib/metadataFields.ts"],
   "./lib/outbound/related": loadConvex(["lib/outbound/related.ts"])["lib/outbound/related.ts"],
   "./lib/objects/validators": { relatedCondition: require("convex/values").v.any() },
-  "./lib/access": { narrowsReads: () => false, refuseHiddenUse: () => {} },
+  "./lib/access": access,
   "./lib": { getCurrentUser: async () => user, requireUser: async () => user },
   "./permissions": { accessFor: async () => ({ userId: "user", role: "admin", teamOwners: ["user"], rules: {} }) },
   "./savedViews": { listedDef: async () => ({}) },
@@ -72,15 +73,17 @@ test("editing a filter invalidates its summary and schedules a count", async () 
 });
 
 test("an audience is its creator's until shared; admins and managers see and change every one", () => {
-  const { canSee, canChange } = exports as unknown as Record<string, (viewer: object, audience: object) => boolean>;
+  const { canSee, canChange } = exports as unknown as Record<string, (viewer: object, audience: object, access?: object) => boolean>;
+  const all = access.accessOf({ userId: "rep", role: "rep" });
   const rep = { _id: "rep", orgId: "org", role: "rep" };
   const manager = { _id: "boss", orgId: "org", role: "manager" };
   const own = { orgId: "org", createdBy: "rep", shared: false };
   const others = { orgId: "org", createdBy: "peer", shared: false };
   const team = { orgId: "org", createdBy: "peer", shared: true };
   const legacy = { orgId: "org", createdBy: "peer" };
-  assert.deepEqual([own, others, team, legacy].map((a) => canSee(rep, a)), [true, false, true, true]);
+  assert.deepEqual([own, others, team, legacy].map((a) => canSee(rep, a, all)), [true, false, true, true]);
+  assert.equal(canSee(manager, own, access.accessOf({ userId: "boss", role: "manager", rules: [{ object: "contact", read: false }] })), false, "a role that can't read people sees none");
   assert.deepEqual([own, others, team, legacy].map((a) => canChange(rep, a)), [true, false, false, false]);
   assert.deepEqual([own, others, team].map((a) => canChange(manager, a)), [true, true, true]);
-  assert.equal(canSee(manager, { ...others, orgId: "elsewhere" }), false);
+  assert.equal(canSee(manager, { ...others, orgId: "elsewhere" }, all), false);
 });

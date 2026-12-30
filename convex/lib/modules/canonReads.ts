@@ -28,7 +28,7 @@ import { activeOfferings, oldestFirst } from "../../offerings";
 import { fromStored } from "../objects/validators";
 import { dealVisible, recordVisible } from "../../permissions";
 import { canSee } from "../../audiences";
-import { withRole } from "../../lib";
+import { memberInOrg, withRole } from "../../lib";
 import { may, withoutHidden, fieldLevel, isRestricted, narrowsReads, permissionOf, type Access } from "../access";
 import { stateForReader } from "../plays/state";
 import { mayReadText } from "../conversations/intake";
@@ -422,8 +422,8 @@ const AUDIENCE_FIELDS: Record<string, (a: Doc<"audiences">) => unknown> = {
 async function audienceViewer(ctx: QueryCtx, orgId: Id<"organizations">, access: Access | null): Promise<(a: Doc<"audiences">) => boolean> {
   if (!access || access.userId === "system") return (a) => a.orgId === orgId;
   const id = ctx.db.normalizeId("users", access.userId);
-  const user = id ? await withRole(ctx, await ctx.db.get(id)) : null;
-  return (a) => user !== null && user.orgId === orgId && canSee({ ...user, role: access.role }, a);
+  const user = id ? await memberInOrg(ctx, id, orgId) : null;
+  return (a) => user !== null && user.orgId === orgId && canSee({ ...user, role: access.role }, a, access);
 }
 
 /** The most contacts one deal lists (its edges, or its legacy rows while it has none), as the deal page reads them. */

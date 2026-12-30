@@ -63,7 +63,7 @@ async function resolveCampaign(ctx: QueryCtx, user: Doc<"users">, campaign?: Cam
   const id = ctx.db.normalizeId("audiences", campaign.audienceId);
   const audience = id ? await ctx.db.get(id) : null;
   const viewer = await withRole(ctx, user);
-  if (!audience || !viewer || !canSeeAudience(viewer, audience)) throw new ConvexError("This call campaign is no longer available.");
+  if (!audience || !viewer || !canSeeAudience(viewer, audience, await accessFor(ctx, user))) throw new ConvexError("This call campaign is no longer available.");
   return { audienceId: audience._id, name: audience.name };
 }
 

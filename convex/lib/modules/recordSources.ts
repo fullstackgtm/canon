@@ -13,6 +13,7 @@ import { listViewDef } from "../objects/listSpec";
 import { customObjectRows, loadOrgObject } from "../objects/orgDefs";
 import type { ResolvedObjectDef } from "../objects/registry";
 import { activityReportDef, relationsOf } from "../objects/reportSpec";
+import { readsObject } from "../reports/readable";
 import { ACTIVITY_OBJECT } from "../../../modules/kernel/reportLanguage";
 import { customSource, RECORD_SOURCES, recordObjectOf, type ReportField } from "../../../modules/kernel/reports.ts";
 import { recordReportFields } from "./recordReportFields.ts";
@@ -33,7 +34,7 @@ export async function recordSourcePlan(ctx: QueryCtx, orgId: Id<"organizations">
   const def = await listedDefOf(ctx, orgId, object);
   if (!def) throw new ConvexError(`This workspace has no ${object} to report on.`);
   if (def.archivedAt !== undefined) throw new ConvexError(`${def.pluralLabel} is archived.`);
-  if (!permissionOf(access, object).read) return { title: def.pluralLabel, none: true };
+  if (!readsObject(access, object)) return { title: def.pluralLabel, none: true };
   // A related object the role can't read, or one archived, offers none of its fields.
   const related = new Map<string, ResolvedObjectDef | null>();
   for (const rel of relationsOf(object, def)) {

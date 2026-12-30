@@ -6,7 +6,8 @@
  *
  * An audience is its creator's until shared (docs/audiences-and-icps.md): a
  * rep's own space at the edge. Admins and managers see and change every
- * audience, and sharing one hands it to the whole workspace.
+ * audience, and sharing one hands it to the whole workspace. A role that may
+ * not read People has no audiences, its own included.
  *
  * A sequencer's API key is stored like Stripe's: encrypted on its
  * `integrations` row, read only by internal functions, never returned to the
@@ -22,9 +23,8 @@ import { getCurrentUser, requireUser } from "./lib";
 import { accessFor } from "./permissions";
 import { assertSupportedRelated } from "./lib/outbound/related";
 import { relatedCondition, type RelatedCondition } from "./lib/objects/validators";
-import { refuseHiddenUse } from "./lib/access";
-import { narrowsReads } from "./lib/access";
-import { listedDef } from "./savedViews";
+import { may, narrowsReads, refuseHiddenUse, type Access } from "./lib/access";
+import { listedDef, visibleView } from "./savedViews";
 import { compileListRequest, ListRequestError } from "./lib/objects/listSpec";
 import { listFilter, type ViewFilter } from "../modules/kernel/reportValidators";
 import { encryptForStorage } from "./lib/tokenHelpers";
@@ -58,7 +58,8 @@ type Owned = Pick<Doc<"audiences">, "orgId" | "createdBy" | "shared">;
 const isManager = (who: { role: string; capabilities?: readonly string[] }) => can(who, "audiences.manageAll");
 /** Audiences from before sharing existed have no `shared` and stay everybody's. */
 export const isShared = (a: Pick<Doc<"audiences">, "shared">) => a.shared !== false;
-export const canSee = (viewer: Viewer, a: Owned) => a.orgId === viewer.orgId && (isShared(a) || a.createdBy === viewer._id || isManager(viewer));
+/** Whether `viewer` sees the audience; `access` is theirs in this workspace. */
+export const canSee = (viewer: Viewer, a: Owned, access: Access) => a.orgId === viewer.orgId && may(access, "contact", "read") && (isShared(a) || a.createdBy === viewer._id || isManager(viewer));
 export const canChange = (viewer: Viewer, a: Owned) => a.orgId === viewer.orgId && (a.createdBy === viewer._id || isManager(viewer));
 
 const ownAudiences = (ctx: QueryCtx, user: Viewer) =>
@@ -74,7 +75,7 @@ async function sharedAudiences(ctx: QueryCtx, orgId: Id<"organizations">, limit:
 async function visibleAudience(ctx: QueryCtx, audienceId: Id<"audiences">) {
   const user = await getCurrentUser(ctx);
   const audience = user && (await ctx.db.get(audienceId));
-  return user && audience && canSee(user, audience) ? { user, audience } : null;
+  return user && audience && canSee(user, audience, await accessFor(ctx, user)) ? { user, audience } : null;
 }
 
 /** Your audiences and the shared ones; for admins and managers, every audience in the workspace. */
@@ -83,10 +84,12 @@ export const list = query({
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
     if (!user) return [];
+    const access = await accessFor(ctx, user);
+    if (!may(access, "contact", "read")) return [];
     const rows = isManager(user)
       ? await ctx.db.query("audiences").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(ORG_READ)
       : [...new Map([...(await ownAudiences(ctx, user).take(AUDIENCES_MAX)), ...(await sharedAudiences(ctx, user.orgId, AUDIENCES_MAX))].map((a) => [a._id, a])).values()];
-    const showSummary = !narrowsReads(await accessFor(ctx, user));
+    const showSummary = !narrowsReads(access);
     const owners = new Map<Id<"users">, string>();
     for (const id of new Set(rows.map((a) => a.createdBy))) owners.set(id, (await ctx.db.get(id))?.name ?? "Former member");
     return rows
@@ -105,7 +108,7 @@ export const suggestions = query({
   args: {},
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
-    if (!user) return [];
+    if (!user || !may(await accessFor(ctx, user), "contact", "read")) return [];
     const [icps, mine] = await Promise.all([readIcps(ctx, user.orgId), ownAudiences(ctx, user).take(AUDIENCES_MAX)]);
     return suggestAudiences(icps, mine.filter((a) => !a.related?.length).map((a) => a.filter));
   },
@@ -166,7 +169,7 @@ export const remove = mutation({
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
     const audience = await ctx.db.get(args.audienceId);
-    if (!audience || !canSee(user, audience)) throw new ConvexError("Audience not found");
+    if (!audience || !canSee(user, audience, await accessFor(ctx, user))) throw new ConvexError("Audience not found");
     if (!canChange(user, audience)) throw new ConvexError("Only the audience's creator, an admin or a manager can delete it");
     const uses = await inForceUses(ctx, user, audience._id);
     if (uses.inForce.length) throw new ConvexError(`Cannot delete: ${uses.inForce.map((u) => u.label).join(", ")}. Remove these uses first.`);
@@ -195,6 +198,7 @@ async function checkFilter(ctx: QueryCtx, orgId: Id<"organizations">, filter: Vi
 async function checkDefinition(ctx: QueryCtx, user: Parameters<typeof accessFor>[1], filter: ViewFilter[], related: RelatedCondition[] = []) {
   assertSupportedRelated(related);
   const access = await accessFor(ctx, user);
+  if (!may(access, "contact", "read")) throw new ConvexError("Your role cannot see people, so it cannot save an audience of them");
   const withheld = await metadataFields(ctx, user.orgId, access);
   const refuse = (object: string, fields: string[]) => {
     const hidden = fields.find((f) => withheld.get(object)?.has(f));
@@ -219,8 +223,8 @@ export const create = mutation({
     if ((await ownAudiences(ctx, user).take(AUDIENCES_MAX)).length >= AUDIENCES_MAX) throw new ConvexError(`At most ${AUDIENCES_MAX} audiences each`);
     await checkDefinition(ctx, user, args.filter, args.related);
     if (args.viewId) {
-      const view = await ctx.db.get(args.viewId);
-      if (!view || view.orgId !== user.orgId || view.object !== "contact") throw new ConvexError("View not found");
+      const view = await visibleView(ctx, user, args.viewId);
+      if (view?.object !== "contact") throw new ConvexError("View not found");
     }
     const audienceId = await ctx.db.insert("audiences", { orgId: user.orgId, name, filter: args.filter, related: args.related, viewId: args.viewId, createdBy: user._id, shared: false, createdAt: Date.now() });
     await ctx.scheduler.runAfter(0, internal.audienceActions.refreshSummary, { orgId: user.orgId, audienceId });
@@ -271,7 +275,7 @@ export const update = mutation({
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
     const audience = await ctx.db.get(args.audienceId);
-    if (!audience || !canSee(user, audience)) throw new ConvexError("Audience not found");
+    if (!audience || !canSee(user, audience, await accessFor(ctx, user))) throw new ConvexError("Audience not found");
     if (!canChange(user, audience)) throw new ConvexError("Only the audience's creator, an admin or a manager can change it");
     const patch: { name?: string; filter?: ViewFilter[]; related?: RelatedCondition[]; definedAt?: number; summary?: undefined; shared?: boolean } = {};
     if (args.name !== undefined) patch.name = nameOrThrow(args.name);
@@ -330,11 +334,11 @@ export const addedContactIds = internalQuery({
 
 /** The audience, if it is in the org and (with a `viewer`) the viewer can see it. Without one, the system reads it. */
 export const get = internalQuery({
-  args: { orgId: v.id("organizations"), audienceId: v.id("audiences"), viewer: v.optional(v.object({ userId: v.id("users"), role: v.string(), capabilities: v.optional(v.array(v.string())) })) },
+  args: { orgId: v.id("organizations"), audienceId: v.id("audiences"), viewer: v.optional(v.object({ userId: v.id("users"), role: v.string(), capabilities: v.optional(v.array(v.string())), access: v.any() })) },
   handler: async (ctx, args) => {
     const audience = await ctx.db.get(args.audienceId);
     if (!audience || audience.orgId !== args.orgId) return null;
-    if (args.viewer && !canSee({ _id: args.viewer.userId, orgId: args.orgId, role: args.viewer.role, capabilities: args.viewer.capabilities }, audience)) return null;
+    if (args.viewer && !canSee({ _id: args.viewer.userId, orgId: args.orgId, role: args.viewer.role, capabilities: args.viewer.capabilities }, audience, args.viewer.access)) return null;
     return audience;
   },
 });

@@ -31,7 +31,7 @@ import { normalizeInstanceUrl, SEQUENCERS, targetOf, type SequencerId } from "./
 import { sequencerId } from "./audiences";
 import { contactsById, customValuesOf, resolveContacts, type Resolved, type ResolvePorts } from "./lib/outbound/resolve";
 
-export type Caller = { orgId: Id<"organizations">; userId: Id<"users">; role: string; capabilities?: readonly string[]; access?: Access };
+export type Caller = { orgId: Id<"organizations">; userId: Id<"users">; role: string; capabilities?: readonly string[]; access: Access };
 
 /** A person; during an admin's "view as" preview only reads (`read: true`) go through, as with records.requireCaller (CP14). */
 async function requireMember(ctx: ActionCtx, opts: { read?: boolean } = {}): Promise<Caller> {
@@ -102,7 +102,7 @@ const tooLarge = (r: Resolved) => new ConvexError(`This audience has ${r.total.t
 
 /** An audience and the people added to it one at a time. A person reads only audiences they can see; the system (`{ orgId }` alone) reads any in the org. */
 async function audienceOf(ctx: ActionCtx, caller: Caller | Pick<Caller, "orgId">, audienceId: Id<"audiences">): Promise<{ audience: Doc<"audiences">; added: string[] }> {
-  const viewer = "userId" in caller ? { userId: caller.userId, role: caller.role, ...(caller.capabilities ? { capabilities: [...caller.capabilities] } : {}) } : undefined;
+  const viewer = "userId" in caller ? { userId: caller.userId, role: caller.role, access: caller.access, ...(caller.capabilities ? { capabilities: [...caller.capabilities] } : {}) } : undefined;
   const audience: Doc<"audiences"> | null = await ctx.runQuery(internal.audiences.get, { orgId: caller.orgId, audienceId, ...(viewer ? { viewer } : {}) });
   if (!audience) throw new ConvexError("Audience not found");
   return { audience, added: await ctx.runQuery(internal.audiences.addedContactIds, { audienceId: audience._id }) };

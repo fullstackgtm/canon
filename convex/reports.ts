@@ -1,7 +1,8 @@
 /**
  * Reports (CP9): a saved aggregate over one object's records, drawn as a
  * table or a chart. A report is its creator's until shared, as a saved view
- * is; only its creator or an admin changes or deletes it. Running one is a
+ * is; only its creator or an admin changes or deletes it. A role that may not
+ * read the object has no reports of it, its own included. Running one is a
  * read: the record service groups and measures the records where they live
  * (lib/objects/reportSpec.ts), so it answers at TAM scale.
  */
@@ -17,6 +18,7 @@ import type { RecordClient } from "./lib/recordClient";
 import { CURRENCY_FIELD, oneCurrency, type MoneyClient, type MoneyResponse } from "./lib/reports/oneCurrency";
 import { workspaceCurrency } from "./lib/workspaceCurrency";
 import { hiddenFields, type Access } from "./lib/access";
+import { readsObject, readsSource } from "./lib/reports/readable";
 import { accessFor } from "./permissions";
 import { asListError } from "./objects";
 import { listedDef } from "./savedViews";
@@ -53,7 +55,7 @@ export function cleanName(name: string): string {
 }
 
 // Canon dashboards may retain tiles whose reports were adopted by Reports. Their original access checks still apply.
-const visibleTo = (user: Doc<"users">, includeReportsModule = true) => (r: Doc<"reports">) => r.orgId === user.orgId && (r.module === undefined || (includeReportsModule && r.module.moduleId === REPORTS_MODULE)) && (r.shared || r.createdBy === user._id);
+const visibleTo = (user: Doc<"users">, access: Access, includeReportsModule = true) => (r: Doc<"reports">) => r.orgId === user.orgId && (r.module ? readsSource(access, r.spec.object) : readsObject(access, r.spec.object)) && (r.module === undefined || (includeReportsModule && r.module.moduleId === REPORTS_MODULE)) && (r.shared || r.createdBy === user._id);
 
 const sharedReports = (ctx: QueryCtx, orgId: Id<"organizations">) =>
   ctx.db.query("reports").withIndex("by_orgId_shared", (q) => q.eq("orgId", orgId).eq("shared", true));
@@ -63,6 +65,10 @@ const ownReports = (ctx: QueryCtx, user: Doc<"users">) =>
 const summary = (user: Doc<"users">) => (r: Doc<"reports">) =>
   ({ _id: r._id, name: r.name, shared: r.shared, spec: legacyReportSpec(r.spec), mine: r.createdBy === user._id, updatedAt: r.updatedAt, recipe: r.recipe ?? null });
 
+function refuseUnread(access: Access, spec: ReportSpec) {
+  if (!readsObject(access, spec.object)) throw new ConvexError("Your role cannot see these records, so it cannot save a report of them");
+}
+
 /** The caller's reports and the org's shared ones, by name. */
 export const list = query({
   args: {},
@@ -70,7 +76,7 @@ export const list = query({
     const user = await getCurrentUser(ctx);
     if (!user) return [];
     const byId = new Map([...(await ownReports(ctx, user).take(REPORTS_MAX)), ...(await sharedReports(ctx, user.orgId).take(REPORTS_MAX))].map((r) => [r._id, r]));
-    return [...byId.values()].filter(visibleTo(user)).map(summary(user)).sort((a, b) => a.name.localeCompare(b.name));
+    return [...byId.values()].filter(visibleTo(user, await accessFor(ctx, user))).map(summary(user)).sort((a, b) => a.name.localeCompare(b.name));
   },
 });
 
@@ -79,7 +85,7 @@ export const get = query({
   handler: async (ctx, args) => {
     const user = await getCurrentUser(ctx);
     const r = user && (await ctx.db.get(args.reportId));
-    return user && r && visibleTo(user)(r) ? summary(user)(r) : null;
+    return user && r && visibleTo(user, await accessFor(ctx, user))(r) ? summary(user)(r) : null;
   },
 });
 
@@ -89,7 +95,7 @@ export const legacyRoute = query({
     const user = await getCurrentUser(ctx);
     const id = ctx.db.normalizeId("reports", a.reportId);
     const r = user && id ? await ctx.db.get(id) : null;
-    return !!user && !!r && visibleTo(user, false)(r);
+    return !!user && !!r && visibleTo(user, await accessFor(ctx, user), false)(r);
   },
 });
 
@@ -97,6 +103,7 @@ export const create = mutation({
   args: { name: v.string(), shared: v.boolean(), spec: reportSpec },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    refuseUnread(await accessFor(ctx, user), args.spec);
     await checkSpec(ctx, user.orgId, args.spec);
     if ((await ownReports(ctx, user).take(REPORTS_MAX)).length >= REPORTS_MAX) throw new ConvexError(`At most ${REPORTS_MAX} saved reports`);
     if (args.shared && (await sharedReports(ctx, user.orgId).take(REPORTS_MAX)).length >= REPORTS_MAX) throw new ConvexError(`Your team already shares ${REPORTS_MAX} reports; unshare one first`);
@@ -108,17 +115,21 @@ export const create = mutation({
 async function ownReport(ctx: QueryCtx, reportId: Id<"reports">) {
   const user = await requireUser(ctx);
   const r = await ctx.db.get(reportId);
-  if (!r || !visibleTo(user)(r)) throw new ConvexError("Report not found");
+  const access = await accessFor(ctx, user);
+  if (!r || !visibleTo(user, access)(r)) throw new ConvexError("Report not found");
   if (r.createdBy !== user._id && !can(user, "shared.moderate")) throw new ConvexError(refusal("shared.moderate"));
-  return { user, report: r };
+  return { user, access, report: r };
 }
 
 /** Rename, share or unshare, or replace the spec. */
 export const update = mutation({
   args: { reportId: v.id("reports"), name: v.optional(v.string()), shared: v.optional(v.boolean()), spec: v.optional(reportSpec) },
   handler: async (ctx, args) => {
-    const { user, report } = await ownReport(ctx, args.reportId);
-    if (args.spec) await checkSpec(ctx, user.orgId, args.spec);
+    const { user, access, report } = await ownReport(ctx, args.reportId);
+    if (args.spec) {
+      refuseUnread(access, args.spec);
+      await checkSpec(ctx, user.orgId, args.spec);
+    }
     if (args.shared && !report.shared && (await sharedReports(ctx, user.orgId).take(REPORTS_MAX)).length >= REPORTS_MAX) {
       throw new ConvexError(`Your team already shares ${REPORTS_MAX} reports; unshare one first`);
     }
@@ -144,7 +155,7 @@ async function specFor(ctx: QueryCtx, user: Doc<"users">, item: { spec?: ReportS
   let spec = item.spec;
   if (item.reportId) {
     const r = await ctx.db.get(item.reportId);
-    if (!r || !visibleTo(user)(r)) throw new ConvexError("Report not found");
+    if (!r || !visibleTo(user, await accessFor(ctx, user))(r)) throw new ConvexError("Report not found");
     spec = legacyReportSpec(r.spec);
   }
   if (!spec) throw new ConvexError("Give a spec or a reportId");

@@ -47,7 +47,7 @@ export async function agentReader(ctx: QueryCtx, orgId: Id<"organizations">, acc
     if (!found) { found = ctx.db.get(id); audiences.set(id, found); }
     return found;
   };
-  const seesAudience = (audience: Doc<"audiences"> | null) => audience !== null && audience.orgId === orgId && (system || (viewer !== null && canSee(viewer, audience)));
+  const seesAudience = (audience: Doc<"audiences"> | null) => audience !== null && audience.orgId === orgId && (system || (viewer !== null && canSee(viewer, audience, access)));
   const agentOf = async (raw: string) => {
     const id = ctx.db.normalizeId("agents", raw);
     const agent = id ? await ctx.db.get(id) : null;

@@ -1,10 +1,10 @@
 import { ConvexError } from "convex/values";
 import type { Id } from "../../_generated/dataModel";
 import type { QueryCtx } from "../../_generated/server";
-import { agentClientOf, withRole } from "../../lib";
+import { agentClientOf, memberInOrg, withRole } from "../../lib";
 import { agentOwnerCandidates, agentStandingView } from "../../agents";
 import { canSee } from "../../audiences";
-import { roleIn } from "../../permissions";
+import { principalAccess, roleIn } from "../../permissions";
 import type { Access } from "../access";
 import { can } from "../capabilities";
 import { withEventDefinition } from "./definitions";
@@ -28,7 +28,8 @@ export async function agentManagementOptions(ctx: QueryCtx, orgId: Id<"organizat
   const manage = !!agent && (admin || viewer._id === agent.ownerUserId);
   const writesAllowed = !access.preview && !(await agentClientOf(ctx));
   const standing = agent ? await agentStandingView(ctx, orgId, agent, agent.ownerUserId) : null;
-  const owner = agent ? await ctx.db.get(agent.ownerUserId) : null;
+  const owner = agent ? await memberInOrg(ctx, agent.ownerUserId, orgId) : null;
+  const [ownerAccess] = (agent && await principalAccess(ctx, orgId, [agent.ownerUserId])) || [];
   const fields = await ctx.db.query("researchAgents").withIndex("by_orgId_and_slug", (q) => q.eq("orgId", orgId)).take(501);
   if (fields.length > 500) throw new ConvexError("There are too many AI fields for one complete management read.");
   const audiences = await ctx.db.query("audiences").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(1001);
@@ -43,7 +44,7 @@ export async function agentManagementOptions(ctx: QueryCtx, orgId: Id<"organizat
       selected: agent?.fieldSlugs?.includes(field.slug) ?? false,
     })),
     owners: await agentOwnerCandidates(ctx, viewer),
-    audiences: audiences.filter((audience) => canSee(viewer, audience) && (!agent || !!owner && canSee(owner, audience)))
+    audiences: audiences.filter((audience) => canSee(viewer, audience, access) && (!agent || !!owner && !!ownerAccess && canSee(owner, audience, ownerAccess)))
       .map((audience) => ({ id: audience._id, name: audience.name })).sort((a, b) => a.name.localeCompare(b.name)),
     slack: { connected: Boolean(slack?.isActive), connectedAt: slack?.connectedAt ?? null },
     grantSigningReady: await signingKey() !== null,

@@ -4,6 +4,8 @@ import { api, internal } from "./_generated/api";
 import { DEV_ORG_CLERK_ID } from "./lib/demoOrg";
 import { getCurrentUser, isDevAuthBypassEnabled } from "./lib";
 import { callerClient, requireCaller } from "./records";
+import { accessFor } from "./permissions";
+import { may } from "./lib/access";
 import { readIcps } from "./lib/icpsInterface";
 import { modelSettings } from "./lib/recipes";
 import { specGate } from "./lib/icps";
@@ -41,7 +43,7 @@ export const highlightSettings = query({
     const user = await getCurrentUser(ctx);
     if (!user) throw new ConvexError("Not authenticated");
     const active = (await readIcps(ctx, user.orgId)).filter(i => i.active);
-    const audiences = await ctx.db.query("audiences").withIndex("by_orgId_and_createdBy", q => q.eq("orgId", user.orgId).eq("createdBy", user._id)).collect();
+    const audiences = !may(await accessFor(ctx, user), "contact", "read") ? [] : await ctx.db.query("audiences").withIndex("by_orgId_and_createdBy", q => q.eq("orgId", user.orgId).eq("createdBy", user._id)).collect();
     const named = audiences.map(a => ({name: a.name, ids: audienceIcpIds(a)}));
     return {hasAudiences: audiences.length > 0, icps: active.map(i => {
       const names = named.filter(a => a.ids.includes(i.key)).map(a => a.name);

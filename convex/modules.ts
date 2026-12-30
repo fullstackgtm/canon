@@ -2000,11 +2000,11 @@ export function regroup(res: MoneyResponse, measures: ReportSpec["measures"], po
   return { ...res, groups, subtotals };
 }
 
-/** A saved report of the module the caller may read: theirs, or one shared with the workspace. */
+/** A saved report of the module the caller may read: theirs, or one shared with the workspace, of an object their role reads. */
 async function savedReport(ctx: Parameters<typeof moduleScope>[0], scope: ModuleScope, reportId: Id<"reports">) {
   const r = await ctx.db.get(reportId);
   const user = await memberInOrg(ctx, scope.userId as Id<"users">, scope.orgId);
-  if (!r || !user || r.orgId !== scope.orgId || r.module?.moduleId !== scope.moduleId || !(r.shared || r.createdBy === user._id)) throw new ConvexError("Report not found");
+  if (!r || !user || r.orgId !== scope.orgId || r.module?.moduleId !== scope.moduleId || !(r.shared || r.createdBy === user._id) || !scope.readsSource(r.spec.object)) throw new ConvexError("Report not found");
   return { report: r, user };
 }
 
@@ -2386,7 +2386,7 @@ export const savedReports = query({
     const shared = await ctx.db.query("reports").withIndex("by_orgId_shared", (q) => q.eq("orgId", scope.orgId).eq("shared", true)).take(REPORTS_MAX);
     const byId = new Map([...mine, ...shared].map((r) => [r._id, r]));
     return [...byId.values()]
-      .filter((r) => r.module?.moduleId === scope.moduleId && (a.report === undefined || r.module.report === a.report))
+      .filter((r) => r.module?.moduleId === scope.moduleId && (a.report === undefined || r.module.report === a.report) && scope.readsSource(r.spec.object))
       .map((r) => ({ _id: r._id, name: r.name, shared: r.shared, spec: r.spec, report: r.module!.report, path: scope.manifest.pages.find((p) => (!p.roles || p.roles.includes(scope.role)) && !p.path.includes(":") && reportNodes(p.body, scope.role).some((n) => n.id === r.module!.report))?.path ?? null, mine: r.createdBy === user._id, updatedAt: r.updatedAt, recipe: r.recipe ?? null }))
       .sort((x, y) => x.name.localeCompare(y.name));
   },
@@ -2410,8 +2410,8 @@ export const retryReports = mutation({
 });
 
 async function validateSavedReport(ctx: QueryCtx, scope: ModuleScope, spec: ReportSpec): Promise<void> {
+  if (!scope.readsSource(spec.object)) throw new ConvexError("Your role cannot see these records, so it cannot save a report of them");
   const plan = await scope.reportPlan(spec.object);
-  if (plan.object && "none" in plan) throw new ConvexError(`You don't read any ${(plan.title ?? spec.object).toLowerCase()}.`);
   for (const part of needsSplit(spec) ? partsOf(spec).parts : [spec]) {
     if (plan.object) await checkRecordReport(ctx, scope.orgId, plan.object, plan.title ?? spec.object, part, "none" in plan ? [] : plan.fields);
     else checkReport(part, "none" in plan ? [] : plan.fields);
