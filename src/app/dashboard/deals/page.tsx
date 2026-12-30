@@ -212,7 +212,7 @@ function DealsView() {
   const pipelines = useQuery(api.pipelines.list);
   const plural = useObjectLabels()("deal")!.pluralLabel;
   if (desc === undefined || pipelines === undefined) return <ViewFrame title={plural}><LoadingRows /></ViewFrame>;
-  if (!desc) return <ViewFrame title={plural}><p className="text-sm text-muted-foreground">Your role does not see {plural.toLowerCase()}.</p></ViewFrame>;
+  if (!desc?.readable) return <ViewFrame title={plural}><p className="text-sm text-muted-foreground">Your role does not see {plural.toLowerCase()}.</p></ViewFrame>;
   return <Deals desc={desc} pipelines={pipelines ?? NO_FIELDS} plural={plural} />;
 }
 
