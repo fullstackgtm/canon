@@ -710,6 +710,7 @@ import type * as lib_recordReferences from "../lib/recordReferences.js";
 import type * as lib_recordWebhooks from "../lib/recordWebhooks.js";
 import type * as lib_recordingPolicy from "../lib/recordingPolicy.js";
 import type * as lib_region from "../lib/region.js";
+import type * as lib_rehearsal from "../lib/rehearsal.js";
 import type * as lib_renewals from "../lib/renewals.js";
 import type * as lib_reportScope from "../lib/reportScope.js";
 import type * as lib_reports_legacy from "../lib/reports/legacy.js";
@@ -1707,6 +1708,7 @@ declare const fullApi: ApiFromModules<{
   "lib/recordWebhooks": typeof lib_recordWebhooks;
   "lib/recordingPolicy": typeof lib_recordingPolicy;
   "lib/region": typeof lib_region;
+  "lib/rehearsal": typeof lib_rehearsal;
   "lib/renewals": typeof lib_renewals;
   "lib/reportScope": typeof lib_reportScope;
   "lib/reports/legacy": typeof lib_reports_legacy;

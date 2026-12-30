@@ -382,7 +382,7 @@ function report(answer: ToolAnswer): void {
   console.log(printed(body));
   const held = heldCall(answer);
   if (!held) return;
-  console.error(`Not run yet: ${held.mode === "agent" ? "confirm it to run it" : "this call waits for approval. Once it is approved, run"}: canon approvals confirm ${held.pendingActionId}`);
+  console.error(`Not run yet: ${held.mode === "agent" ? "confirm it to run it" : "this call waits for approval, and Canon runs it then. For its answer, run"}: canon approvals confirm ${held.pendingActionId}`);
   process.exitCode = EXIT.held;
 }
 

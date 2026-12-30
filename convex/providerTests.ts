@@ -11,6 +11,7 @@ import { can } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { requireWritableAgent } from "./agentIdentityData";
 import { action, internalMutation, query } from "./_generated/server";
+import { rehearseArg, trialCtx } from "./lib/rehearsal";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser } from "./lib";
@@ -141,8 +142,9 @@ export const finish = internalMutation({
 
 /** Run one capped test of a paid source against the market. */
 export const run = action({
-  args: { provider: v.string(), market: marketValidator, persona: personaValidator },
-  handler: async (ctx, args): Promise<{ testId: Id<"providerTests">; error?: string }> => {
+  args: { provider: v.string(), market: marketValidator, persona: personaValidator, ...rehearseArg },
+  handler: async (real, { rehearse, ...args }): Promise<{ testId: Id<"providerTests">; error?: string }> => {
+    const ctx = trialCtx(real, rehearse);
     await requireWritableAgent(ctx);
     if (!paidCallsAllowed()) throw new ConvexError("Paid sources are switched off on this deployment, so tests can't run here.");
     const provider = paidProvider(args.provider)!;

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
 import type { ApprovalMode } from "../../../../convex/lib/mcpApproval";
@@ -8,6 +8,7 @@ import { actionLabel, ApprovalReview } from "@/components/approval-review";
 import { SelectField } from "@/components/ui/select";
 import { NoEmailYet, useNoticeEmail } from "@/components/shell/email-switch";
 import { useOutboundAvailable } from "@/hooks/use-outbound-available";
+import { runApproval, runText } from "@/lib/run-approval";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 import { toast } from "@/lib/toast";
 
@@ -97,21 +98,27 @@ export function AgentApprovals({ actions }: { actions: string[] }) {
   const pending = useQuery(api.mcpApprovals.list, { browserOnly: true });
   const me = useQuery(api.users.me);
   const decide = useMutation(api.mcpApprovals.decide);
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState("");
+  const [busy, setBusy] = useState("");
+  const [result, setResult] = useState<string[]>([]);
+  // The card that was pressed leaves the list, so the page moves to what came of it.
+  const outcome = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (result.length) outcome.current?.scrollIntoView({ block: "center" }); }, [result]);
   const waiting = pending?.filter(row => row.status === "pending") ?? [];
   const approved = pending?.filter(row => row.status === "approved") ?? [];
   async function review(rows: typeof waiting, approve: boolean) {
-    setBusy(true);
-    setResult("");
-    const failures: string[] = [];
-    for (const row of rows) {
-      try { await decide({ id: row._id, approve }); }
-      catch (error) { failures.push(`${row.tool} (${row._id}) — ${error instanceof Error ? error.message : "Check status"}`); }
+    setResult([]);
+    for (const [i, row] of rows.entries()) {
+      const what = actionLabel(row.action ? `${row.tool}.${row.action}` : row.tool);
+      setBusy(`${approve ? "Running" : "Saving"}${rows.length > 1 ? ` ${i + 1} of ${rows.length}` : ""}…`);
+      let said: string;
+      if (approve) said = runText(await runApproval(row._id), what, row.agentName ?? "your agent");
+      else {
+        try { await decide({ id: row._id, approve }); said = `${what}: ${row.status === "approved" ? "revoked" : "denied"}. It will not run.`; }
+        catch (error) { said = `${what}: could not confirm. ${error instanceof Error ? error.message : "Check its status"}`; }
+      }
+      setResult((lines) => [...lines, said]);
     }
-    setResult(`${rows.length - failures.length} of ${rows.length} ${approve ? "approved for the agent to run" : "denied or revoked"}.` +
-      (failures.length ? ` Could not confirm ${failures.join(" · ")}. Check each request before trying again.` : ""));
-    setBusy(false);
+    setBusy("");
   }
   function card(row: typeof waiting[number]) {
     const needsDecision = row.status === "pending";
@@ -119,27 +126,30 @@ export function AgentApprovals({ actions }: { actions: string[] }) {
       <ApprovalReview call={row} />
       <p className="break-all text-xs text-muted-foreground">Requested by <span title={row.clientId}>{row.agentName ?? "an agent"}</span> · Expires {new Date(row.expiresAt).toLocaleString()} · {row._id}</p>
       <div className="flex gap-3">
-        {needsDecision && <button disabled={busy} className={button} onClick={() => review([row], true)}>Approve</button>}
-        <button disabled={busy} className={button} onClick={() => review([row], false)}>{needsDecision ? "Deny" : "Revoke approval"}</button>
+        <button disabled={!!busy} className={button} onClick={() => review([row], true)}>{needsDecision ? "Approve" : "Run now"}</button>
+        <button disabled={!!busy} className={button} onClick={() => review([row], false)}>{needsDecision ? "Deny" : "Revoke approval"}</button>
       </div>
     </article>;
   }
   return <div id="agent-approvals" className="max-w-3xl space-y-6">
     <section className="space-y-3" aria-label="Waiting on you">
       <h2 className="font-medium">Waiting on you · {waiting.length}</h2>
+      <div ref={outcome} role="status" className="space-y-1 break-words text-sm">
+        {result.map((line, i) => <p key={i}>{line}</p>)}
+        {busy && <p>{busy}</p>}
+      </div>
       {pending === undefined ? <p>Loading approvals…</p> : !waiting.length && <p>No actions need your decision.</p>}
       {waiting.map(card)}
       {waiting.length > 1 && <>
-        <p className="text-xs">Each approval lets the requesting agent run one action. If one approval fails, the others still go through.</p>
-        <button disabled={busy} className={button} onClick={() => review(waiting, true)}>Approve all {waiting.length} shown</button>
+        <p className="text-xs">Each approval runs one request, once. If one fails, the others still run.</p>
+        <button disabled={!!busy} className={button} onClick={() => review(waiting, true)}>Approve all {waiting.length} shown</button>
       </>}
-      <p role="status" className="break-words text-sm">{busy ? "Saving decisions…" : result}</p>
     </section>
-    <section className="space-y-3" aria-label="Approved">
-      <h2 className="font-medium">Approved · {approved.length}</h2>
-      <p className="text-sm text-muted-foreground">Go back to your agent and say it is approved: it runs these next. You can revoke an approval until then.</p>
+    {approved.length > 0 && <section className="space-y-3" aria-label="Approved, not run yet">
+      <h2 className="font-medium">Approved, not run yet · {approved.length}</h2>
+      <p className="text-sm text-muted-foreground">Nothing has changed yet. Run these here, or ask your agent to. You can revoke an approval until it runs.</p>
       {approved.map(card)}
-    </section>
+    </section>}
     <ApprovalEmails />
     {me && policy && <PolicyEditor key={me.orgId} actions={actions} policy={policy} admin={me.role === "admin"} />}
   </div>;

@@ -3,6 +3,7 @@
 import { requireWritableAgent } from "./agentIdentityData";
 import { ConvexError, v } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
+import { rehearseArg, trialCtx } from "./lib/rehearsal";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 // Node-free module imports (never the package barrel) — established pattern.
@@ -368,11 +369,12 @@ function marketRunProgressEmitter(ctx: ActionCtx, runId: Id<"marketRuns">): Prog
 
 /** `market capture` for a hosted map: fetch every competitor page, store rows. */
 export const runCapture = action({
-  args: { mapId: v.id("marketMaps") },
+  args: { mapId: v.id("marketMaps"), ...rehearseArg },
   handler: async (
-    ctx,
-    args,
+    real,
+    { rehearse, ...args },
   ): Promise<{ runLabel: string; pages: number; failed: number }> => {
+    const ctx = trialCtx(real, rehearse);
     await requireWritableAgent(ctx);
     const map: MarketMap = await ctx.runQuery(internal.market.getMapForRun, { mapId: args.mapId });
     const config = mapToMarketConfig(map);

@@ -2,14 +2,16 @@
 
 import { ConvexError, v } from "convex/values";
 import { action } from "./_generated/server";
+import { rehearseArg, trialCtx } from "./lib/rehearsal";
 import { internal } from "./_generated/api";
 import { appliedTally } from "./lib/applyThroughPackage";
 import { applyDecision, requiredString } from "./lib/patchPlanGuards";
 import { MODULE_RECORDS } from "../modules/kernel/proposals.ts";
 
 export const apply = action({
-  args: { patchPlanId: v.id("patchPlans") },
-  handler: async (ctx, args): Promise<unknown> => {
+  args: { patchPlanId: v.id("patchPlans"), ...rehearseArg },
+  handler: async (real, { rehearse, ...args }): Promise<unknown> => {
+    const ctx = trialCtx(real, rehearse);
     const context = await ctx.runQuery(internal.patchPlans.getApplyContextInternal, {
       patchPlanId: args.patchPlanId,
     });

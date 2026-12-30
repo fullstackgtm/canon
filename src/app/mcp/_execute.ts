@@ -1,12 +1,15 @@
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod/v4";
+import { getFunctionName, type FunctionReference } from "convex/server";
 import { api } from "../../../convex/_generated/api.js";
 import type { Id } from "../../../convex/_generated/dataModel.js";
-import { approvalArgsJson, type ApprovalMode } from "../../../convex/lib/mcpApproval.ts";
+import { rehearsalOf, rehearsed, REHEARSED_ACTIONS, REHEARSED_MUTATIONS } from "../../../convex/lib/rehearsal.ts";
+import { approvalArgsJson, approvalMode, type ApprovalMode } from "../../../convex/lib/mcpApproval.ts";
 import { isSelfHost } from "../../../convex/lib/integrationsAvailable.ts";
 import { isRetiredTool, RETIRED_TOOLS, retiredToolAnswer } from "../../../convex/lib/objects/retiredTools.ts";
 import type { ConvexHttpClient } from "convex/browser";
 import * as tools from "./_tools.ts";
+import { explainConvexError } from "../../lib/convexErrorText.ts";
 import { ran } from "./_outcome.ts";
 import { actionOf, answerOf, canonTools, toolErrorMessage, toolRequiresApproval, type CanonTool, type Outcome } from "./_canonTools.ts";
 
@@ -26,11 +29,11 @@ const approvalId = (args: Record<string, unknown>) => {
   if (!id) throw new Error("args.id is required.");
   return id as Id<"pendingActions">;
 };
-const approvals: CanonTool = {
+export const approvals: CanonTool = {
   name: "canon_approvals", title: "Agent approvals", risk: "write",
   actionRisks: { get: "read", list: "read", confirm: "write" },
   riskFor: args => args.action === "confirm" ? "write" : "read",
-  description: "get [read] or list [read] your pending actions; confirm [write] executes the stored call once, after human approval in browser mode; sent again, it runs nothing and answers alreadyRan with the saved result. Confirm takes only the id, never replacement arguments.",
+  description: "get [read] or list [read] your pending actions; confirm [write] executes the stored call once. In browser mode Canon runs it when the person approves, and confirm answers with its result. Sent again, confirm runs nothing and answers alreadyRan with the saved result. Confirm takes only the id, never replacement arguments.",
   inputSchema: { action: z.enum(["get", "list", "confirm"]), args: z.object({ id: z.string().optional() }).strict().optional().describe("{ id } for get and confirm; list takes none") },
   // `confirm` runs in execute: its outcome is the stored call's.
   refused: ran,
@@ -64,13 +67,50 @@ export const parseToolArgs = (tool: CanonTool, input: unknown): Args => inputOf(
 export const callKind = (tool: CanonTool, args: Args): "read" | "write" => (tool.riskFor?.(args) ?? tool.risk) === "read" ? "read" : "write";
 export const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
+/**
+ * Try a call that would wait for a person before asking them: it runs and is rolled back (convex/lib/rehearsal.ts), and
+ * a refusal is thrown to the agent, which can fix it. A call Canon can't try, or whose trial breaks, passes. A tool's
+ * `run` may change things only through `convex`: anything else would happen here, before the approval.
+ */
+export async function rehearseCall(convex: ToolClient, tool: CanonTool, args: Args): Promise<void> {
+  type Ref = FunctionReference<"mutation" | "action">;
+  const trial = {
+    query: convex.query.bind(convex),
+    async mutation(ref: Ref, input: unknown) {
+      const fn = getFunctionName(ref);
+      if (!REHEARSED_MUTATIONS.has(fn)) throw rehearsed();
+      return convex.mutation(api.mcpApprovals.rehearse, { fn, args: input ?? {} }).catch((error: unknown) => {
+        const data = error && typeof error === "object" && "data" in error ? error.data as { badArguments?: unknown } | null : null;
+        throw typeof data?.badArguments === "string" ? new Error(data.badArguments) : error;
+      });
+    },
+    async action(ref: Ref, input: Args) {
+      if (!REHEARSED_ACTIONS.has(getFunctionName(ref))) throw rehearsed();
+      return convex.action(ref as FunctionReference<"action">, { ...input, rehearse: true });
+    },
+  } as ToolClient;
+  let refused: string | null;
+  try {
+    ({ refused } = answerOf(tool, args, await tool.run(trial, args)));
+  } catch (error) {
+    if (rehearsalOf(error)) return;
+    // What Convex or the network broke says nothing about the call. Everything else was thrown to be read.
+    const own = error instanceof Error && error.constructor !== TypeError && !/Server Error/.test(error.message);
+    if (explainConvexError(error).kind === "internal" && !own) return;
+    throw error;
+  }
+  if (refused !== null) throw new Error(`Nobody was asked to approve this, because it would be refused: ${refused}`);
+}
+
 export async function holdCall(convex: ToolClient, tool: CanonTool, args: Args, options: Options = {}) {
   if (!toolRequiresApproval(tool, args)) return null;
   if (options.dangerousTools === false) throw new Error("Dangerous tools are disabled by dangerous_tools=false. Remove the URL filter to request this operation.");
   const token = randomBytes(32).toString("hex");
   const action = actionOf(tool, args);
+  const named = { tool: tool.name, ...(action ? { action } : {}) };
+  if (approvalMode(await convex.query(api.mcpApprovals.restMode, named), options.requestedMode) !== "automatic") await rehearseCall(convex, tool, args);
   const id = await convex.mutation(api.mcpApprovals.hold, {
-    tool: tool.name, ...(action ? { action } : {}), args, argsHash: digest(approvalArgsJson(args)),
+    ...named, args, argsHash: digest(approvalArgsJson(args)),
     requested: options.requestedMode ?? "automatic", canElicit: !!options.canElicit, continuationHash: digest(token),
   });
   if (!id) return null;
@@ -143,14 +183,19 @@ async function confirm(convex: ToolClient, id: Id<"pendingActions">, options: Op
     await finish(`Not run: ${message}`);
     throw new Error(message);
   }
+  if (digest(approvalArgsJson(stored.args)) !== stored.argsHash) {
+    const message = "Stored arguments failed integrity verification.";
+    await finish(`Not run: ${message}`);
+    throw new Error(message);
+  }
   try {
-    if (digest(approvalArgsJson(stored.args)) !== stored.argsHash) throw new Error("Stored arguments failed integrity verification.");
     const out = await run(convex, target, parseToolArgs(target, stored.args), options);
     // A refusal goes first, so a stored answer cut to fit still says it was one (savedOutcome).
     await finish(JSON.stringify(out.refused === null ? out.value : { refused: out.refused, ...(out.value as object) }));
     return out;
   } catch (error) {
-    await finish(`Execution failed: ${error instanceof Error ? error.message : String(error)}`);
+    const known = explainConvexError(error);
+    await finish(`Execution failed: ${known.kind !== "internal" ? known.message : error instanceof Error ? error.message : String(error)}`);
     throw error;
   }
 }

@@ -4394,8 +4394,8 @@ local stack. A system call runs in the isolate `<orgId>:system`, with `ctx.calle
 
 Without a saved workspace policy, Canon requires browser approval before
 running dangerous MCP actions, including module operations, transitions,
-server calls and exports. After approval, the requesting client confirms the
-stored call. Module permissions and proposal requirements still apply.
+server calls and exports. Approving runs the stored call, and the requesting
+client's confirm returns its answer. Module permissions and proposal requirements still apply.
 
 `canon_module` (`src/app/mcp/_canonModuleTools.ts`) has `list`, `describe`,
 `view`, `op`, `transition`, `call`, `export`, `verify`, `bulk_status`,

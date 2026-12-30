@@ -12,6 +12,7 @@ import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 
 import { ConvexError, v, type Infer, type ObjectType } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
+import { rehearseArg, trialCtx } from "./lib/rehearsal";
 import type { RegisterListRow } from "./lib/objects/listSpec";
 import { answeredFor, colleaguesIn, nameOf, spokenName } from "./lib/email/colleagues";
 import { firstEmail } from "./lib/email/firstEmails";
@@ -251,8 +252,9 @@ export async function deliver(ctx: ActionCtx, caller: Awaited<ReturnType<typeof 
  * from Canon, not taken from the client. `threaded` says whether it went out in the thread of the email it follows.
  */
 export const sendToContact = action({
-  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string(), after, reply: answering, deal, cc, files, offer },
-  handler: async (ctx, args): Promise<{ ok: true; threaded: boolean }> => {
+  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string(), after, reply: answering, deal, cc, files, offer, ...rehearseArg },
+  handler: async (real, { rehearse, ...args }): Promise<{ ok: true; threaded: boolean }> => {
+    const ctx = trialCtx(real, rehearse);
     const caller = await requireCaller(ctx);
     const contact = await callerClient(ctx, caller).getContact(caller.orgId, args.contactId);
     if (!contact) throw new ConvexError("Contact not found");

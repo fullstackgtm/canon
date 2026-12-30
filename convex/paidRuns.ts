@@ -1,6 +1,7 @@
 import { requireWritableAgent } from "./agentIdentityData";
 import { ConvexError, v } from "convex/values";
 import { action, query } from "./_generated/server";
+import { rehearseArg, trialCtx } from "./lib/rehearsal";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { startPopulation } from "./populateActions";
@@ -32,8 +33,9 @@ export const sources = query({
 });
 
 export const start = action({
-  args: { provider: v.string(), market: marketValidator, persona: personaValidator, capCredits: v.number(), confirmedCreditsPerRecord: v.optional(v.number()), icpKey: v.optional(v.string()) },
-  handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs"> }> => {
+  args: { provider: v.string(), market: marketValidator, persona: personaValidator, capCredits: v.number(), confirmedCreditsPerRecord: v.optional(v.number()), icpKey: v.optional(v.string()), ...rehearseArg },
+  handler: async (real, { rehearse, ...args }): Promise<{ jobId: Id<"backgroundJobs"> }> => {
+    const ctx = trialCtx(real, rehearse);
     await requireWritableAgent(ctx);
     // Who may run a fill, and how many are running: the same rule as every Add records fill.
     const { orgId, running, starter } = await ctx.runQuery(internal.addRecords.scope, {});

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getFunctionName } from "convex/server";
+import { getFunctionName, makeFunctionReference } from "convex/server";
 import { z } from "zod/v4";
 import { createCanonMcpHandler } from "../src/app/mcp/_handler.ts";
 import { canonTools } from "../src/app/mcp/_canonTools.ts";
@@ -48,8 +48,8 @@ test("host confirmations execute stored arguments once, deny, reject foreign or 
   const db = memoryDb({ mcpApprovalPolicy: [{ _id: "policy", orgId: "acme", mode: "elicitation", overrides: {} }], users: ["ada", "bob"].map(id => ({ _id: id, clerkUserId: `user_${id}`, orgId: "acme", role: "admin", isActive: true })), organizations: [{ _id: "acme", clerkOrgId: "org_acme" }], orgMemberships: ["ada", "bob"].map(id => ({ _id: `member_${id}`, userId: id, orgId: "acme", role: "admin", isActive: true })) });
   let subject = "user_ada", runs = 0;
   const ctx = { db, scheduler: { runAfter: async () => {} }, auth: { getUserIdentity: async () => ({ subject, issuer: "https://service.test", tokenIdentifier: `https://service.test|${subject}`, azp: "test-client", org_id: "org_acme" }) } };
-  const client = { query: async (ref: never, args: unknown) => M[getFunctionName(ref).split(":")[1]].handler(ctx, args), mutation: async (ref: never, args: unknown) => M[getFunctionName(ref).split(":")[1]].handler(ctx, args) };
-  canonTools.push({ name: "canon_form_probe", title: "Probe", description: "Test approval", inputSchema: { value: z.string(), action: z.string().optional() }, risk: "dangerous", refused: () => null, run: async (_client, args) => { runs++; return args.value === "void" ? null : args; } });
+  const client = { query: async (ref: never, args: unknown) => M[getFunctionName(ref).split(":")[1]].handler(ctx, args), mutation: async (ref: never, args: unknown) => M[getFunctionName(ref).split(":")[1]].handler(ctx, args), action: async () => null };
+  canonTools.push({ name: "canon_form_probe", title: "Probe", description: "Test approval", inputSchema: { value: z.string(), action: z.string().optional() }, risk: "dangerous", refused: () => null, run: async (convex, args) => { await convex.action(makeFunctionReference<"action">("probe:run"), {}); runs++; return args.value === "void" ? null : args; } });
   const handler = createCanonMcpHandler({ clientFor: () => client as never, requestedMode: "elicitation", budgetFor: () => ({ allowed: true, limit: 100, resetSeconds: 60 }) });
   const hold = async () => (await call(handler, "canon_form_probe", { value: "original" })).result;
   const answer = (state: string, confirm: boolean) => call(handler, "canon_form_probe", { value: "replacement" }, { requestState: state, inputResponses: { confirm: { action: "accept", content: { confirm } } } });

@@ -187,7 +187,7 @@ test("a workspace hold on canon_deal_roles.remove holds deal.removeRole through 
     const approvals = (ref: never, args: Record<string, unknown>) => M[getFunctionName(ref).split(":")[1]!]!.handler(ctx, args);
     const client = {
       query: approvals, mutation: approvals,
-      action: async (ref: never, args: { id: string }) => { assert.equal(getFunctionName(ref), "objects:callScoped"); methodCalls.push(args); return { status: "applied", id: args.id }; },
+      action: async (ref: never, args: { id: string }) => { assert.equal(getFunctionName(ref), "objects:callScoped"); if (!("rehearse" in args)) methodCalls.push(args); return { status: "applied", id: args.id }; },
     };
     const handler = createCanonMcpHandler({ clientFor: () => client as never, budgetFor: () => ({ allowed: true, limit: 100, resetSeconds: 60 }) });
     let id = 0;
@@ -254,7 +254,7 @@ test("a module write is held the same by canon_module and by canon_call, whateve
 });
 
 /** /mcp over the real handler, its approvals in memory under `overrides`; objects.callScoped answers `answer`. */
-async function mcpWorkspace(overrides: Record<string, Mode>, answer: (args: Record<string, unknown>) => unknown = (args) => ({ status: "applied", id: args.id }), workspace: Mode = "automatic") {
+async function mcpWorkspace(overrides: Record<string, Mode>, answer: (args: Record<string, unknown>) => unknown = (args) => ({ status: "applied", id: args.id }), workspace: Mode = "automatic", rehearsal = (args: Record<string, unknown>): unknown => ({ status: "applied", id: args.id })) {
   const { createCanonMcpHandler } = await import("../src/app/mcp/_handler.ts");
   const { getFunctionName } = await import("convex/server");
   const db = memoryDb({ users: [{ _id: "ada", clerkUserId: "user_ada", orgId: "acme", role: "admin", isActive: true }],
@@ -265,7 +265,7 @@ async function mcpWorkspace(overrides: Record<string, Mode>, answer: (args: Reco
   const approvals = (ref: never, args: Record<string, unknown>) => M[getFunctionName(ref).split(":")[1]!]!.handler(ctx, args);
   const client = {
     query: (ref: never, args: Record<string, unknown>) => getFunctionName(ref) === "objects:describe" ? { methods: [{ name: "merge", allowed: true }] } : approvals(ref, args), mutation: approvals,
-    action: async (ref: never, args: Record<string, unknown>) => { assert.equal(getFunctionName(ref), "objects:callScoped"); ran.push(args); return answer(args); },
+    action: async (ref: never, args: Record<string, unknown>) => { if (args.rehearse) return rehearsal(args); assert.equal(getFunctionName(ref), "objects:callScoped"); ran.push(args); return answer(args); },
   };
   const handler = createCanonMcpHandler({ clientFor: () => client as never, budgetFor: () => ({ allowed: true, limit: 100, resetSeconds: 60 }) });
   let id = 0;
@@ -401,6 +401,75 @@ test("a workspace that holds canon_duplicates.merge holds merge through canon_ca
     await w.close();
   }
 }));
+
+test("a call Canon can see would be refused is never put to the person, and only their own session may have an approved one run", () => withServiceIssuer(async () => {
+  const refuse = () => ({ status: "invalid", id: "acc_1", errors: [{ message: "acc_3 is archived" }] });
+  const w = await mcpWorkspace({}, undefined, "browser", (args) => (args.id === "acc_1" ? refuse() : { status: "applied", id: args.id }));
+  try {
+    const merge = (id: string) => w.tool("canon_call", { object: "account", id, method: "merge", args: { loserIds: ["acc_3"], picks: {} } });
+    assert.match((await merge("acc_1")).error, /Nobody was asked to approve this[\s\S]*acc_3 is archived/);
+    assert.deepEqual([w.db.rows("pendingActions").length, w.ran.length], [0, 0]);
+    const { pendingActionId: id } = await merge("acc_2");
+    assert.deepEqual([w.db.rows("pendingActions").length, w.ran.length], [1, 0]);
+
+    // The agent can't ask Canon to run it, nor rehearse a function that is no held call.
+    const agent = await w.ctx.auth.getUserIdentity();
+    await assert.rejects(M.connectionOf.handler(w.ctx, { id }), /human dashboard session/);
+    await assert.rejects(M.rehearse.handler(w.ctx, { fn: "mcpApprovals:decide", args: { id, approve: true } }), /can't be rehearsed/);
+    const person = (subject: string) => { w.ctx.auth.getUserIdentity = async () => ({ subject, issuer: "https://clerk.test", tokenIdentifier: `https://clerk.test|${subject}`, org_id: "org_acme" }) as never; };
+    await w.db.insert("users", { _id: "bob", clerkUserId: "user_bob", orgId: "acme", role: "admin", isActive: true });
+    await w.db.insert("orgMemberships", { _id: "member_bob", userId: "bob", orgId: "acme", role: "admin", isActive: true });
+    person("user_bob");
+    await assert.rejects(M.connectionOf.handler(w.ctx, { id }), /not found/);
+    person("user_ada");
+    // An agent disconnected since is said in words before anything is decided.
+    await w.db.patch(id, { clientId: "canon-cli:gone" });
+    await assert.rejects(M.connectionOf.handler(w.ctx, { id }), /no longer connected/);
+    await w.db.patch(id, { clientId: "test-client" });
+    assert.deepEqual({ ...(await M.connectionOf.handler(w.ctx, { id })) }, { status: "pending", clerkUserId: "user_ada", clerkOrgId: "org_acme", clientId: "test-client" });
+    await M.decide.handler(w.ctx, { id, approve: true });
+    w.ctx.auth.getUserIdentity = async () => agent;
+    // Canon runs it with the agent's own confirm, so the agent's later one runs nothing.
+    const confirm = () => w.tool("canon_approvals", { action: "confirm", args: { id } });
+    assert.equal((await confirm()).status, "applied");
+    assert.equal((await confirm()).alreadyRan, true);
+    assert.equal(w.ran.length, 1);
+  } finally {
+    await w.close();
+  }
+}));
+
+/** Dangerous actions held without trying them first, and why. */
+const READS_OUTSIDE = "calls an outside service before it changes anything", ANSWERS_DATA = "changes nothing: its answer is what is approved",
+  AI_SIGN_IN = "may renew the person's AI sign-in, which can't be rolled back";
+const UNTRIED: Record<string, string> = {
+  "addRecords:previewMarket": READS_OUTSIDE, "dealGapActions:search": READS_OUTSIDE,
+  "enrichFreeFill:coverage": READS_OUTSIDE, "enrichFreeFill:createPlan": READS_OUTSIDE,
+  "fieldConsolidationActions:suggest": AI_SIGN_IN, "marketActions:runClassify": AI_SIGN_IN, "modules:call": "runs a module's own code",
+  "modules:exportCsv": ANSWERS_DATA, "modules:exportFile": ANSWERS_DATA,
+  "salesforceMetadata:importMetadata": READS_OUTSIDE, "stripeActions:importRevenue": READS_OUTSIDE,
+};
+
+test("every dangerous tool action is tried before a person is asked, or named here with the reason it can't be", async () => {
+  const { getFunctionName } = await import("convex/server");
+  const { actionOf, canonTools, toolRequiresApproval } = await import("../src/app/mcp/_canonTools.ts");
+  const { REHEARSED_ACTIONS, REHEARSED_MUTATIONS } = await import("../convex/lib/rehearsal.ts");
+  const mutations = new Map<string, string>(), actions = new Map<string, string>();
+  for (const tool of canonTools) {
+    for (const action of Object.keys(tool.actionRisks ?? { "": "" })) {
+      // Saving an automation is dangerous only when it goes live.
+      for (const inner of [{}, { live: true }]) {
+        const args = action ? { action, args: inner } : {};
+        if (!toolRequiresApproval(tool, args)) continue;
+        const into = (found: Map<string, string>) => async (ref: never) => { found.set(getFunctionName(ref), `${tool.name}.${actionOf(tool, args) ?? ""}`); return null; };
+        await Promise.resolve(tool.run({ query: async () => null, action: into(actions), mutation: into(mutations) } as never, args)).catch(() => null);
+      }
+    }
+  }
+  assert.ok(mutations.size > 40 && actions.size > 20, `${mutations.size} ${actions.size}`);
+  assert.deepEqual([...mutations].filter(([fn]) => !REHEARSED_MUTATIONS.has(fn)), []);
+  assert.deepEqual([...actions.keys()].filter((fn) => !REHEARSED_ACTIONS.has(fn)).sort(), Object.keys(UNTRIED).sort());
+});
 
 test("a workspace with no hold runs merge and undoMerge through canon_call at once", () => withServiceIssuer(async () => {
   for (const overrides of [{}, { "canon_deal_roles.remove": "browser" }, { canon_call: "automatic" }] as Array<Record<string, Mode>>) {

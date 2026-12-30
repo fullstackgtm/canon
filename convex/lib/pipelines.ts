@@ -306,8 +306,13 @@ export function planPipelineSave(options: readonly PicklistOption[], stored: rea
   }
   const removed = new Set(input.removedStages);
   const dropped = target?.stages.filter((s) => !seen.has(s.value)) ?? [];
-  if (removed.size !== (input.removedStages?.length ?? 0) || removed.size !== dropped.length || dropped.some((s) => !removed.has(s.value))) {
-    return { ok: false, error: "The stage list changed. Reopen the pipeline and try again." };
+  const missing = dropped.filter((s) => !removed.has(s.value));
+  if (missing.length) {
+    return { ok: false, error: `${missing.map((s) => s.label).join(", ")} ${missing.length > 1 ? "are" : "is"} missing from the stages. Send every stage you keep, with its value, and list the ones you remove in removedStages (${missing.map((s) => JSON.stringify(s.value)).join(", ")}). If you left none out, the pipeline changed: reopen it.` };
+  }
+  const kept = [...removed].filter((value) => !dropped.some((s) => s.value === value));
+  if (kept.length || removed.size !== (input.removedStages?.length ?? 0)) {
+    return { ok: false, error: `removedStages takes each stage of this pipeline that you left out of stages, once${kept.length ? `; ${kept.map((value) => JSON.stringify(value)).join(", ")} is not one` : ""}.` };
   }
   if (removed.size) {
     if (!nextOptions.some((o) => seen.has(o.value) && o.active)) return { ok: false, error: "Keep at least one active stage." };

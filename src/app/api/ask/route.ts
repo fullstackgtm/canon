@@ -11,7 +11,8 @@ import { serverSession } from "../../../lib/serverSession.ts";
 import { explainConvexError } from "../../../lib/convexErrorText.ts";
 import { serviceJwtConfig, signServiceJwt } from "../../../lib/canonServiceJwt.ts";
 import { canonBridge, runHeld, MAX_HELD, NotRun, RUN_TOOL, type CanonRunner, type Change, type PendingCall } from "../../../lib/ask/canonBridge.ts";
-import { canonTools } from "../../mcp/_canonTools.ts";
+import { canonTools, toolErrorMessage } from "../../mcp/_canonTools.ts";
+import { rehearseCall, toolNamed } from "../../mcp/_execute.ts";
 import { apiLimiter, limitsFrom, type RateKind } from "../v1/_rateLimit.ts";
 import { clientIp } from "../cli/_lib.ts";
 
@@ -209,6 +210,11 @@ export async function POST(request: Request): Promise<Response> {
       run,
       hold: async (call) => {
         await checkActionSession();
+        const tool = toolNamed(call.tool, canonTools)!;
+        await rehearseCall(agent, tool, call.args).catch((error: unknown) => {
+          const why = toolErrorMessage(tool, call.args, error);
+          throw new Error(modelBridge?.pending() ? `${why.slice(0, 160)} If it needs a call that is still waiting, make it once the user approved that one.` : why);
+        });
         const id = await agent.mutation(api.mcpApprovals.hold, { ...call, requested: "browser", canElicit: false });
         return id ?? null;
       },

@@ -22,6 +22,7 @@ import { can } from "./lib/capabilities";
 import { crmConnection } from "./lib/crmHistory";
 import { ConvexError, v } from "convex/values";
 import { action, internalQuery, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { rehearseArg, trialCtx } from "./lib/rehearsal";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { getCurrentUser, isDevAuthBypassEnabled } from "./lib";
@@ -386,8 +387,10 @@ export const startMarket = action({
     market: marketValidator, persona: personaValidator, exclude: v.optional(icpExcludeValidator),
     /** The saved ICP the search starts from: people left out of its review are passed on for that ICP's daily imports. */
     icpKey: v.optional(v.string()),
+    ...rehearseArg,
   },
-  handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs"> }> => {
+  handler: async (real, { rehearse, ...args }): Promise<{ jobId: Id<"backgroundJobs"> }> => {
+    const ctx = trialCtx(real, rehearse);
     await requireWritableAgent(ctx);
     const { orgId, starter, onPlan } = await requireFill(ctx);
     if (!marketIsNarrow(args.market)) throw new ConvexError("Pick at least one industry, company size or country.");
@@ -402,8 +405,9 @@ export const startMarket = action({
 
 /** Hold the named companies as accounts and, unless `buyers` is false, the people at them who match the persona. */
 export const startAccounts = action({
-  args: { text: v.string(), persona: personaValidator, exclude: v.optional(icpExcludeValidator), buyers: v.optional(v.boolean()) },
-  handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs">; accounts: number; invalid: string[] }> => {
+  args: { text: v.string(), persona: personaValidator, exclude: v.optional(icpExcludeValidator), buyers: v.optional(v.boolean()), ...rehearseArg },
+  handler: async (real, { rehearse, ...args }): Promise<{ jobId: Id<"backgroundJobs">; accounts: number; invalid: string[] }> => {
+    const ctx = trialCtx(real, rehearse);
     await requireWritableAgent(ctx);
     const { orgId, starter, onPlan } = await requireFill(ctx);
     const { accounts, invalid } = parseAccountList(args.text);

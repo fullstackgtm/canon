@@ -53,7 +53,7 @@ function compile(source: string): string {
 const register = (definition: unknown) => definition;
 const server = new Proxy({}, { get: () => register });
 const ref = (path: string[]): unknown =>
-  new Proxy({}, { get: (_t, k) => (k === Symbol.toPrimitive || k === "toString" ? () => path.join(".") : typeof k === "symbol" ? undefined : ref([...path, k])) });
+  new Proxy({}, { get: (_t, k) => (k === Symbol.toPrimitive || k === "toString" ? () => path.join(".") : k === Symbol.for("functionName") ? `${path.slice(1, -1).join("/")}:${path.at(-1)}` : typeof k === "symbol" ? undefined : ref([...path, k])) });
 const api = { api: ref(["api"]), internal: ref(["internal"]), components: ref(["components"]) };
 
 export type Handler = { handler: (ctx: any, args: any) => Promise<any> };

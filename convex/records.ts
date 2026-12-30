@@ -7,6 +7,7 @@
  * reads with its stream laid over it (objects.ts fakeRowsWithStreams), as the
  * record service's projector writes it back.
  */
+import { rehearsalCtx, rehearseArg, rehearsed } from "./lib/rehearsal";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v, type Infer, type ObjectType } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
@@ -806,9 +807,13 @@ export const bulkRegister = action({
     undo: v.optional(v.boolean()),
     /** One record's archive or restore only: the version it must be at, 0 for a row with no stream yet. */
     expectedVersion: v.optional(v.number()),
+    ...rehearseArg,
   },
   returns: v.object({ results: v.array(bulkResult), unprocessed: v.array(v.string()) }),
-  handler: async (ctx, args) => {
+  handler: async (real, args) => {
+    // Editing a record can call paid providers and other actions: only an archive or a restore is rehearsed.
+    if (args.rehearse && args.op === "update") throw rehearsed();
+    const ctx = args.rehearse ? rehearsalCtx(real) : real;
     if (args.ids.length > BULK_MAX) throw new ConvexError(`Save at most ${BULK_MAX} records at a time`);
     if (args.op === "update" && !args.values) throw new ConvexError("An update needs values");
     if (args.expect && args.op !== "update") throw new ConvexError("expect applies to an update");
@@ -857,7 +862,7 @@ export const bulkRegister = action({
     await saved(results.flatMap((r) => (r.result.status === "applied" ? [r.streamId] : [])));
     // The projector writes each entry back to its row; wait for it once, so the list the caller reloads is current.
     // The writes are committed: a wait that fails is logged, and the results still answer.
-    if (args.op !== "update" || unsettled) {
+    if (!args.rehearse && (args.op !== "update" || unsettled)) {
       await waitForProjector(ctx, client, caller.orgId).catch((e) => console.warn(`bulkRegister: projector wait failed: ${e instanceof Error ? e.message.slice(0, 200) : e}`));
     }
     return { results, unprocessed: [] };

@@ -8,6 +8,7 @@ import { mapLimit } from "../engine/src/connectors/hubspotPacing";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalAction, internalMutation, internalQuery, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { rehearseArg, trialCtx } from "./lib/rehearsal";
 import { requireWritableAgent } from "./agentIdentityData";
 import { settle } from "./csvImports";
 import { getCurrentUser, requireUser } from "./lib";
@@ -407,9 +408,10 @@ export const preview = action({
 
 /** Undo an import, or every part of its file. It runs in the background and shows in the activity tray. */
 export const start = action({
-  args: whatArgs,
+  args: { ...whatArgs, ...rehearseArg },
   returns: v.object({ undoJobId: v.id("backgroundJobs") }),
-  handler: async (ctx, a): Promise<{ undoJobId: Id<"backgroundJobs"> }> => {
+  handler: async (real, { rehearse, ...a }): Promise<{ undoJobId: Id<"backgroundJobs"> }> => {
+    const ctx = trialCtx(real, rehearse);
     await requireWritableAgent(ctx);
     return ctx.runMutation(internal.importUndo.enqueue, a);
   },

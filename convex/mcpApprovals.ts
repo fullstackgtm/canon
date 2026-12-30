@@ -3,7 +3,10 @@ import { internalMutation, query, mutation, type MutationCtx, type QueryCtx } fr
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { agentClientOf, currentPairing, requireCap, requireUser, storedAgentName } from "./lib";
-import { type ApprovalMode, approvalMode, retireOverrides, workspaceMode } from "./lib/mcpApproval";
+import { makeFunctionReference } from "convex/server";
+import { PAIRED_CLIENT_PREFIX, pairingIsLive } from "./lib/agents/attribution";
+import { rehearsalOf, rehearsed, REHEARSED_MUTATIONS } from "./lib/rehearsal";
+import { type ApprovalMode, approvalMode, CLAIMED, retireOverrides, workspaceMode } from "./lib/mcpApproval";
 
 const mode = v.union(v.literal("automatic"), v.literal("agent"), v.literal("elicitation"), v.literal("browser"));
 const idArgs = { id: v.id("pendingActions") };
@@ -92,7 +95,26 @@ export const hold = mutation({ args: { tool: v.string(), action: v.optional(v.st
   if (effective === "browser") await ctx.scheduler.runAfter(0, internal.approvalNotices.refresh, { id, held: true });
   return id;
 } });
-/** The workspace's approval mode for a dangerous change made by an agent through a HubSpot or Salesforce compatibility route; a person's own session is never held. */
+const rehearsalArgs = { fn: v.string(), args: v.any() };
+/** Run a mutation and always throw after it, so nothing it wrote or scheduled is kept; its answer is in the error (lib/rehearsal.ts). */
+export const rollBack = internalMutation({ args: rehearsalArgs, returns: v.any(), handler: async (ctx, { fn, args }): Promise<unknown> => {
+  throw rehearsed(await ctx.runMutation(makeFunctionReference<"mutation", Record<string, unknown>, unknown>(fn), args));
+} });
+/** What a dangerous tool's mutation would answer this agent, or its refusal. Nothing is kept. */
+export const rehearse = mutation({ args: rehearsalArgs, returns: v.any(), handler: async (ctx, call): Promise<unknown> => {
+  await requireUser(ctx);
+  if (!await agentClientOf(ctx) || !REHEARSED_MUTATIONS.has(call.fn)) throw new ConvexError("This call can't be rehearsed.");
+  try {
+    return await ctx.runMutation(internal.mcpApprovals.rollBack, call);
+  } catch (error) {
+    const done = rehearsalOf(error);
+    if (done) return done.answer;
+    // Production hides what a nested call says about its arguments, unless it is a ConvexError.
+    if (!(error instanceof ConvexError) && error instanceof Error && /Validat(or|ion)/.test(error.message)) throw new ConvexError({ badArguments: error.message });
+    throw error;
+  }
+} });
+/** The workspace's approval mode for a dangerous change an agent makes; a person's own session is never held. */
 export const restMode = query({ args: { tool: v.string(), action: v.optional(v.string()) }, handler: async (ctx, { tool, action }) => {
   if (!await ctx.auth.getUserIdentity() || !await agentClientOf(ctx)) return "automatic" as const;
   const user = await requireUser(ctx);
@@ -129,6 +151,22 @@ export const decide = mutation({ args: { ...idArgs, approve: v.boolean() }, hand
   await ctx.db.patch(id, { status: approve ? "approved" : "denied", decidedBy: row.userId, decidedAt: Date.now(), decisionSource: "browser" });
   await ctx.scheduler.runAfter(0, internal.approvalNotices.refresh, { id, held: false });
 } });
+/** The connection that asked for the person's own call, for Canon to run it as once they approve (src/app/api/approvals/run). */
+export const connectionOf = query({ args: idArgs, handler: async (ctx, { id }) => {
+  const row = await own(ctx, id);
+  if (await agentClientOf(ctx)) throw new ConvexError("Approve or deny from a human dashboard session.");
+  const [user, org] = await Promise.all([ctx.db.get(row.userId), ctx.db.get(row.orgId)]);
+  if (!user || !org) throw new ConvexError("Approval not found for this user and workspace.");
+  const paired = row.clientId.startsWith(PAIRED_CLIENT_PREFIX) ? row.clientId.slice(PAIRED_CLIENT_PREFIX.length) : null;
+  if (paired !== null) {
+    // Said here in words: the call itself would only answer that nobody is signed in.
+    const tokenId = ctx.db.normalizeId("cliTokens", paired), token = tokenId && await ctx.db.get(tokenId);
+    if (!token || !pairingIsLive(token)) throw new ConvexError("This agent is no longer connected to Canon, so its request can't run. Deny it, connect the agent again and ask it for a new one.");
+    if (token.access === "readOnly") throw new ConvexError("This agent may only read now, so its request can't run. Deny it, or let the agent make changes again.");
+  }
+  return { status: row.status, clerkUserId: user.clerkUserId, clerkOrgId: org.clerkOrgId ?? null, clientId: row.clientId,
+    ...(paired !== null ? { cliTokenId: paired } : {}) };
+} });
 export const claim = mutation({ args: { ...idArgs, requested: v.optional(mode), continuationHash: v.optional(v.string()), approve: v.optional(v.boolean()) }, handler: async (ctx, { id, requested, continuationHash, approve }) => {
   const row = await own(ctx, id);
   if (await agentClientOf(ctx) !== row.clientId) throw new ConvexError("Confirm through the original MCP client.");
@@ -147,7 +185,7 @@ export const claim = mutation({ args: { ...idArgs, requested: v.optional(mode), 
     throw new ConvexError(row.mode === "browser" ? "This call is still waiting for a person to approve it in Canon. Nothing has run." : "A person must now approve this in Canon. Nothing has run. Submit a new call.");
   }
   // Consume before the external side effect. A crash may leave an unknown result, but cannot replay a destructive call.
-  await ctx.db.patch(id, { status: "executed", result: "Execution claimed; result not yet available. Do not retry the original operation without checking its state." });
+  await ctx.db.patch(id, { status: "executed", result: CLAIMED });
   return row;
 } });
 export const finish = mutation({ args: { ...idArgs, result: v.string() }, handler: async (ctx, { id, result }) => {

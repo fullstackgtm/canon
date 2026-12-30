@@ -85,6 +85,7 @@ import { peopleCapCredits, readRun, startPeopleAs } from "./companyPeople";
 import { keptPerson } from "./lib/tam/companyPeopleValidator";
 import { stateRunOf, stateSummaryValidator } from "./lib/plays/state";
 import { handingOver } from "./lib/accountHandovers";
+import { rehearsalCtx, rehearseArg, rehearsed } from "./lib/rehearsal";
 
 /** Entries `get` folds for a record with no hot row. */
 export const GET_FOLD_CAP = 1000;
@@ -1669,9 +1670,10 @@ export async function runAutomationJob(ctx: ActionCtx, job: AutomationJob): Prom
  * views as a member, as the functions it wraps do.
  */
 export const callScoped = action({
-  args: callArgs,
+  args: { ...callArgs, ...rehearseArg },
   returns: methodResult,
-  handler: async (ctx, args): Promise<MethodResult> => {
+  handler: async (real, { rehearse, ...args }): Promise<MethodResult> => {
+    const ctx = rehearse ? rehearsalCtx(real) : real;
     const method = callableMethodOf(args.object, args.method) ?? requireMethod(args.object, args.method);
     const caller = await requireCaller(ctx, { read: method.decl.kind === "read" });
     const resolveParty = async (id: string) => isRegisterObject(method.object) && targetObjectOf(id) !== method.object
@@ -1696,6 +1698,8 @@ export const callScoped = action({
     if ("apiSourceId" in method) {
       if (call.idempotencyKey !== undefined) throw new ConvexError(`${method.key} takes no idempotencyKey`);
       const run = await admitApiRun(ctx, { as: "caller", orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users">, object: method.object, method: call.method });
+      // The source itself can't be asked twice.
+      if (rehearse) throw rehearsed();
       if (many) return runApiMethodOnMany(ctx, call.ids!, { ...run, caller });
       return runApiMethod(ctx, call.id!, { ...run, caller }, admitted);
     }
@@ -1819,9 +1823,10 @@ export const bulkAdmitted = internalMutation({
 
 /** objects.bulk with the companies and people its values name admitted through the caller's scoped client. */
 export const bulkScoped = action({
-  args: bulkArgs,
+  args: { ...bulkArgs, ...rehearseArg },
   returns: bulkResult,
-  handler: async (ctx, args): Promise<BulkResult> => {
+  handler: async (real, { rehearse, ...args }): Promise<BulkResult> => {
+    const ctx = rehearse ? rehearsalCtx(real) : real;
     const caller = await requireCaller(ctx);
     const client = callerClient(ctx, caller);
     const admitted = [...await admitRegisterIds(client, caller.orgId, args.values ?? {}), ...await admitWords(client, caller.orgId, args.object, args.streamIds, Object.keys(args.values ?? {}))];
