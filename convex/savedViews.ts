@@ -1,7 +1,8 @@
 /**
  * Saved list views (CP2b): a named filter, sort, column set and layout for one
  * object. A view is its creator's until shared; a shared view shows for the
- * whole org, and only its creator or an admin can change or delete it.
+ * whole org, and only its creator or an admin can change or delete it. A role
+ * that may not read the object has no views of it, its own included.
  */
 import { accessFor } from "./permissions";
 import { hiddenFields, may, type Access } from "./lib/access";
@@ -58,13 +59,14 @@ function hidesRelatedFilter(access: Access, withheld: Map<string, Set<string>>, 
   return !may(access, object, "read") || hidden(object, field) || (object === "account" && hidden("contact", "accountId"));
 }
 
-/** The spec as it is stored: checked, and with its grouping in `group` only (views.ts normalizeViewSpec). */
+/** The spec as it is stored: of an object the caller reads, checked, and with its grouping in `group` only (views.ts normalizeViewSpec). */
 async function checkedViewSpec(ctx: QueryCtx, user: Doc<"users">, object: string, spec: ViewSpec): Promise<ViewSpec> {
   const orgId = user.orgId;
+  const access = await accessFor(ctx, user);
+  if (!may(access, object, "read")) throw new ConvexError("Your role cannot see these records, so it cannot save a list of them");
   const named = [...spec.filter, ...spec.columns.map((field) => ({ field, op: "empty" as const }))];
   const related = object === "contact" ? await peopleFilterDefs(ctx, orgId, named) : {};
   if (Object.keys(related).length) {
-    const access = await accessFor(ctx, user);
     const withheld = await metadataFields(ctx, orgId, access);
     if (named.some((f) => hidesRelatedFilter(access, withheld, f.field))) throw new ConvexError("A related filter field is unavailable for your role");
   }
@@ -79,7 +81,12 @@ function cleanName(name: string): string {
   return trimmed;
 }
 
-const visibleTo = (user: Doc<"users">) => (view: Doc<"savedViews">) => view.shared || view.createdBy === user._id;
+/** One view by id, or null when the caller has no such view: another org's, someone's private one, or of an object their role may not read. */
+export async function visibleView(ctx: QueryCtx, user: Doc<"users">, viewId: Id<"savedViews">): Promise<Doc<"savedViews"> | null> {
+  const view = await ctx.db.get(viewId);
+  if (!view || view.orgId !== user.orgId || !(view.shared || view.createdBy === user._id)) return null;
+  return may(await accessFor(ctx, user), view.object, "read") ? view : null;
+}
 
 const sharedViews = (ctx: QueryCtx, orgId: Id<"organizations">, object: string) =>
   ctx.db.query("savedViews").withIndex("by_orgId_object_shared", (q) => q.eq("orgId", orgId).eq("object", object).eq("shared", true));
@@ -100,6 +107,7 @@ export const list = query({
     const user = await getCurrentUser(ctx);
     if (!user) return [];
     const access = await accessFor(ctx, user);
+    if (!may(access, args.object, "read")) return [];
     const withheld = await metadataFields(ctx, user.orgId, access);
     const ownFields = withheld.get(args.object);
     const own = await ownViews(ctx, user, args.object).take(VIEWS_MAX);
@@ -133,8 +141,8 @@ export const create = mutation({
 
 async function ownView(ctx: QueryCtx, viewId: Id<"savedViews">) {
   const user = await requireUser(ctx);
-  const view = await ctx.db.get(viewId);
-  if (!view || view.orgId !== user.orgId || !visibleTo(user)(view)) throw new ConvexError("View not found");
+  const view = await visibleView(ctx, user, viewId);
+  if (!view) throw new ConvexError("View not found");
   if (view.createdBy !== user._id && !can(user, "shared.moderate")) throw new ConvexError(refusal("shared.moderate"));
   return { user, view };
 }
