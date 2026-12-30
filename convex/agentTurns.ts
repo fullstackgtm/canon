@@ -16,7 +16,7 @@ import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCurrentUser, requireCap, requireUser } from "./lib";
+import { getCurrentUser, memberInOrg, requireCap, requireUser } from "./lib";
 import { actingAgent } from "./agents";
 import { agentReader, agentWebhookUrl } from "./lib/agentReads";
 import { submitProposalBatch } from "./canonGate";
@@ -138,6 +138,13 @@ export const archive = mutation({
   handler: archiveEventAgent,
 });
 
+/** Whether an agent's owner sees an audience its turns add people to, as their own role reads. */
+async function ownerSees(ctx: QueryCtx, orgId: Id<"organizations">, ownerId: Id<"users">, audience: Doc<"audiences">): Promise<boolean> {
+  const owner = await memberInOrg(ctx, ownerId, orgId);
+  const [access] = (await principalAccess(ctx, orgId, [ownerId])) ?? [];
+  return !!owner && !!access && canSee(owner, audience, access);
+}
+
 /**
  * Owner or admin: route qualifying turns' contacts into an audience, or stop
  * routing (audienceId null). The rule names one of the agent's AI fields.
@@ -151,10 +158,9 @@ export async function setEventRouting(ctx: MutationCtx, args: typeof setEventRou
   let route: Doc<"agents">["route"];
   if (args.audienceId) {
     const audience = await ctx.db.get(args.audienceId);
-    if (!audience || !canSee(user, audience)) throw new ConvexError("Audience not found");
+    if (!audience || !canSee(user, audience, await accessFor(ctx, user))) throw new ConvexError("Audience not found");
     // A turn adds contacts for the agent's owner: to their own audiences or shared ones, never another rep's private one.
-    const owner = await ctx.db.get(agent.ownerUserId);
-    if (!owner || !canSee(owner, audience)) throw new ConvexError("An agent can only route to its owner's audiences or shared ones.");
+    if (!await ownerSees(ctx, user.orgId, agent.ownerUserId, audience)) throw new ConvexError("An agent can only route to its owner's audiences or shared ones.");
     let rule;
     if (args.rule) {
       const value = args.rule.value.trim();
@@ -638,10 +644,9 @@ export const routeTurn = internalMutation({
       await set("skipped", acting.message);
       return null;
     }
-    // So is their access to the audience: another rep may have made it private since the route was saved.
-    const owner = await ctx.db.get(agent.ownerUserId);
-    if (!owner || !canSee(owner, audience)) {
-      await set("skipped", "The audience is now another rep's private audience, so the contact was not added.");
+    // So is their access to the audience: another rep may have made it private, or their role changed, since the route was saved.
+    if (!await ownerSees(ctx, turn.orgId, agent.ownerUserId, audience)) {
+      await set("skipped", "The agent's owner can no longer see this audience, so the contact was not added.");
       return null;
     }
     // The owner may have edited the rule while the turn ran: judge the stored answers by the rule in force now.

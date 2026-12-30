@@ -11,7 +11,7 @@ const customFields = [
 const spec = { filter: [{ field: "annualRevenue", op: "gt", value: 1 }, { field: "custom.fee", op: "gt", value: 1 }], sort: { field: "custom.total", dir: "desc" }, columns: ["name"], layout: "table" };
 function fixture(rules: ObjectRule[]) {
   const access = accessOf({ userId: "u", role: "rep", rules });
-  const modules = loadConvex(["objects.ts", "savedViews.ts", "audiences.ts", "researchAgents.ts", "lib/modules/recordSources.ts"], {
+  const modules = loadConvex(["objects.ts", "savedViews.ts", "audiences.ts", "researchAgents.ts", "reports.ts", "lib/modules/recordSources.ts"], {
     "lib.ts": (real) => ({ ...real, getCurrentUser: async () => user, requireUser: async () => user }),
     "permissions.ts": (real) => ({ ...real, accessFor: async () => access }),
   });
@@ -64,6 +64,41 @@ test("a role that can't read an object gets none of its saved lists, and can't s
   }
 });
 
+test("a role that can't read an object gets none of its reports or audiences, and can't save, change or run one", async () => {
+  const report = (_id: string, object: string, patch = {}) => ({ _id, orgId: "ws", name: _id, shared: true, createdBy: "u", spec: { object, filter: [], groupBy: [], measures: [{ fn: "count" }], chart: "table" }, updatedAt: 1, ...patch });
+  const adopted = { module: { moduleId: "@canon/reports", report: "deals" } };
+  for (const read of [false, true]) {
+    const { modules, ctx } = fixture([{ object: "contact", read }]);
+    const [reports, audiences] = [modules["reports.ts"], modules["audiences.ts"]];
+    for (const row of [report("people", "contact"), report("adopted", "canon.people", adopted), report("accounts", "account"), report("activities", "activity")]) await ctx.db.insert("reports", row);
+    await ctx.db.insert("audiences", { _id: "aud", orgId: "ws", name: "Shared", filter: [], createdBy: "u", shared: true, createdAt: 1 });
+    await ctx.db.insert("savedViews", { _id: "private", orgId: "ws", object: "contact", name: "Private", shared: false, createdBy: "other", spec: { filter: [], columns: [], layout: "table" }, updatedAt: 1 });
+    const names = async (rows: Promise<Array<{ name: string }>>) => [...await rows].map((row) => row.name);
+    assert.deepEqual(await names(reports.list.handler(ctx, {})), read ? ["accounts", "activities", "adopted", "people"] : ["accounts", "activities"]);
+    assert.deepEqual(await names(audiences.list.handler(ctx, {})), read ? ["Shared"] : []);
+    assert.equal((await reports.get.handler(ctx, { reportId: "people" })) !== null, read);
+    assert.equal((await audiences.byId.handler(ctx, { audienceId: "aud" })) !== null, read);
+    const actx = { ...ctx, scheduler: { runAfter: async () => {} } };
+    const uses = [
+      () => reports.create.handler(ctx, { name: "New", shared: false, spec: report("", "contact").spec }),
+      () => reports.update.handler(ctx, { reportId: "accounts", spec: report("", "contact").spec }),
+      () => reports.update.handler(ctx, { reportId: "people", name: "Renamed" }),
+      () => reports.runContext.handler(ctx, { reportId: "people" }),
+      () => audiences.create.handler(actx, { name: "New", filter: [] }),
+      () => audiences.update.handler(actx, { audienceId: "aud", name: "Renamed" }),
+    ];
+    for (const use of uses) await (read ? use() : assert.rejects(use));
+    await assert.rejects(() => audiences.create.handler(actx, { name: "Theirs", filter: [], viewId: "private" }), "someone else's private list");
+  }
+  // A report of all activities runs only for a role that reads all four kinds, and names the one it filters by.
+  for (const denied of ["call", "activity"]) {
+    const { modules, access, ctx } = fixture([{ object: denied, read: false }]);
+    for (const object of ["activity", "note"]) await ctx.db.insert("reports", report(object, object));
+    assert.deepEqual([...await modules["reports.ts"].list.handler(ctx, {})].map((row: { name: string }) => row.name), ["note"]);
+    const { recordSourcePlan } = modules["lib/modules/recordSources.ts"] as unknown as typeof import("../convex/lib/modules/recordSources.ts");
+    assert.ok("none" in await recordSourcePlan(ctx as unknown as import("../convex/_generated/server.ts").QueryCtx, "ws" as import("../convex/_generated/dataModel.ts").Id<"organizations">, access, "activity"));
+  }
+});
 
 test("module record sources omit dependency-withheld measures", async () => {
   const { modules, access, ctx } = fixture(rules);

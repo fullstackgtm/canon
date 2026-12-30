@@ -45,6 +45,7 @@ import { internal } from "../../_generated/api";
 import type { MutationCtx, QueryCtx } from "../../_generated/server";
 import { agentClientOf, getCurrentUser, userRowBelongsToOrg, withRole } from "../../lib";
 import { accessFor, dealVisible, principalAccess, roleBasesOf, roleIn, workspaceMembers } from "../../permissions";
+import { readsSource } from "../reports/readable";
 import { accessOf, fieldLevel, isRestricted, narrowsReads, ownerScope, permissionOf, type Access, type Role } from "../access";
 import { CANON_READS, isRecordServiceRead, pageReadable, clockValue, isClock, MAX_INDEX_FIELDS, MIN_AGGREGATE_OWNERS, MAX_IN_VALUES, MAX_VIEW_LIMIT, isListArg, isUnset, machineFields, moduleSlug, readScope, rowWhereHolds, unwrapDate, upgradeKey, type ArgType, type CallDecl, type CallExpr, type CanonRead, type CollectionDecl, type DirtyDecl, type EffectDecl, type SendEffect, type MachineExpr, type NotifyEffect, type Expr, type Guard, type ModuleManifest, type ObjectValidator, type OpDecl, type Predicate, type RowWhere, type ShareDecl, type SetExpr, type ViewDecl } from "../../../modules/kernel/manifest.ts";
 import { canonicalJson, sealOf } from "../../../modules/kernel/integrity.ts";
@@ -353,6 +354,8 @@ export type ModuleScope = {
    * `reads.records` names its `object` and `title`: Canon's report engine counts it as the caller's role sees it.
    */
   reportPlan(collection: string): Promise<ReportPlanOf>;
+  /** Whether the caller's role reads the Canon object a report's source counts; true for a module's own collection. */
+  readsSource(source: string): boolean;
   /** The existing report scope for an activity collection, including its detail page's role gate. */
   activityPlan(collection: string): ModuleDocScope | "none";
   /** The docs of a reported collection the caller reads, at most `max`, refused past it: the fake record client's report. */
@@ -3622,7 +3625,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
     sequenceVariables,
     shareDocs, shareEvent, view, op: memberCaptured(op), transition: memberCaptured(transition), events, visited, blocked, sendPreview, opBlocked, peek, doc, page, authorizeCanonCall, canonInput, finishCanonCall: captured(finishCanonCall), snapshot: (name, args, canon) => snapshot(name, args, canon), trialReads, trialDocs, trialSet, completionSnapshot, complete: captured(complete), provide, peopleQuery, systemSetValues, stage: captured(stage), apply: memberCaptured(apply), proposeCall, dropGeneration: captured(dropGeneration), bulkStep: captured(bulkStep), bulks, retryBulk, failingRows, timedDue, timedAt, pick, suggest, refLabels,
     unadmitted: () => [...unadmitted.values(), ...(admit === "ask" ? calls.pending.flatMap((p) => ("recordId" in p ? [{ to: "meetings" as const, id: p.recordId }] : [])) : [])],
-    dirty: dirtyKeyOf, pageRows, canonRows, enrich, exportRows, verify, reportPlan, activityPlan, reportDocs, activityDocs, memberRows, aggregateDocs, projectRows, projectPage, uploadUrl, fileUrl, fileInfo, joinedValues,
+    dirty: dirtyKeyOf, pageRows, canonRows, enrich, exportRows, verify, reportPlan, readsSource: (source) => system || readsSource(access, source), activityPlan, reportDocs, activityDocs, memberRows, aggregateDocs, projectRows, projectPage, uploadUrl, fileUrl, fileInfo, joinedValues,
   };
   associateModuleSource(scope, source);
   return scope;

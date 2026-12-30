@@ -140,7 +140,7 @@ export async function workspaceReadiness(ctx: QueryCtx, orgId: Id<"organizations
     })(),
     has("audiences") && (async () => {
       const rows = await ctx.db.query("audiences").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(SAMPLE);
-      data.audiences = { count: rows.filter((a) => canSee({ ...user, _id: access.userId as Id<"users">, role: access.role }, a)).length };
+      data.audiences = { count: rows.filter((a) => canSee({ ...user, _id: access.userId as Id<"users">, role: access.role }, a, access)).length };
     })(),
     has("observations") && !isRestricted(access) && (async () => {
       const row = await ctx.db.query("observations")
