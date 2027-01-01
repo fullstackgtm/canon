@@ -39,7 +39,7 @@ test("the installer and the README tell people only what the newest signed relea
   function works(commands: string[], from: string) {
     const downloaded = new Set(["install.sh"]);
     for (const command of commands.map((text) => text.trim())) {
-      if (releaseDocs.includes(command)) continue;
+      if (releaseDocs.some((line) => line === command || line.includes(`\`${command}\``))) continue;
       const download = command.match(/^curl -fsSL (\S+) -o (\S+)$/);
       const run = command.match(/^(?:sh|node) (\S+)/);
       if (download) {

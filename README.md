@@ -33,8 +33,12 @@ workspace owner.
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/fullstackgtm/canon)
 
 A new install opens only on the computer it runs on. To let a teammate or your
-phone in, install it on a server with `sh install.sh --domain crm.example.com`,
-using a domain that points to that server.
+phone in, Canon has to run on a server, with a domain that points to it:
+
+- **Not installed there yet?** Install it with
+  `sh install.sh --domain crm.example.com`. This starts a new, empty Canon.
+- **Already running there?** Don't install it again. Follow the HTTPS steps in
+  `docs/self-hosting.md` in your install directory.
 
 The [self-hosting guide](docs/self-hosting.md) covers Railway and building from
 source. Canon sends no telemetry.
@@ -63,6 +67,26 @@ deals. It only reads.
 
 Bring it with you. Save it as a CSV file, and Canon can bring in its companies,
 people and deals.
+
+## Want Canon to find buyers?
+
+A new install can't search for companies or buyers yet. Without any setup you
+can bring your own list, add companies and people by hand, and track deals. To
+find new ones, use one of these:
+
+- **Your own agent.** [Connect it](#set-up-your-crm-with-your-agent), then ask it
+  to look on the web, show you who it found, and add the ones you pick.
+- **A data key** from [treg](https://treg.to), a separate prepaid service. It
+  lists the people search Canon uses as free, but you need a key. Finding emails
+  and phone numbers costs money, and Canon keeps that off until you allow it.
+  The newest guide has
+  [the costs and how to get a key](https://github.com/fullstackgtm/canon/blob/main/docs/selfhost-integrations.md#with-a-treg-key-for-larger-lists).
+  To use the key in any release, put `TREG_TOKEN=your-key` in a file named
+  `.env.integrations` in your install directory, and keep that file private. Run
+  `docker compose up -d` there, then add records in **Accounts**. On Render or
+  Railway, set `TREG_TOKEN` as an environment variable instead.
+- **Your ChatGPT plan**, for up to 10 companies a search. This needs a release
+  newer than `release/2026-12-16`.
 
 ## Track your first deal
 
