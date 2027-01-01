@@ -1,6 +1,9 @@
-import { useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { ConnectionLost } from "../../lib/connection-lost.ts";
 
 const BACKGROUND_REFRESH_MS = 30_000;
+/** How often a lost read is asked again before it is left as it is. */
+const LOST_ROUNDS = 10;
 
 /**
  * Read again every `everyMs` while the tab is visible, and on returning to a tab hidden for 30 s or more. `key` names
@@ -28,4 +31,16 @@ export function useVisibleRefresh(key: string | null, refresh: () => unknown, ev
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [key, refresh, everyMs]);
+}
+
+/**
+ * For a read whose place on the page has no Retry: one the connection cut off every time is asked again while the tab is
+ * visible, up to LOST_ROUNDS times. Read again when `round` changes, and give `failed` what each read failed with.
+ */
+export function useLostRead() {
+  const [{ round, lost }, setState] = useState({ round: 0, lost: false });
+  const again = useCallback(() => setState((s) => ({ round: s.round + 1, lost: false })), []);
+  const failed = useCallback((cause: unknown) => { if (cause instanceof ConnectionLost && cause.repeatable) setState((s) => ({ ...s, lost: true })); }, []);
+  useVisibleRefresh(lost && round < LOST_ROUNDS ? String(round) : null, again);
+  return { round, failed };
 }

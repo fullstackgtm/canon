@@ -2,12 +2,13 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useAction, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { Crosshair } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { PlayRow } from "../../../../convex/dealPlays";
 import { HEALTH_LABEL, touchLabel, type Health } from "../../../../convex/lib/plays/model";
 import { EmptyState, LoadingRows, ViewFrame } from "@/components/dashboard";
+import { useViewerSession } from "@/components/shell/viewer-session";
 import { SelectField } from "@/components/ui/select";
 import { formatRelativeTime } from "@/lib/background-activity";
 import { toast } from "@/lib/toast";
@@ -20,7 +21,7 @@ const TONE: Record<Health, string> = {
 };
 
 export default function PlaysPage() {
-  const list = useAction(api.dealPlays.list);
+  const session = useViewerSession();
   const dealPage = useQuery(api.recipes.forOrg, {})?.dealPage;
   const coreRoles = dealPage?.coreRoles.length ?? 0;
   // A decision window closing within the deal recipe's urgent window reads amber.
@@ -36,9 +37,9 @@ export default function PlaysPage() {
   const [now] = useState(() => Date.now());
   useEffect(() => {
     let live = true;
-    list({}).then((r) => { if (live) setRows(r); }, (cause) => { if (live) { setRows([]); void toast.error(getErrorMessage(cause)); } });
+    void session.run((client) => client.action(api.dealPlays.list, {}), (r) => { if (live) setRows(r); }, (cause) => { if (live) { setRows([]); void toast.error(getErrorMessage(cause)); } });
     return () => { live = false; };
-  }, [list]);
+  }, [session]);
   const shown = (rows ?? []).filter((r) => {
     if (!showClosed && r.isClosed) return false;
     if (owner && (owner === "unassigned" ? r.ownerId !== null : r.ownerId !== owner)) return false;
