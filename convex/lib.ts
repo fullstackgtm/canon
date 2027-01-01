@@ -1,5 +1,4 @@
 import { ASK_AGENT, ASK_CLIENT_ID, PAIRED_CLIENT_PREFIX, pairingIsLive, pairingLabel } from "./lib/agents/attribution";
-import { getAuthUserId } from "@convex-dev/auth/server";
 import { ConvexError } from "convex/values";
 import { isBuiltInRole } from "./lib/roles";
 import { can, refusal } from "./lib/capabilities";
@@ -200,7 +199,9 @@ async function findUser(ctx: QueryCtx | MutationCtx): Promise<Session | null> {
   if (process.env.CANON_AUTH === "convex") {
     const service = process.env.CANON_SERVICE_JWT_ISSUER;
     if (!service || identity.issuer !== service) {
-      const userId = await getAuthUserId(ctx);
+      // Matches @convex-dev/auth's getAuthUserId without bundling its 270-file OAuth server into most Convex entries.
+      const rawId = identity.subject.split("|")[0];
+      const userId = rawId ? ctx.db.normalizeId("users", rawId) : null;
       const user = userId ? await ctx.db.get(userId) : null;
       if (!user?.isActive) return null;
       const scoped = await scopeUserToActiveOrg(ctx, user, null, user.activeOrgId);

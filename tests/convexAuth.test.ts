@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { getAuthUserId } from "@convex-dev/auth/server";
 import { convexAuthError } from "../src/lib/convexAuthError.ts";
 import { ConvexError } from "convex/values";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
@@ -66,6 +67,20 @@ test("Convex sessions scope to stored active org, reject inactive members, and p
   assert.equal((await current(ctx))?.orgId, "home");
   identity = null;
   assert.equal(await current(ctx), null, "convex mode never admits the demo bypass");
+});
+
+test("inlined Convex Auth subject parsing matches @convex-dev/auth and rejects malformed or wrong-table ids", async () => {
+  const db = memoryDb({
+    organizations: [{ _id: "home", clerkOrgId: "convex_home" }],
+    users: [{ _id: "ada", clerkUserId: "convex_ada", orgId: "home", email: "ada@example.com", role: "admin", isActive: true }],
+  });
+  // Pin @convex-dev/auth's subject format so a library upgrade cannot drift silently from convex/lib.ts.
+  const validIdentity = { subject: "ada|session_1", issuer: "http://convex.test" };
+  assert.equal(await getAuthUserId({ auth: { getUserIdentity: async () => validIdentity } } as never), "ada");
+  assert.equal((await current({ db, auth: { getUserIdentity: async () => validIdentity } }))?._id, "ada");
+  for (const subject of ["", "|session_1", "home|session_1", "missing|session_1"]) {
+    assert.equal(await current({ db, auth: { getUserIdentity: async () => ({ subject, issuer: "http://convex.test" }) } }), null, `rejects ${JSON.stringify(subject)}`);
+  }
 });
 
 test("new sessions update last login without changing creation time", async () => {
