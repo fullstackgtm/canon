@@ -15,6 +15,7 @@ import {
   finalizeStartup,
   nextEnv,
   openFormsBehindOwnCaddy,
+  pushAlone,
   recordServiceEnv,
   resolveInternalUrl,
   workerdEnv,
@@ -214,6 +215,25 @@ test("finalizeStartup runs migrations before writing the ready marker and fails 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a push neither pauses nor stops a backend that is running something, and never leaves one paused", async () => {
+  const run = async (quiet: boolean[], fails = "") => {
+    const did: string[] = [];
+    let clock = 0;
+    const step = (name: string) => async () => { did.push(name); if (name === fails) throw new Error(name); };
+    const pushed = pushAlone({
+      quiet: async () => quiet.shift() ?? false, limit: 2, now: () => clock, wait: async () => { clock++; }, log: () => {},
+      pause: step("pause"), push: step("push"), restart: step("restart"), resume: step("resume"),
+    });
+    await (fails ? assert.rejects(pushed, { message: fails }) : pushed);
+    return did;
+  };
+  assert.deepEqual(await run([false, true, true]), ["pause", "push", "restart", "resume"]);
+  assert.deepEqual(await run([true, false, false]), ["pause", "push", "resume"]);
+  assert.deepEqual(await run([false, false, true]), ["push", "resume"]);
+  assert.deepEqual(await run([true], "push"), ["pause", "push", "resume"]);
+  assert.deepEqual(await run([true, true], "restart"), ["pause", "push", "restart", "resume"]);
 });
 
 test("chownRecursive traverses nested files and directories and uses lchown on symlinks", async () => {

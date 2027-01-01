@@ -71,6 +71,9 @@ and verify releases.
 ### Changed
 - A first start and an update need about 900 MB less memory, so they fit a 2 GB
   machine again. They can take a minute longer.
+- After a first start or an update, Canon uses about 500 MB less memory, so a 2 GB
+  machine no longer runs out and starts again now and then.
+- A nightly backup no longer leaves a process of some 200 MB behind each time.
 - Right after a first start or an update, background work no longer fails because
   Canon's database takes too little at once. An update's own data change could
   fail that way too, and Canon then started again.
