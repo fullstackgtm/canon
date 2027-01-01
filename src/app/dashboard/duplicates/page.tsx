@@ -11,6 +11,7 @@ import { DealTwins } from "@/components/crm/deal-twins";
 import { EmptyState, LoadingRows, ViewFrame } from "@/components/dashboard";
 import { MergeDialog } from "@/components/records/merge-dialog";
 import { RecordLink } from "@/components/records/record-context";
+import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { useHeldRemovals } from "@/components/records/use-related-changes";
 import { toast } from "@/lib/toast";
@@ -159,7 +160,7 @@ function DuplicatesPage() {
 }
 
 function PartyDuplicates({ object }: { object: PartyObject }) {
-  const list = useAction(api.duplicates.list);
+  const session = useViewerSession();
   const dismiss = useAction(api.duplicates.dismiss);
   const [view, setView] = useState<DuplicatesView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -171,15 +172,12 @@ function PartyDuplicates({ object }: { object: PartyObject }) {
   const latest = useRef(0);
   const load = useCallback(async () => {
     const request = ++latest.current;
-    try {
-      const next = await list({ object });
+    await session.run((client) => client.action(api.duplicates.list, { object }), (next) => {
       if (request !== latest.current) return;
       setView(next);
       setError(null);
-    } catch (cause) {
-      if (request === latest.current) setError(getErrorMessage(cause));
-    }
-  }, [list, object]);
+    }, (cause) => { if (request === latest.current) setError(getErrorMessage(cause)); });
+  }, [session, object]);
 
   useEffect(() => {
     setView(null);

@@ -1,6 +1,7 @@
 "use client";
 
 import { useQuery } from "convex/react";
+import { useLostRead } from "@/components/records/use-visible-refresh";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { getFunctionName, type FunctionArgs, type FunctionReference, type FunctionReturnType } from "convex/server";
 import type { ViewerClient } from "@/lib/viewer-session";
@@ -23,6 +24,7 @@ export function useScopedQuery<Q extends FunctionReference<"query">, A extends F
 ): FunctionReturnType<Q> | FunctionReturnType<A> | undefined {
   const live = useQuery(query, args);
   const session = useViewerSession();
+  const { round, failed } = useLostRead();
   const key = args === "skip" ? null : JSON.stringify([getFunctionName(action), args]);
   const load = useEffectEvent((client: ViewerClient, request: FunctionArgs<A>) => client.action(action, request));
   const [scoped, setScoped] = useState<{ key: string; refresh: unknown; value: FunctionReturnType<A> }>();
@@ -32,10 +34,14 @@ export function useScopedQuery<Q extends FunctionReference<"query">, A extends F
     void session.run(
       (client) => load(client, JSON.parse(key)[1] as FunctionArgs<A>),
       (value) => { if (on) setScoped({ key, refresh, value }); },
-      (error) => { if (on) console.warn("Scoped read:", error); },
+      (error) => {
+        if (!on) return;
+        console.warn("Scoped read:", error);
+        failed(error);
+      },
     );
     return () => { on = false; };
-  }, [live, key, refresh, session]);
+  }, [live, key, refresh, session, round, failed]);
   if (live !== null) return live;
   return scoped?.key === key ? scoped.value : undefined;
 }

@@ -11,6 +11,7 @@ import { FULL_PERMISSION } from "../convex/lib/access.ts";
 import { useViewerSession, ViewerSessionProvider } from "../src/components/shell/viewer-session.ts";
 import { viewerObserver } from "../src/components/shell/viewer-observer.ts";
 import { classifyViewer } from "../src/lib/viewer-identity.ts";
+import { getErrorMessage } from "../src/lib/utils.ts";
 import { createViewerSession, type ViewerSession, type ViewerTransport } from "../src/lib/viewer-session.ts";
 
 const me = { _id: "ada", clerkUserId: "issuer|ada", orgId: "crm", role: "admin", capabilities: ["b", "a"] };
@@ -307,4 +308,38 @@ test("Strict Mode preserves equivalent drafts and permanently revokes callbacks 
   assert.equal(batched.isActive(), false);
   await act(async () => { root.unmount(); });
   assert.equal(currentSession.isActive(), false);
+});
+
+test("only a read that writes nothing is asked again when Convex drops it, a bounded number of times, and never once revoked", async () => {
+  // What the installed Convex client says of an action in flight when its connection restarts: an upgrade may reword it.
+  const convex = "../node_modules/convex/dist/esm/browser/";
+  const { RequestManager } = await import(convex + "sync/request_manager.js");
+  const { createHybridErrorStacktrace } = await import(convex + "logging.js");
+  const requests = new RequestManager({}, () => {});
+  const answer = requests.request({ type: "Action", requestId: 0, udfPath: "objects:list" }, true);
+  requests.restart();
+  const dropped = new Error(createHybridErrorStacktrace("action", "objects:list", await answer));
+
+  const ask = async (name: string, failures: number, cause = dropped, onCall: (revoke: () => void) => void = () => {}) => {
+    let calls = 0;
+    const said: unknown[] = [];
+    const { session, revoke } = createViewerSession({ ...transport, action: async () => {
+      calls++;
+      onCall(revoke);
+      if (calls <= failures) throw cause;
+      return "answer";
+    } });
+    const ref = makeFunctionReference<"action", Record<string, never>, string>(name);
+    const outcome = await session.run(client => client.action(ref), value => { said.push(value); }, error => { said.push(getErrorMessage(error)); });
+    return { outcome, calls, said };
+  };
+  assert.deepEqual(await ask("objects:list", 2), { outcome: "published", calls: 3, said: ["answer"] });
+  const gaveUp = await ask("objects:list", Infinity);
+  assert.deepEqual([gaveUp.outcome, gaveUp.calls], ["failed", 4]);
+  // A write, and a read that uses up a day's allowance.
+  const once = [await ask("objects:writeScoped", Infinity), await ask("moduleTrials:run", Infinity)];
+  assert.deepEqual(once.map(r => [r.outcome, r.calls]), [["failed", 1], ["failed", 1]]);
+  for (const words of [...gaveUp.said, ...once.flatMap(r => r.said), getErrorMessage(dropped)]) assert.doesNotMatch(String(words), /CONVEX|in flight/);
+  assert.deepEqual(await ask("objects:list", Infinity, new Error("refused")), { outcome: "failed", calls: 1, said: ["refused"] });
+  assert.deepEqual(await ask("objects:list", Infinity, dropped, revoke => revoke()), { outcome: "cancelled", calls: 1, said: [] });
 });

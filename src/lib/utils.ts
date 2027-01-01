@@ -1,5 +1,6 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
+import { isConnectionLost, LOST_ACTION } from "./connection-lost.ts";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -32,6 +33,7 @@ export function getErrorMessage(error: unknown): string {
     if (typeof data === "string") return data;
     if (typeof data === "object" && data !== null && "message" in data && typeof data.message === "string") return data.message;
   }
+  if (isConnectionLost(error)) return LOST_ACTION;
   if (error instanceof Error) return error.message;
   return "Something went wrong";
 }

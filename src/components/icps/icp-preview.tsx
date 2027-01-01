@@ -7,13 +7,13 @@
  */
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useAction } from "convex/react";
 import { Loader2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { AccountRow } from "../../../convex/lib/recordContract";
 import { AutoImport } from "@/components/icps/auto-import";
 import { useIntegrationAvailable } from "@/components/integration-gate";
 import { useObjectLabels } from "@/components/records/object-labels";
+import { useViewerSession } from "@/components/shell/viewer-session";
 import { getErrorMessage } from "@/lib/utils";
 
 export type PreviewTarget = {
@@ -38,7 +38,7 @@ export function IcpPreview({ target, accounts, people, market }: {
   market: number | null;
 }) {
   const names = useObjectLabels();
-  const list = useAction(api.records.list);
+  const session = useViewerSession();
   // With no data provider, accounts often miss what an ICP checks; the list of them says what (RankingGaps).
   const dataOff = !useIntegrationAvailable("treg");
   const [rows, setRows] = useState<AccountRow[] | undefined>(undefined);
@@ -53,20 +53,20 @@ export function IcpPreview({ target, accounts, people, market }: {
     let live = true;
     setRows(undefined);
     setError(null);
-    list({
+    void session.run((client) => client.action(api.records.list, {
       filter: byIcp ? { icpId: target.icpId } : {},
       sort: { field: "fit", dir: "desc" },
       limit: 8,
       ...(lines.length ? { lines } : {}),
-    }).then(
-      (r) => live && setRows(r.rows),
-      (e) => live && (setRows([]), setError(getErrorMessage(e))),
+    }),
+      (r) => { if (live) setRows(r.rows); },
+      (e) => { if (live) { setRows([]); setError(getErrorMessage(e)); } },
     );
     return () => {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` covers the target's fields
-  }, [key, list]);
+  }, [key, session]);
 
   const accountsLabel = names("account")!.pluralLabel;
   const inCrm = accounts ?? null;

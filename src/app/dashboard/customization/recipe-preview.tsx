@@ -2,13 +2,13 @@
 
 import { useObjectLabels } from "@/components/records/object-labels";
 import { useEffect, useState } from "react";
-import { useAction } from "convex/react";
 import { Eye } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { CompiledRecipe } from "../../../../recipes/md/parse";
 import { isCustomObjectName } from "../../../../modules/kernel/reportLanguage";
 import { pageOf, type PageObject } from "../../../../recipes";
 import { RecordPage } from "@/components/records/record-page";
+import { useViewerSession } from "@/components/shell/viewer-session";
 import { SelectField } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 
@@ -38,19 +38,20 @@ export function RecipePreview({ recipe, stale, focus }: { recipe: CompiledRecipe
   const [picked, setPicked] = useState<{ object: string; focus: string } | null>(null);
   const chosen = picked?.focus === focus ? picked.object : focus;
   const object = pages.includes(chosen) ? chosen : pages[0];
-  const list = useAction(api.objects.list);
+  const session = useViewerSession();
   const [rows, setRows] = useState<Partial<Record<string, Array<{ id: string; title: string }>>>>({});
   const [id, setId] = useState<Partial<Record<string, string>>>({});
 
   useEffect(() => {
     if (!object || rows[object]) return;
     let live = true;
-    void list({ object, limit: PICKS }).then(
+    void session.run(
+      (client) => client.action(api.objects.list, { object, limit: PICKS }),
       (r) => { if (live) setRows((all) => ({ ...all, [object]: r.rows.map((row) => ({ id: row.id, title: row.title || "Untitled" })) })); },
       () => { if (live) setRows((all) => ({ ...all, [object]: [] })); },
     );
     return () => { live = false; };
-  }, [list, object, rows]);
+  }, [session, object, rows]);
 
   if (!object) return <p className="p-4 text-sm text-muted-foreground">This customization lays out no record page, so there is nothing to preview.</p>;
   const choices = rows[object];

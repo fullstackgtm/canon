@@ -1,35 +1,34 @@
 import type { ConvexReactClient } from "convex/react";
 import { getFunctionName, type FunctionReference, type FunctionReturnType, type OptionalRestArgs } from "convex/server";
 import { closeActionCache, invalidateActionCache } from "./action-cache.ts";
+import { ConnectionLost, isConnectionLost } from "./connection-lost.ts";
 
-/** Actions known to be strictly read-only; every other action invalidates the session's ActionCache (fail-closed). */
-const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
+/**
+ * Actions that write nothing, and at most have the record service catch up with the ledger (`nudgeProjector`), which is
+ * the same however often it is asked. One the connection cut off is asked again.
+ */
+const REPEATABLE_READS: ReadonlySet<string> = new Set([
   "accountHandovers:toStart",
   "activityTargets:forRecord",
   "addRecords:chosenAccounts",
   "addRecords:lookup",
-  "addRecords:marketSizes",
-  "addRecords:previewMarket",
   "associations:related",
   "associations:relatedBatch",
   "audienceActions:exportViewCsv",
-  // Renews an audience's kept count, which no cached action returns.
-  "audienceActions:preview",
   "audienceActions:previewDefinition",
   "buyerReplies:forHome",
-  "callImportActions:look",
   "callImports:forMeetingScoped",
   "callImports:statusScoped",
-  "calendarFeedActions:free",
   "callList:forHome",
+  "canonEntities:fitCitationsScoped",
+  "canonGate:entityReceiptsScoped",
+  "canonGate:reviewQueueScoped",
   "companyPeople:read",
   "companySystems:cachedForAccount",
   "companyWebFacts:cachedForAccount",
   "conversationView:forRecord",
-  "csvImports:preview",
+  "conversationView:threadScoped",
   "dataHealth:read",
-  "dealQuarter:outlook",
-  "outreach:answers",
   "dealCommittee:forCompany",
   "dealCommittee:forDeal",
   "dealEmails:forDealScoped",
@@ -37,21 +36,20 @@ const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "dealEmails:unconfirmedScoped",
   "dealPlays:get",
   "dealPlays:list",
+  "dealQuarter:outlook",
   "deals:forCompanyScoped",
   "deals:overview",
   "deals:search",
-  "dealTwins:list",
+  "dialer:contactCallsScoped",
   "duplicates:list",
   "emailHistory:language",
   "emailHistory:lastNote",
-  "emailThreads:withPerson",
   "employmentChecks:forPerson",
   "employmentChecks:suggestions",
   "enquiries:forHome",
   "firstEmails:forHome",
   "followUps:forHome",
   "granola:meetingsScoped",
-  "icps:rankingGaps",
   "importUndo:preview",
   "leadConversion:preview",
   "lostBuyers:forHome",
@@ -59,15 +57,12 @@ const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "meetings:about",
   "meetings:forHome",
   "modules:pacing",
-  "modules:pagePdf",
   "modules:pickCallScoped",
   "modules:previewDevelopment",
   "modules:previewInstall",
   "modules:readiness",
   "modules:records",
-  "modules:report",
   "modules:transcriptScoped",
-  "moduleTrials:run",
   "objects:groups",
   "objects:historyScoped",
   "objects:job",
@@ -75,6 +70,9 @@ const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "objects:read",
   "objects:search",
   "objects:searchText",
+  "observations:firstLinkedinScoped",
+  "observations:forContactScoped",
+  "outreach:answers",
   "recordMerges:preview",
   "records:chart",
   "records:get",
@@ -86,14 +84,38 @@ const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "reports:runBatch",
   "researchAgents:contactAnswersScoped",
   "salesforceImport:spotCheck",
+  "signals:forAccountScoped",
   "signals:heatByDomainScoped",
+  "signals:logScoped",
   "stageHistory:run",
   "suppressions:forPerson",
   "suppressions:mayContact",
-  "theirEmail:read",
   "unanswered:forHome",
   "unanswered:last",
 ]);
+
+/**
+ * Reads that write on the side, though nothing a cached read shows: a daily allowance, a renewed mailbox sign-in, a kept
+ * count, a lookup they start. Never asked twice for one request. A read that reaches any write belongs here.
+ */
+const READS_THAT_WRITE: ReadonlySet<string> = new Set([
+  "addRecords:marketSizes",
+  "addRecords:previewMarket",
+  "audienceActions:preview",
+  "calendarFeedActions:free",
+  "callImportActions:look",
+  "csvImports:preview",
+  "dealTwins:list",
+  "emailThreads:withPerson",
+  "icps:rankingGaps",
+  "moduleTrials:run",
+  "modules:pagePdf",
+  "modules:report",
+  "theirEmail:read",
+]);
+
+/** How often a read the connection cut off is asked again. Each time takes another restart of the connection. */
+const REPEATS = 3;
 
 function actionName(ref: unknown): string {
   if (typeof ref === "string") return ref.replace(".", ":");
@@ -169,11 +191,18 @@ export function createViewerSession(transport: ViewerTransport, lifetime?: Abort
 
       const client: ViewerClient = {
         query: (ref, ...args) => step(() => transport.query(ref, ...args)),
-        // Any action not in READ_ONLY_ACTIONS may write (e.g. objects:writeScoped, records:bulkRegister), so invalidate before and after.
+        // Any action in neither set may write (e.g. objects:writeScoped, records:bulkRegister), so invalidate before and after.
         action: (ref, ...args) => {
-          const mutates = !READ_ONLY_ACTIONS.has(actionName(ref));
+          const name = actionName(ref);
+          const repeatable = REPEATABLE_READS.has(name);
+          const mutates = !repeatable && !READS_THAT_WRITE.has(name);
+          const ask = (left: number): Promise<FunctionReturnType<typeof ref>> => transport.action(ref, ...args).catch((cause: unknown) => {
+            if (!isConnectionLost(cause)) throw cause;
+            if (left === 0 || !open()) throw new ConnectionLost({ read: !mutates, repeatable }, cause);
+            return ask(left - 1);
+          });
           if (mutates) invalidateActionCache(session);
-          const pending = step(() => transport.action(ref, ...args));
+          const pending = step(() => ask(repeatable ? REPEATS : 0));
           return mutates ? pending.finally(() => invalidateActionCache(session)) : pending;
         },
         // A write, answered or not, may change what the session's cached reads showed (action-cache.ts).
