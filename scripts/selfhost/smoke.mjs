@@ -72,6 +72,8 @@ try {
   const keys = keyFingerprint();
   // A start can look healthy after the kernel killed a child for memory, so count the kills.
   assert.match(docker("exec", name, "cat", "/sys/fs/cgroup/memory.events"), /^oom_kill 0$/m, `A process was killed for memory at ${memory}`);
+  // Background jobs the backend refused for writing too soon after the push fail without stopping anything.
+  assert.equal(execFileSync("sh", ["-c", 'docker logs "$0" 2>&1 | grep -c "Too many writes per second" || true', name], { encoding: "utf8" }).trim(), "0", "The backend refused writes on the first start");
   await delay(30_000);
   let stats;
   let quietSamples = 0;

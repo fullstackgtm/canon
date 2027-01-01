@@ -71,6 +71,11 @@ and verify releases.
 ### Changed
 - A first start and an update need about 900 MB less memory, so they fit a 2 GB
   machine again. They can take a minute longer.
+- Right after a first start or an update, background work no longer fails because
+  Canon's database takes too little at once. An update's own data change could
+  fail that way too, and Canon then started again.
+- Canon checks its own health every 30 seconds instead of every 5 once it is up,
+  so it uses less of a small machine while nobody works in it.
 - Accounts, People and Opportunities open faster, and accounts are searched as
   you type.
 - A deal that both HubSpot and Salesforce sync shows once.
