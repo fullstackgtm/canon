@@ -230,16 +230,26 @@ export async function finalizeStartup({
 }
 
 const children = new Set();
-let stopping = false;
+let ending = false;
+let stopping = false; // nothing new may start
+let unpause = null; // set while the backend is paused
 
 async function stop(code) {
-  if (stopping) return;
-  stopping = true;
+  if (ending) return;
+  ending = true;
+  stopping = !unpause;
   await rm(READY_FILE, { force: true });
   const deadline = setTimeout(() => {
     for (const child of children) child.kill("SIGKILL");
     process.exit(code || 1);
   }, 30_000);
+  // The pause is kept on disk, where an older release would never lift it. Convex may be starting again just now: that goes on.
+  for (const until = Date.now() + 5000; unpause && Date.now() < until;) {
+    const lifted = unpause().then(() => true, () => false);
+    if (await Promise.race([lifted, new Promise((done) => setTimeout(done, until - Date.now()))])) break;
+    await new Promise((done) => setTimeout(done, 200));
+  }
+  stopping = true;
   await Promise.all([...children].map((child) => new Promise((resolve) => {
     child.once("close", resolve);
     child.kill("SIGTERM");
@@ -248,9 +258,9 @@ async function stop(code) {
   process.exit(code);
 }
 
-function start(name, command, args, env, cwd = "/app", capture = false) {
+function start(name, command, args, env, cwd = "/app", capture = false, detached = false) {
   if (stopping) throw new Error("Container is stopping");
-  const child = spawn(command, args, { cwd, env, stdio: ["ignore", capture ? "pipe" : "inherit", "inherit"] });
+  const child = spawn(command, args, { cwd, env, detached, stdio: ["ignore", capture ? "pipe" : "inherit", "inherit"] });
   children.add(child);
   let output = "";
   if (capture) child.stdout.on("data", (chunk) => { output += chunk; });
@@ -269,7 +279,7 @@ function start(name, command, args, env, cwd = "/app", capture = false) {
 const daemons = new Map();
 
 function daemon(name, command, args, env, cwd) {
-  const running = start(name, command, args, env, cwd);
+  const running = start(name, command, args, env, cwd, false, true); // a process group of its own, for `halt`
   const entry = { running, halted: false, again: () => daemon(name, command, args, env, cwd) };
   daemons.set(name, entry);
   running.done.then(() => {
@@ -287,6 +297,8 @@ async function halt(name) {
   child.kill("SIGTERM");
   await done.catch(() => {});
   clearTimeout(hurry);
+  // The backend leaves its Node action runner behind, some 190 MB that nothing would use again.
+  try { process.kill(-child.pid, "SIGKILL"); } catch { /* nothing was left */ }
   if (late) throw new Error(`${name} did not stop in time`);
 }
 
@@ -411,6 +423,50 @@ async function ask(env, path) {
   }).then((response) => response.json()).then((answer) => answer.value, () => undefined);
 }
 
+/** Pauses or unpauses the backend's functions. Unpausing one that runs is fine. */
+async function changeDeployment(env, change) {
+  const answer = await fetch(`${BACKEND}/api/v1/${change}_deployment`, {
+    method: "POST", headers: { Authorization: `Convex ${env.CONVEX_SELF_HOSTED_ADMIN_KEY}` }, signal: AbortSignal.timeout(30_000),
+  });
+  if (!answer.ok && !(await answer.text()).includes("is not currently paused")) throw new Error(`The backend did not ${change} (${answer.status})`);
+}
+
+/** Answers whether stopping the backend now would cut something off (dailyBackups.mjs). */
+const backendQuiet = (pages) => quietWatch({
+  pagesOpen: pages,
+  metrics: async () => (await fetch(`${BACKEND}/metrics`, { signal: AbortSignal.timeout(10_000) })).text(),
+});
+
+/**
+ * Pushes the functions while the backend runs nothing else, then starts the backend again. A push leaves it some 300 MB
+ * larger, and its jobs need as much again: with both, a 2 GB machine ran out of memory. Pausing would fail a job that is
+ * running, so a backend that stays busy is neither paused nor stopped, and takes the push as it is.
+ * A start that ends before `resume` records no push, so the next one comes here again. `resume` must accept a running backend.
+ */
+export async function pushAlone({
+  quiet, pause, push, restart, resume, limit = 120_000, now = Date.now, log = console.log,
+  wait = () => new Promise((done) => setTimeout(done, 1000)),
+}) {
+  const calm = async () => {
+    for (const until = now() + limit; now() < until; await wait()) {
+      if (await quiet().catch(() => false)) return true;
+    }
+    return false;
+  };
+  const alone = await calm();
+  if (!alone) log("Convex did not say that it runs nothing, so the functions are pushed beside whatever runs. That needs more memory.");
+  try {
+    if (alone) await pause();
+    await push();
+    if (alone && await calm()) await restart();
+    else if (alone) log("Convex did not say that it runs nothing, so it is not started again after the push.");
+  } catch (error) {
+    await resume().catch(() => {});
+    throw error;
+  }
+  await resume();
+}
+
 /** Keeps this install backed up every day (dailyBackups.mjs), once Canon is up. */
 async function backUpDaily(env, asRoot) {
   let zone = { name: "UTC", until: 0 };
@@ -446,10 +502,7 @@ async function backUpDaily(env, asRoot) {
         throw error;
       } finally { await rm(PAUSED_FILE, { force: true }); }
     },
-    quiet: quietWatch({
-      pagesOpen,
-      metrics: async () => (await fetch(`${BACKEND}/metrics`, { signal: AbortSignal.timeout(10_000) })).text(),
-    }),
+    quiet: backendQuiet(pagesOpen),
     async timeZone() {
       if (zone.until < Date.now()) {
         const value = await ask(env, "localAuth:installTimeZone");
@@ -612,12 +665,34 @@ async function main() {
     // Forget the last push first, so a push cut off part way is retried on the next boot.
     await rm(PUSHED, { force: true });
     console.log("Pushing functions to the in-container Convex backend");
-    await cli(["deploy", "--yes", "--typecheck", "disable", "--codegen", "disable"]);
+    await pushAlone({
+      quiet: backendQuiet(() => false), // Next, which pages connect through, is not up yet.
+      pause() {
+        if (stopping) throw new Error("Container is stopping");
+        const paused = changeDeployment(env, "pause");
+        unpause = () => paused.catch(() => {}).then(() => changeDeployment(env, "unpause"));
+        return paused;
+      },
+      push: () => cli(["deploy", "--yes", "--typecheck", "disable", "--codegen", "disable"]),
+      async restart() {
+        await halt("Convex");
+        await rm("/data/convex/tmp", { recursive: true, force: true });
+        daemons.get("Convex").again();
+        await waitFor(`${BACKEND}/version`);
+      },
+      async resume() {
+        await changeDeployment(env, "unpause");
+        unpause = null;
+      },
+    });
     if (digest) {
       await writeFile(`${PUSHED}.tmp`, JSON.stringify({ digest, at: new Date().toISOString() }));
       await rename(`${PUSHED}.tmp`, PUSHED);
     }
-  } else console.log("Functions match the last push; not pushing them again");
+  } else {
+    console.log("Functions match the last push; not pushing them again");
+    await changeDeployment(env, "unpause"); // a volume can come from a start that was cut off while paused
+  }
   await finalizeStartup({
     dataDir: "/data",
     contract,
