@@ -403,9 +403,16 @@ function pagesOpen() {
   });
 }
 
+/** The answer of a query that takes no arguments, or undefined. `convex run` would start a second Node for it, when memory is shortest. */
+async function ask(env, path) {
+  return fetch(`${BACKEND}/api/query`, {
+    method: "POST", headers: { Authorization: `Convex ${env.CONVEX_SELF_HOSTED_ADMIN_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ path, args: {}, format: "json" }), signal: AbortSignal.timeout(10_000),
+  }).then((response) => response.json()).then((answer) => answer.value, () => undefined);
+}
+
 /** Keeps this install backed up every day (dailyBackups.mjs), once Canon is up. */
 async function backUpDaily(env, asRoot) {
-  const admin = { Authorization: `Convex ${env.CONVEX_SELF_HOSTED_ADMIN_KEY}`, "Content-Type": "application/json" };
   let zone = { name: "UTC", until: 0 };
   const backups = createBackups({
     prefix: dailyPrefix(process.env.CANON_PROJECT, env.INSTANCE_SECRET),
@@ -445,8 +452,7 @@ async function backUpDaily(env, asRoot) {
     }),
     async timeZone() {
       if (zone.until < Date.now()) {
-        const value = await fetch(`${BACKEND}/api/query`, { method: "POST", headers: admin, body: JSON.stringify({ path: "localAuth:installTimeZone", args: {}, format: "json" }), signal: AbortSignal.timeout(10_000) })
-          .then((response) => response.json()).then((answer) => answer.value, () => null);
+        const value = await ask(env, "localAuth:installTimeZone");
         zone = { name: typeof value === "string" ? value : zone.name, until: Date.now() + 10 * 60_000 };
       }
       return zone.name;
@@ -529,6 +535,9 @@ async function main() {
   // Go memory limit it gives that back. The backend analyzed four modules at a time, each in its own V8 heap.
   env.GOMEMLIMIT ||= "100MiB";
   env.ANALYZE_CONCURRENCY ||= "1";
+  // The backend refuses writes past 4 MiB a second, a size of Convex's hosted plans. A push alone stores 8 MB, so what wrote
+  // next (background jobs, an update's migration) failed, and a failed migration stops the container.
+  env.MAX_BYTES_WRITTEN_PER_SECOND ||= String(64 * 1024 * 1024);
   env.INSTANCE_SECRET = await persisted(`${credentials}/instance_secret`, () => randomBytes(32).toString("hex"));
   env.CONVEX_SELF_HOSTED_ADMIN_KEY = await persisted(`${credentials}/admin_key`, () =>
     start("admin key generation", "/convex/generate_admin_key.sh", [], pickEnv(env, ADMIN_KEY_GEN_ENV_KEYS), "/convex", true).done);
@@ -592,7 +601,7 @@ async function main() {
   });
   if (!updated.ok) throw new Error(`Setting backend environment failed (${updated.status})`);
   const cliEnv = convexCliEnv(env, { backend: BACKEND });
-  const cli = async (args, capture = false) => start("Convex CLI", process.execPath, ["node_modules/convex/bin/main.js", ...args], cliEnv, "/app", capture).done;
+  const cli = async (args) => start("Convex CLI", process.execPath, ["node_modules/convex/bin/main.js", ...args], cliEnv, "/app").done;
   const digest = functionsDigest({
     source: await readFile("/app/.source-sha256", "utf8").catch(() => null),
     backend: await (await fetch(`${BACKEND}/version`)).text(),
@@ -633,8 +642,7 @@ async function main() {
     await cli(["run", "integrations:restartCutOffSyncs", JSON.stringify({ before: startedAt })])
       .catch(() => console.error("Could not check for a CRM sync the last stop cut off. Integrations has Stop sync and Sync now."));
   }
-  const pending = await cli(["run", "localAuth:setupPending"], true)
-    .then((out) => out.trim() === "true", () => false);
+  const pending = await ask(env, "localAuth:setupPending") === true;
   if (pending && ["local", "convex"].includes(env.CANON_AUTH)) {
     const code = process.env.CANON_SETUP_CODE?.trim() ? "the CANON_SETUP_CODE value in this install's settings" : setupCode;
     console.log(`\nNo owner yet. Open ${site}/sign-in and enter setup code: ${code}\nThe first person to enter it owns this install. Canon backs itself up every night: see docs/updating.md.\n`);

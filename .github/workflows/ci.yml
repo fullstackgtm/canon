@@ -42,7 +42,14 @@ jobs:
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
         with:
           node-version: 22
-      - run: docker build -f Dockerfile.selfhost -t canon:ci .
+      # The registries turn down a shared runner now and then (429, 502). A build that is really broken fails all three
+      # times, from the layers it kept. The check below runs once.
+      - run: |
+          for pause in 60 120 0; do
+            docker build -f Dockerfile.selfhost -t canon:ci . && exit 0
+            sleep "$pause"
+          done
+          exit 1
       - run: node scripts/selfhost/smoke.mjs canon:ci
 
   # Only sync branches pushed to this repository by the publisher land without a person.
