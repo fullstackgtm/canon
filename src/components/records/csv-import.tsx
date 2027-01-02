@@ -19,6 +19,7 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 import { SelectField } from "@/components/ui/select";
 import { isArchivedDealWarning, JOINED, nameOrPerson, type ValueMap } from "../../../convex/lib/objects/csvImport.ts";
 import { FIND_BUYERS_HREF, useBuyerSearch } from "@/components/icps/find-buyers";
@@ -80,9 +81,10 @@ const choiceKey = (field: string, value: string) => `${field}\u0000${value.toLow
 
 /**
  * A file to start from. `review` opens it at the review step, for one whose columns Canon wrote and that may name new
- * companies. `table`: the file as an import before this one read it, its tab and header row chosen.
+ * companies. `table`: the file as an import before this one read it, its tab and header row chosen, with
+ * the answers given there that hold for this import too: how a column is written, and what a cell in words becomes.
  */
-export type CsvStart = { file: File; review?: boolean; table?: SheetTable };
+export type CsvStart = { file: File; review?: boolean; table?: SheetTable; formats?: CsvFormatChoice[]; valueMap?: ValueMap };
 
 /** The CRM a file was exported from (convex/lib/objects/csvMove.ts), and the answers its earlier files gave. */
 export type CsvMove = { source: string; label: string; choices: ValueMap; cents?: boolean };
@@ -153,11 +155,11 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
   const at = jobId ? 4 : !file || !result ? 1 : step === "map" ? 2 : 3;
   // Cells that are no option of their picklist, or a stage no pipeline has: the review step maps each (valueMap), or adds the stage.
   const pipelines = useQuery(api.pipelines.list, object === "deal" ? {} : "skip");
-  const [valueMap, setValueMap] = useState<ValueMap>(move?.choices ?? []);
+  const [valueMap, setValueMap] = useState<ValueMap>(move?.choices ?? start?.valueMap ?? []);
   const members = useQuery(api.users.list, move ? {} : "skip");
   const [cents, setCents] = useState(false);
   const [choices, setChoices] = useState<Record<string, string>>({});
-  const [formats, setFormats] = useState<CsvFormatChoice[]>([]);
+  const [formats, setFormats] = useState<CsvFormatChoice[]>(start?.formats ?? []);
   // The pipeline new stages go into: the default one, as a deal with no Pipeline cell imports into it.
   const target = pipelines?.find((p) => p.isDefault) ?? pipelines?.[0];
   const stageOptions = (target?.stages ?? []).filter((st) => st.active).map((st) => ({ value: st.label, label: st.label }));
@@ -184,7 +186,12 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
   const takesPeople = !move && ORDER.includes(object);
   const companyMapped = !isActivity && (has("company") || has("companies"));
   // What else the file holds: imports to run before this one, and the one to go on to.
-  const also = (result?.also ?? []).filter((o) => !imported.includes(o.object));
+  // A file closed halfway and chosen again goes on where it was: what came in then counts.
+  const earlier = result?.cameIn ?? [];
+  const cameIn = ORDER.filter((o) => imported.includes(o) || earlier.includes(o));
+  // A later object that came in before this one is offered again: its links to these records are still to be made.
+  const linked = (o: string) => imported.includes(o) || (earlier.includes(o) && (ORDER.indexOf(o) <= ORDER.indexOf(object) || (earlier.includes(object) && earlier.lastIndexOf(o) > earlier.indexOf(object))));
+  const also = (result?.also ?? []).filter((o) => !linked(o.object));
   const before = also.filter((o) => ORDER.indexOf(o.object) < ORDER.indexOf(object))[0];
   const after = also.filter((o) => ORDER.indexOf(o.object) > ORDER.indexOf(object))[0];
   // The records a column can be kept on: this import's, and those the file goes on to.
@@ -217,7 +224,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
   function showPreview(next: Preview, asked: Request) {
     setBusy(false);
     // While a deploy is under way the server can still be the one before these.
-    setResult({ ...next, formats: next.formats ?? [], notes: next.notes ?? [] });
+    setResult({ ...next, formats: next.formats ?? [], notes: next.notes ?? [], cameIn: next.cameIn ?? [] });
     setReviewed(asked);
   }
   /** A file that can't be read says why in the dialog, where it stays until another is chosen. */
@@ -225,24 +232,29 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
     setBusy(false);
     setRefusal(getErrorMessage(cause));
   };
-  const read = (sheet: SheetTable, next: "map" | "review" = "map") => chooseCsvFile(session, sheet.file, { ...options, valueMap: [...valueMap], ...(book ? { createCompanies: true } : {}) }, ({ file, preview, samples, newFields: asNew }) => {
-    setTable(sheet);
-    setAsking(null);
-    setSamples(samples);
-    setFile(file);
-    setFields(preview.fields);
-    setFormats([]);
-    showPreview(preview, { ...options, ...(book ? { createCompanies: true } : {}), mapping: [...preview.mapping], valueMap: [...valueMap], newFields: asNew });
-    if (asNew.length) onKeep(Object.fromEntries(asNew.map(({ column, label, type }) => [columnKey(preview.header, column), { object, label, type }])));
-    const known = new Set(preview.header.flatMap((h) => kept.current.get(h) ?? []));
-    setStep(next);
-    const again = table?.sheet === sheet.sheet;
-    if (again && result?.header.join("\0") === preview.header.join("\0")) return;
-    if (!again) chosen.current.clear();
-    const taken = new Set(chosen.current.values());
-    found.current = preview.header.map((h, i) => (kept.current.has(h) ? kept.current.get(h)! : known.has(preview.mapping[i] ?? "") ? null : preview.mapping[i]));
-    setMapping(found.current.map((m, i) => (chosen.current.has(i) ? chosen.current.get(i)! : m && taken.has(m) && !JOINED.has(m) ? null : m)));
-  }, refused, book && permissions?.canCreateFields ? ({ header, mapping, columns }) => header.flatMap((name, column) => (KEPT_COLUMNS.includes(name) && !mapping[column] ? [{ column, label: columns.find((c) => c.column === column)?.labels.contact ?? name, type: "text" as const }] : [])) : undefined);
+  const read = (sheet: SheetTable, next: "map" | "review" = "map") => {
+    // The import before this one read the same columns. Another tab or header row has its own.
+    const written = sheet === start?.table ? formats : [];
+    const asked = { ...options, valueMap: [...valueMap], ...(book ? { createCompanies: true } : {}), ...(written.length ? { formats: written } : {}) };
+    return chooseCsvFile(session, sheet.file, asked, ({ file, preview, samples, newFields: asNew }) => {
+      setTable(sheet);
+      setAsking(null);
+      setSamples(samples);
+      setFile(file);
+      setFields(preview.fields);
+      setFormats(written);
+      showPreview(preview, { ...asked, mapping: [...preview.mapping], newFields: asNew });
+      if (asNew.length) onKeep(Object.fromEntries(asNew.map(({ column, label, type }) => [columnKey(preview.header, column), { object, label, type }])));
+      const known = new Set(preview.header.flatMap((h) => kept.current.get(h) ?? []));
+      setStep(next);
+      const again = table?.sheet === sheet.sheet;
+      if (again && result?.header.join("\0") === preview.header.join("\0")) return;
+      if (!again) chosen.current.clear();
+      const taken = new Set(chosen.current.values());
+      found.current = preview.header.map((h, i) => (kept.current.has(h) ? kept.current.get(h)! : known.has(preview.mapping[i] ?? "") ? null : preview.mapping[i]));
+      setMapping(found.current.map((m, i) => (chosen.current.has(i) ? chosen.current.get(i)! : m && taken.has(m) && !JOINED.has(m) ? null : m)));
+    }, refused, book && permissions?.canCreateFields ? ({ header, mapping, columns }) => header.flatMap((name, column) => (KEPT_COLUMNS.includes(name) && !mapping[column] ? [{ column, label: columns.find((c) => c.column === column)?.labels.contact ?? name, type: "text" as const }] : [])) : undefined);
+  };
   const take = (sheet: Spreadsheet, choice: SheetChoice, next?: "map" | "review"): undefined => {
     let table: SheetTable;
     try { table = tableOf(sheet, choice); } catch (cause) { return refused(cause); }
@@ -309,21 +321,40 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Each step replaces the one before it, and whatever had focus in it.
-  const title = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { if (document.activeElement === document.body) title.current?.focus(); }, [at]);
-
   const close = () => {
     if (job?.status === "completed") announceRecordsSaved(session, []);
     discard();
     onClose();
   };
 
+  const [question, confirm] = useConfirm();
+  // Each step replaces the one before it, and whatever had focus in it. A question answered gives it back.
+  const title = useRef<HTMLHeadingElement>(null);
+  const asked = question !== null;
+  useEffect(() => { if (document.activeElement === document.body) title.current?.focus(); }, [at, asked]);
+
+  /** Escape, the cross, Cancel or a click beside the dialog: nothing chosen is lost, and nothing of the file left out, without a question. */
+  const leave = async () => {
+    const running = jobId !== null && job?.status !== "completed" && job?.status !== "failed";
+    const unsaved = jobId === null && (file !== null || picked.size > 0 || imported.length > 0);
+    const rest = [...(unsaved && !cameIn.includes(object) ? [label] : []), ...also.filter((o) => (unsaved || ORDER.indexOf(o.object) > ORDER.indexOf(object)) && !cameIn.includes(o.object)).map((o) => plural(o.object))];
+    if ((unsaved || rest.length > 0) && !(await confirm({
+      title: "Stop importing this file?",
+      description: [
+        running && `The ${label} go on coming in.`,
+        rest.length > 0 && `Its ${new Intl.ListFormat("en-GB").format(rest)} haven't come in yet. To bring them in later, import the same file again.`,
+        unsaved && "What you chose here is lost.",
+      ].filter(Boolean).join(" "),
+      confirmLabel: "Stop importing", cancelLabel: "Keep going", destructive: true,
+    }))) return;
+    close();
+  };
+
   /** On to another import of this file. */
   const go = (next: string, held = jobId !== null) => {
     if (!table) return;
     if (job?.status === "completed") announceRecordsSaved(session, []);
-    onGo({ object: next, label: plural(next), start: { file: table.sheet.file, table }, imported: held });
+    onGo({ object: next, label: plural(next), start: { file: table.sheet.file, table, formats, valueMap: valueMap.filter((v) => v.field === "lastContactedOn") }, imported: held });
   };
 
   /** Picked people nobody imports don't stay on the server. */
@@ -431,7 +462,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
 
   if (permissions === null && !jobId) return null;
   return (
-    <Dialog open onOpenChange={(next) => { if (!next) close(); }}>
+    <Dialog open onOpenChange={(next) => { if (!next) void leave(); }}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl [&>*]:min-w-0">
         <DialogHeader>
           <DialogTitle ref={title} tabIndex={-1} className="outline-none">Import {label}{move && ` from ${move.label}`}</DialogTitle>
@@ -481,6 +512,13 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
           <div className="flex flex-wrap items-center justify-between gap-2 border border-border bg-muted/50 px-3 py-2 text-xs">
             <p className="min-w-0 flex-1">This file also lists {plural(before.object)} ({columnNames([...new Set([...before.columns, ...keptFor(before.object)])])}). Bring them in first, so these {label} link to them.</p>
             <button type="button" className={btn} disabled={busy} onClick={() => go(before.object)}>Start with {plural(before.object)}</button>
+          </div>
+        )}
+
+        {at === 2 && !before && after && cameIn.includes(object) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border border-border bg-muted/50 px-3 py-2 text-xs">
+            <p className="min-w-0 flex-1">You already brought in the {label} in this file. {cameIn.includes(after.object) ? `Bring in its ${plural(after.object)} again, so they link to them.` : `Its ${plural(after.object)} haven't come in yet.`}</p>
+            <button type="button" className={btn} disabled={busy} onClick={() => go(after.object)}>Go on with {plural(after.object)}</button>
           </div>
         )}
 
@@ -571,7 +609,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
                 </table>
               </div>
             )}
-            <LeftOut result={result} mapping={mapping} kept={keptColumns} object={object} imported={imported} plural={plural} />
+            <LeftOut result={result} mapping={mapping} kept={keptColumns} object={object} imported={cameIn} plural={plural} />
             {companyMapped && (
               <label className="flex items-center gap-2 text-xs">
                 <input type="checkbox" checked={createCompanies} onChange={(e) => setCreateCompanies(e.target.checked)} />
@@ -732,7 +770,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
                 ))}
               </ul>
             )}
-            <LeftOut result={result} mapping={mapping} kept={keptColumns} object={object} imported={imported} plural={plural} />
+            <LeftOut result={result} mapping={mapping} kept={keptColumns} object={object} imported={cameIn} plural={plural} />
           </div>
         )}
 
@@ -783,7 +821,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
             ))}
             {done && <MadeFieldLinks made={made} plural={plural} onOpen={close} />}
             {jobId && job && job.status !== "pending" && job.status !== "processing" && <ImportResult jobId={jobId} />}
-            {done && result && <LeftOut result={result} mapping={mapping} kept={keptColumns} object={object} imported={imported} plural={plural} />}
+            {done && result && <LeftOut result={result} mapping={mapping} kept={keptColumns} object={object} imported={cameIn} plural={plural} />}
             {toBuyers && <p>{search.mayRun ? "Next: the people to contact at these companies. Canon can look for them, and you choose who to add."
               : search.on ? `Next: the people to contact at these companies. ${WHO_CAN_SEARCH}` : "Next: add the people you know at these companies, by hand or from a file."}</p>}
             {done && book && <p>Next: Home says who to call first, with the number to call.</p>}
@@ -813,7 +851,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
             </>
           ) : (
             <>
-              {at === 3 ? <button type="button" disabled={busy} onClick={book ? repick : () => setStep("map")} className={btn}>Back</button> : <button type="button" onClick={close} className={cn(btn, book && "max-sm:hidden")}>Cancel</button>}
+              {at === 3 ? <button type="button" disabled={busy} onClick={book ? repick : () => setStep("map")} className={btn}>Back</button> : <button type="button" onClick={() => void leave()} className={cn(btn, book && "max-sm:hidden")}>Cancel</button>}
               {at === 1 && book && (
                 <>
                   <button type="button" disabled={busy} onClick={replace} className={btn}>Choose another file</button>
@@ -861,6 +899,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
             </>
           )}
         </DialogFooter>
+        {question}
       </DialogContent>
     </Dialog>
   );

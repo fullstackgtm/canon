@@ -33,7 +33,7 @@ import {
   type CellStyle, type ColumnFormat, type FileFormat, type FormatColumn, type FormatKind,
 } from "./cellFormats.ts";
 import { isCustomField, REGISTER_COLUMNS } from "./listSpec.ts";
-import { coerce, DEAL_ROLES, isMultiValueType, readsAs, type CoerceError as FieldError, type DealRole, type FieldDef, type FieldValue, type ResolvedObjectDef } from "./registry.ts";
+import { coerce, DEAL_ROLES, isMultiValueType, readsAs, resolveObjectDef, STANDARD_OBJECTS, type CoerceError as FieldError, type DealRole, type FieldDef, type FieldValue, type ResolvedObjectDef } from "./registry.ts";
 
 /**
  * `unmapped`: a cell that is no option of its picklist, or does not read as its custom field's type, as written; the reader can choose what it becomes.
@@ -367,6 +367,8 @@ export function autoMap(object: ImportObject, def: ResolvedObjectDef, header: re
   const staged = object === "deal" && header.some((h, i) => norm(h) !== "status" && field(h, i) === "stage");
   // LinkedIn's Connections.csv: its URL is the person's profile, never their company's website.
   const linkedIn = people.length > 0 && header.some((h) => norm(h) === "connectedon");
+  // In a file that also holds deals, a Stage is how far the deal is ("Proposal sent"), not the person's lifecycle stage.
+  const ofDeals = object === "contact" && header.some((h) => norm(h) === "stage") ? columnsFor("deal", resolveObjectDef(STANDARD_OBJECTS.deal), header, undefined, records) : [];
   return header.map((h, i) => {
     const apiName = names.includes(i) ? PERSON_NAME[object] : linkedIn && norm(h) === "url" ? (object === "contact" ? "linkedinUrl" : null) : fields(h, i).find((f) => !taken.has(f) || JOINED.has(f));
     // Beside a person's name, a lifecycle stage or a type is theirs.
@@ -375,24 +377,34 @@ export function autoMap(object: ImportObject, def: ResolvedObjectDef, header: re
     if (JOINED.has(apiName) && !names.includes(i)) return null;
     if (bareName && norm(h) === "name" && apiName === "name") return null;
     if (object === "account" && (people.length || nameOrPerson(header).length) && PERSONAL.has(apiName) && !norm(h).startsWith("company")) return null;
+    if (apiName === "lifecycleStage" && norm(h) === "stage" && ofDeals.includes(i)) return null;
     if (staged && norm(h) === "status" && apiName === "stage") return null;
     taken.add(apiName);
     return apiName;
   });
 }
 
+/** Whether every filled cell of a column is a person's lifecycle stage ("Lead", "Customer"). */
+function namesLifecycle(records: readonly string[][], column: number): boolean {
+  const options = pickOptions(resolveObjectDef(STANDARD_OBJECTS.contact).byApiName.get("lifecycleStage")!).options ?? [];
+  const cells = records.slice(1).map((r) => unguarded(r[column] ?? "").trim()).filter(Boolean);
+  return cells.length > 0 && cells.every((c) => options.some((o) => same(o.value, c) || same(o.label, c)));
+}
+
 /**
  * The columns of a file that bring in another object, or none when the file does not hold it: one spreadsheet often
  * lists companies, the people there and what each is worth, and each is an import of its own. It is an offer the person
- * can pass over, so a file with anything of a company's own beside its name holds companies.
+ * can pass over, so a file with anything of a company's own beside its name holds companies. Without an amount or a
+ * close date, a Stage beside a next step is a deal's too, unless all it says is lifecycle stages; a Status may be the
+ * person's. `records`: the file, for what its Stage says.
  */
-export function columnsFor(object: ImportObject, def: ResolvedObjectDef, header: readonly string[], known?: KnownHeaders): number[] {
-  const mapping = autoMap(object, def, header, known);
+export function columnsFor(object: ImportObject, def: ResolvedObjectDef, header: readonly string[], known?: KnownHeaders, records: readonly string[][] = []): number[] {
+  const mapping = autoMap(object, def, header, known, object === "contact" ? records : undefined);
   const columns = mapping.flatMap((apiName, i) => (apiName ? [i] : []));
   const has = (apiName: string) => mapping.includes(apiName);
   const held = object === "account" ? has("name") && columns.length > 1
     : object === "contact" ? personNames(header).length > 0
-    : (has("name") || has("company")) && (has("amount") || has("closeDate"));
+    : (has("name") || has("company")) && (has("amount") || has("closeDate") || (has("nextStep") && header.some((h, i) => mapping[i] === "stage" && norm(h) !== "status" && !namesLifecycle(records, i))));
   return held ? columns : [];
 }
 
@@ -997,10 +1009,13 @@ export type DealLookups = { people?: ReadonlyMap<string, string>; named?: Readon
 /** `currency`: the workspace's, for a new deal whose row names none. `skipUnknownOwners`: skip a row whose Owner cell names no member, rather than import it owned by the importer. */
 export type DealOptions = { currency?: string; skipUnknownOwners?: boolean; defaults?: DealDefaults };
 
+/** How long a deal's notes may grow as the rows of its other people add theirs. */
+const JOINED_NOTES_MAX = 10_000;
+
 /**
  * What each deal row will do. A deal is the same as another with its name and
  * company (its name alone when no Company column is mapped): a repeat of an
- * earlier row adds its person and what that row left blank, and is skipped; a
+ * earlier row adds its person, its note and what that row left blank, and is skipped; a
  * Canon deal is updated, else the row creates one, which needs what
  * deals.create needs (planDealCreate).
  */
@@ -1033,7 +1048,7 @@ export function classifyDeals(
     ...(defaults.closeDate ? { closeDate: defaults.closeDate } : {}), ...(defaults.stage && !pipelined.has(row) ? { stage: defaults.stage } : {}), ...values,
   });
   /** What the rows of a planned deal said, before its amount's sign settled its currency. */
-  const said = new Map<Planned, { values: PartyValues; signed: Read["signed"] }>();
+  const said = new Map<Planned, { values: PartyValues; signed: Read["signed"]; notes: ReadonlySet<unknown> }>();
   const plan = (r: ReadRow): DealOutcome => {
     if (r.kind !== "read") return r;
     const company = companyOf(r, companies);
@@ -1049,8 +1064,12 @@ export function classifyDeals(
       const before = said.get(same)!;
       // Whichever of its people was contacted last says when the deal was.
       const met = [before.values.lastContactedOn, r.values.lastContactedOn].filter((d) => typeof d === "string").sort().at(-1);
-      const lost = Object.keys(r.values).filter((k) => k !== "lastContactedOn" && JSON.stringify(before.values[k] ?? r.values[k]) !== JSON.stringify(r.values[k])).map(labelOf);
-      const together = { values: { ...r.values, ...before.values, ...(met ? { lastContactedOn: met } : {}) }, signed: before.values.amount === undefined ? r.signed : before.signed };
+      // Another person's note goes under the deal's own, with their name.
+      const own = before.values.description, note = r.values.description;
+      const noted = typeof own === "string" && typeof note === "string" && !before.notes.has(note) ? `${own}\n${[r.person?.name ?? r.person?.email, note].filter(Boolean).join(": ")}` : "";
+      const keepsNote = noted !== "" && noted.length <= JOINED_NOTES_MAX;
+      const lost = Object.keys(r.values).filter((k) => k !== "lastContactedOn" && !(k === "description" && (keepsNote || before.notes.has(note))) && JSON.stringify(before.values[k] ?? r.values[k]) !== JSON.stringify(r.values[k])).map(labelOf);
+      const together = { values: { ...r.values, ...before.values, ...(met ? { lastContactedOn: met } : {}), ...(keepsNote ? { description: noted } : {}) }, signed: before.values.amount === undefined ? r.signed : before.signed, notes: new Set([...before.notes, ...(keepsNote || own === undefined ? [note] : [])]) };
       const held = same.kind === "update" ? same.match.currency : undefined;
       const settled = signedValues(together.values, together.signed, held, currency);
       if ("error" in settled) return { kind: "error", row: r.row, errors: [{ field: "currency", message: settled.error }] };
@@ -1066,12 +1085,12 @@ export function classifyDeals(
       said.set(same, together);
       const added = members.filter((m) => !same.members?.some((x) => x.contactId === m.contactId));
       if (added.length) same.members = [...(same.members ?? []), ...added];
-      return { kind: "skip", row: r.row, reason: [`Same deal as row ${same.row}`, ...(added.length ? ["its person is added to that deal"] : []), ...warnings, ...(lost.length ? [`not imported: its ${lost.join(", ")}`] : [])].join("; ") };
+      return { kind: "skip", row: r.row, reason: [`Same deal as row ${same.row}`, ...(added.length ? ["its person is added to that deal"] : []), ...(keepsNote ? ["its note is added to that deal's"] : []), ...warnings, ...(lost.length ? [`not imported: its ${lost.join(", ")}`] : [])].join("; ") };
     }
     if (r.joins) return { kind: "skip", row: r.row, reason: "Nothing else to import in this row" };
     const planned = <T extends Planned>(o: T): T => {
       first.set(dedupe, o);
-      said.set(o, { values: r.values, signed: r.signed });
+      said.set(o, { values: r.values, signed: r.signed, notes: new Set([r.values.description]) });
       return o;
     };
     const sameName = (deals.get(r.key) ?? []).filter((d) => !d.archived);

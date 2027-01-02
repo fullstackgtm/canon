@@ -102,7 +102,7 @@ export function checklistSteps({ steps, items, hasAccounts }: {
     if (!href) continue;
     // They told setup they use a CRM Canon doesn't connect to.
     const moving = entry?.csv && links.connect_crm && task?.href.startsWith("/dashboard/integrations/") ? task.href : null;
-    let label = (id !== "add_records" || moving ? task?.label : null) ?? LABELS[id];
+    let label = (id !== "add_records" || moving ? task?.label : null) ?? (entry?.csv ? entry.manual ? "Add your first account or a spreadsheet" : "Add your spreadsheet" : LABELS[id]);
     const find = steps.find((step) => step.entry)?.entry?.find;
     if (id === "review_icp" && find && !find.icp && !done) label = FIND.icp.label;
     if (moving) href = moving;
