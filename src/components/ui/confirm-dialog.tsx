@@ -15,8 +15,8 @@ const btn = "inline-flex items-center gap-1 whitespace-nowrap border border-bord
  * open, so the person can try again or cancel. A destructive confirm opens with Cancel focused, so Enter never
  * deletes by accident.
  */
-export function ConfirmDialog({ title, description, confirmLabel, destructive, onConfirm, onSuccess, onError, onClose }: {
-  title: string; description?: string; confirmLabel?: string; destructive?: boolean;
+export function ConfirmDialog({ title, description, confirmLabel, cancelLabel = "Cancel", destructive, onConfirm, onSuccess, onError, onClose }: {
+  title: string; description?: string; confirmLabel?: string; cancelLabel?: string; destructive?: boolean;
   onConfirm: (client: ViewerClient) => Promise<unknown> | void;
   onSuccess?: () => void;
   onError?: (cause: unknown) => undefined;
@@ -29,7 +29,7 @@ export function ConfirmDialog({ title, description, confirmLabel, destructive, o
         <DialogTitle className="text-base">{title}</DialogTitle>
         {description ? <DialogDescription className="text-xs">{description}</DialogDescription> : <DialogDescription className="sr-only">{title}</DialogDescription>}
         <div className="flex justify-end gap-2">
-          <button type="button" className={btn} autoFocus={destructive} data-autofocus={destructive ? "" : undefined} disabled={busy} onClick={onClose}>Cancel</button>
+          <button type="button" className={btn} autoFocus={destructive} data-autofocus={destructive ? "" : undefined} disabled={busy} onClick={onClose}>{cancelLabel}</button>
           <button type="button" autoFocus={!destructive} data-autofocus={!destructive ? "" : undefined} disabled={busy}
             className={cn(btn, destructive ? "border-destructive bg-destructive text-white hover:bg-destructive/90" : "border-foreground bg-foreground text-background hover:bg-foreground/90")}
             onClick={() => void run(
@@ -43,7 +43,7 @@ export function ConfirmDialog({ title, description, confirmLabel, destructive, o
   );
 }
 
-export type ConfirmAsk = { title: string; description?: string; confirmLabel?: string; destructive?: boolean };
+export type ConfirmAsk = { title: string; description?: string; confirmLabel?: string; cancelLabel?: string; destructive?: boolean };
 
 /**
  * Canon's confirm as an awaitable question, in place of window.confirm: render `dialog` once in the component, then
@@ -70,7 +70,7 @@ export function useConfirm(): [ReactNode, (ask: ConfirmAsk) => Promise<boolean>]
     setPending(ask);
   }), [session]);
   const dialog = pending ? (
-    <ConfirmDialog title={pending.title} description={pending.description} confirmLabel={pending.confirmLabel} destructive={pending.destructive}
+    <ConfirmDialog title={pending.title} description={pending.description} confirmLabel={pending.confirmLabel} cancelLabel={pending.cancelLabel} destructive={pending.destructive}
       onConfirm={() => settle(true)} onClose={() => settle(false)} />
   ) : null;
   return [dialog, confirm];

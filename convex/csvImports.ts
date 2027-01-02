@@ -147,6 +147,22 @@ export const importer = internalQuery({
   handler: (ctx, { object, scope, newFields }) => importRights(ctx, object, scope, newFields),
 });
 
+/**
+ * What this person already brought in of the uploaded file, oldest first: the object of each import of it that finished
+ * and wasn't undone. An object brought in again is there again.
+ */
+export const cameIn = internalQuery({
+  args: { storageId: v.id("_storage") },
+  handler: async (ctx, { storageId }): Promise<string[]> => {
+    const user = await requireUser(ctx);
+    const fileId = (await ctx.db.system.get(storageId))?.sha256;
+    if (!fileId) return [];
+    const runs = await ctx.db.query("csvImportRuns").withIndex("by_orgId_and_fileId", q => q.eq("orgId", user.orgId).eq("fileId", fileId)).order("desc").take(50);
+    const finished = await Promise.all(runs.filter(r => r.userId === user._id && r.undoneAt === undefined).map(async r => (await ctx.db.get(r.jobId))?.status === "completed" ? [r.object] : []));
+    return finished.reverse().flat();
+  },
+});
+
 /** The org's extension of the object (custom fields, its own picklist options). */
 export const objectExtension = internalQuery({
   args: { orgId: v.id("organizations"), object: v.string() },
@@ -1531,7 +1547,7 @@ async function alsoIn(ctx: ActionCtx, plan: Plan, moved: boolean): Promise<{ als
     const ext = await extOf(ctx, rights.orgId, object);
     const def = resolveObjectDef(STANDARD_OBJECTS[object], ext);
     const known = knownHeaders(ext);
-    return { object, ext, columns: object === current ? matchHeader(object, ext, plan.header, moved, plan.records).flatMap((m, i) => m ? [i] : []) : columnsFor(object, def, plan.header, known) };
+    return { object, ext, columns: object === current ? matchHeader(object, ext, plan.header, moved, plan.records).flatMap((m, i) => m ? [i] : []) : columnsFor(object, def, plan.header, known, plan.records) };
   }));
   const here = held.filter(o => o.object === current || o.columns.length);
   const matched = new Set(here.flatMap(o => o.columns));
@@ -1566,7 +1582,7 @@ export const preview = action({
     object: objectArg, storageId: v.id("_storage"), mapping: v.optional(mappingArg), createCompanies: v.optional(v.boolean()),
     kind: v.optional(v.string()), allowUntargeted: v.optional(v.boolean()), skipUnknownOwners: v.optional(v.boolean()), ...reviewArgs,
   },
-  handler: async (ctx, args): Promise<Omit<ImportPreview, "problems"> & { unknownStages: Array<{ value: string; rows: number }>; problems: Array<ImportPreview["problems"][number] & { name?: string }>; archived: { count: number; names: string[]; mayRestore: boolean }; also: Array<{ object: ImportObject; columns: number[] }>; columns: Array<ColumnProposal & { unknown: boolean }>; kept: string[]; encodingWarning?: string; newOwners: string[]; header: string[]; mapping: ImportMapping; fields: Column[]; formats: FormatReading[]; notes: string[] }> => {
+  handler: async (ctx, args): Promise<Omit<ImportPreview, "problems"> & { unknownStages: Array<{ value: string; rows: number }>; problems: Array<ImportPreview["problems"][number] & { name?: string }>; archived: { count: number; names: string[]; mayRestore: boolean }; also: Array<{ object: ImportObject; columns: number[] }>; columns: Array<ColumnProposal & { unknown: boolean }>; cameIn: string[]; kept: string[]; encodingWarning?: string; newOwners: string[]; header: string[]; mapping: ImportMapping; fields: Column[]; formats: FormatReading[]; notes: string[] }> => {
     const plan = await planImport(ctx, args);
     const encodingWarning = plan.encoding === "windows-1252"
       ? READ_AS_WINDOWS
@@ -1577,7 +1593,7 @@ export const preview = action({
     const archived = { count: plan.archived.size, names: [...plan.archived.values()].slice(0, 5), mayRestore: may(access, "account", "delete") && may(access, "contact", "delete") };
     // A page opened before a release reads a deal's stages here, not in `unknownValues`.
     const unknownStages = summary.unknownValues.filter((u) => u.field === "stage").map(({ value, rows }) => ({ value, rows }));
-    return { ...summary, unknownStages, archived, problems, ...await alsoIn(ctx, plan, args.source !== undefined), kept: plan.kept, encodingWarning, newOwners: newOwnerEmails(plan), header: plan.header, mapping: plan.mapping.map((m) => plan.fields.some((f) => f.field.apiName === m) ? null : m), fields: plan.columns, formats: formatReadings(plan.formats), notes: [...plan.notes, ...updatedByName(plan)] };
+    return { ...summary, unknownStages, archived, problems, ...await alsoIn(ctx, plan, args.source !== undefined), cameIn: await ctx.runQuery(internal.csvImports.cameIn, { storageId: args.storageId }), kept: plan.kept, encodingWarning, newOwners: newOwnerEmails(plan), header: plan.header, mapping: plan.mapping.map((m) => plan.fields.some((f) => f.field.apiName === m) ? null : m), fields: plan.columns, formats: formatReadings(plan.formats), notes: [...plan.notes, ...updatedByName(plan)] };
   },
 });
 

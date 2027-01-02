@@ -348,6 +348,30 @@ test("a Last Contacted column fills the person and the deal, blank for never, as
   assert.deepEqual(deals.map((o) => o.kind), ["skip", "create", "skip", "skip"]);
 });
 
+test("a prospect list's Stage is the deal's, asked about once, and everyone's note stays on the deal", () => {
+  const list = ["Company", "Website", "First Name", "Last Name", "Job Title", "Email", "Mobile", "Last Spoke", "Stage", "Deal Size", "Next Step", "Notes"];
+  const without = (...out: string[]) => list.filter((h) => !out.includes(h));
+  const stageOf = (header: string[]) => [autoMap("contact", contact, header)[header.indexOf("Stage")], columnsFor("deal", deal, header).includes(header.indexOf("Stage"))];
+  assert.deepEqual([stageOf(list), stageOf(without("Deal Size"))], [[null, true], [null, true]]);
+  // A file of people only keeps it, and so does one that says lifecycle stage.
+  assert.deepEqual(stageOf(without("Deal Size", "Next Step")), ["lifecycleStage", false]);
+  const people = ["Company", "First Name", "Last Name", "Email", "Stage", "Next Step"];
+  const read = (header: string[], stage: string) => {
+    const file = [header, header.map((h) => (h === "Stage" ? stage : h === "Lifecycle stage" ? "Customer" : "x"))];
+    return [autoMap("contact", contact, header, undefined, file)[header.indexOf("Stage")], columnsFor("deal", deal, header, undefined, file).includes(header.indexOf("Stage"))];
+  };
+  assert.deepEqual([read(people, "Lead"), read(people, "Proposal sent")], [["lifecycleStage", false], [null, true]]);
+  const both = [...list, "Lifecycle stage"];
+  assert.deepEqual(read(both, "Lead"), [null, true]);
+  assert.deepEqual([autoMap("contact", contact, both).at(-1), stageOf(both)], ["lifecycleStage", [null, true]]);
+
+  const records = [["Company", "Contact Name", "Deal Size", "Notes"], ["Initech", "Ana Duarte", "100", "Wants pricing"], ["Initech", "Bo Lin", "", "Signs off on budget"], ["Initech", "Cy Roe", "", "Wants pricing"], ["Initech", "Di Fox", "", "x".repeat(10_000)]];
+  const stage = deal.byApiName.get("stage")!;
+  const [made, ...joined] = classifyDeals(readRows("deal", deal, autoMap("deal", deal, records[0]), records), new Map(), matchCompanies(["Initech"], [], true), resolvePipelines("options" in stage ? stage.options : [], []), true, deal, {}, { defaults: { closeDate: "2027-01-31", stage: "proposal" } });
+  assert.equal(made.kind === "create" && made.values.description, "Wants pricing\nBo Lin: Signs off on budget");
+  assert.deepEqual(joined.map((o) => o.kind === "skip" && o.reason.includes("not imported")), [false, false, true]);
+});
+
 test("a column Canon has no field for is proposed as the type every value reads as, and a code stays text", () => {
   const typed = (header: string, ...cells: string[]) => typeOf(header, new Map(cells.map((c) => [c, 1]))).type;
   assert.equal(typed("Zip", "02139", "94105"), "text");
